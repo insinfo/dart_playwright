@@ -93,6 +93,10 @@ class CallTab {
           className: 'call-value $type',
           text: display,
           attrs: {'title': display}),
+      // The untruncated text, not what the line shows: the ellipsis and the
+      // newline glyph are there to fit the panel, and pasting them would be
+      // pasting the rendering instead of the value.
+      copyToClipboardButton(value: () async => text),
     ]);
   }
 

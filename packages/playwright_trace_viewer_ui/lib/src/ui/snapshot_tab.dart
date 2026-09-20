@@ -90,10 +90,16 @@ class SnapshotTab {
             className: 'browser-frame-dot',
             style: {'background-color': 'rgb(88, 203, 66)'}),
       ]),
-      div(
-          className: 'browser-frame-address-bar',
-          attrs: {'title': 'about:blank'},
-          children: [_address]),
+      div(className: 'browser-frame-address-bar', attrs: {
+        'title': 'about:blank'
+      }, children: [
+        _address,
+        // `BrowserFrame` puts the copy button inside the address bar, so
+        // the URL of the page the action ran against is one click away.
+        copyToClipboardButton(
+            value: () async => _address.textContent ?? '',
+            description: 'Copy URL'),
+      ]),
       div(style: {
         'margin-left': 'auto'
       }, children: [

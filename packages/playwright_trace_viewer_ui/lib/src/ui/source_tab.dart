@@ -116,6 +116,11 @@ class SourceTab {
     _fileNameLabel = div();
     _toolbar = div(className: 'toolbar', children: [
       div(className: 'source-tab-file-name', children: [_fileNameLabel]),
+      // Upstream copies the short name shown here, not the full path: the
+      // short name is what a search in an editor takes.
+      copyToClipboardButton(
+          value: () async => _fileNameLabel.textContent ?? '',
+          description: 'Copy filename'),
     ]);
     _code = div(
         className: 'cm-wrapper', attrs: {'data-testid': 'source-code-mirror'});

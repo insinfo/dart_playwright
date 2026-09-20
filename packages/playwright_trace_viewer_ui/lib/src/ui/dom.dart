@@ -15,6 +15,7 @@
 /// the official viewer's DOM.
 library;
 
+import 'dart:async';
 import 'dart:js_interop';
 // `has` and `callMethod`, for the one call below that reaches a method
 // `package:web` does not declare because only Blink implements it.
@@ -219,4 +220,85 @@ int upperBound<T>(List<T> list, num value, num Function(num, T) compare) {
     }
   }
   return low;
+}
+
+/// `CopyToClipboard`: a toolbar button that copies and says whether it worked.
+///
+/// The icon is the whole feedback channel, and upstream's three states are the
+/// point: `copy` at rest, `check` for three seconds after a successful write,
+/// and `close` — which stays — when the write was refused. The clipboard API
+/// rejects outside a secure context or without user activation, and a button
+/// that silently did nothing would look identical to one that worked.
+///
+/// [value] is a callback rather than a string because some callers only have
+/// the text after a fetch — a response body pulled out of the trace, say.
+web.HTMLButtonElement copyToClipboardButton({
+  required Future<String> Function() value,
+  String? description,
+}) {
+  late final web.HTMLButtonElement button;
+  Timer? revert;
+
+  void setIcon(String name) {
+    final span = button.querySelector('span.codicon');
+    if (span != null) span.className = 'codicon codicon-$name';
+  }
+
+  Future<void> copy() async {
+    revert?.cancel();
+    try {
+      final text = await value();
+      await web.window.navigator.clipboard.writeText(text).toDart;
+      setIcon('check');
+      revert = Timer(const Duration(seconds: 3), () => setIcon('copy'));
+    } catch (_) {
+      // Left as `close`: a refused copy is worth seeing until the next try.
+      setIcon('close');
+    }
+  }
+
+  button = toolbarButton(
+    icon: 'copy',
+    title: description ?? 'Copy',
+    onClick: () {
+      // The handler is synchronous, and a failure inside an unawaited future
+      // would otherwise surface as an unhandled error with no button to blame.
+      unawaited(copy());
+    },
+  );
+  return button;
+}
+
+/// The same thing with a word on it instead of an icon.
+///
+/// Used where the button has to say what it copies — "Copy as cURL" — and the
+/// confirmation is the label changing rather than the icon.
+web.HTMLButtonElement copyToClipboardTextButton({
+  required Future<String> Function() value,
+  required String description,
+  String? copiedDescription,
+}) {
+  late final web.HTMLButtonElement button;
+  Timer? revert;
+
+  button = toolbarButton(
+    className: 'copy-to-clipboard-text-button',
+    label: description,
+    title: description,
+    onClick: () {
+      unawaited(() async {
+        revert?.cancel();
+        try {
+          final text = await value();
+          await web.window.navigator.clipboard.writeText(text).toDart;
+          button.textContent = copiedDescription ?? description;
+          revert = Timer(const Duration(seconds: 3),
+              () => button.textContent = description);
+        } catch (_) {
+          button.textContent = description;
+        }
+      }());
+    },
+  );
+  return button;
 }
