@@ -75,6 +75,29 @@ const String _prologue = r'''
 if (window.__pwDart)
   return;
 
+// Upstream runs its injected script in a utility world, out of reach of the
+// page's globals. This port evaluates in the main world, so a page that
+// overwrote `Map` (or another builtin the engine relies on) would break every
+// query. When that happened, take pristine builtins from a fresh realm.
+const __pwBuiltins = (() => {
+  const kinds = { Map: 'function', Set: 'function', WeakMap: 'function', WeakSet: 'function', Array: 'function', Object: 'function', RegExp: 'function', Error: 'function', JSON: 'object' };
+  const tampered = Object.keys(kinds).some(name => typeof globalThis[name] !== kinds[name]);
+  if (!tampered || typeof document === 'undefined')
+    return globalThis;
+  const iframe = document.createElement('iframe');
+  iframe.style.display = 'none';
+  (document.body || document.documentElement).appendChild(iframe);
+  const pristine = {};
+  for (const name of Object.keys(kinds))
+    pristine[name] = iframe.contentWindow[name];
+  iframe.remove();
+  return pristine;
+})();
+const Map = __pwBuiltins.Map;
+const Set = __pwBuiltins.Set;
+const WeakMap = __pwBuiltins.WeakMap;
+const WeakSet = __pwBuiltins.WeakSet;
+
 ''';
 
 /// The selector engines, the selector evaluation loop, the actionability
@@ -117,6 +140,10 @@ function queryCSSPiercing(root, body) {
 }
 
 function queryXPath(root, body) {
+  // Upstream's xpathSelectorEngine: below the document an absolute path is
+  // relative to the scope, so `div >> //span` stays inside the div.
+  if (body.startsWith('/') && root.nodeType !== 9)
+    body = '.' + body;
   const document = root.nodeType === 9 ? root : root.ownerDocument;
   const result = [];
   const it = document.evaluate(body, root, null, XPathResult.ORDERED_NODE_ITERATOR_TYPE);
@@ -127,8 +154,72 @@ function queryXPath(root, body) {
   return result;
 }
 
-function queryText(cache, root, spec) {
-  const { matcher, kind } = createTextMatcher(spec);
+// Ports injectedScript.ts#cssUnquote: the `text=` engine unquotes a quoted
+// body by dropping backslashes, not by JSON rules.
+function cssUnquote(s) {
+  s = s.substring(1, s.length - 1);
+  if (!s.includes('\\'))
+    return s;
+  const r = [];
+  let i = 0;
+  while (i < s.length) {
+    if (s[i] === '\\' && i + 1 < s.length)
+      i++;
+    r.push(s[i++]);
+  }
+  return r.join('');
+}
+
+// Ports injectedScript.ts#createTextMatcher for a selector *string*: the body
+// of `text=` (internal false) or of `internal:text=` (internal true).
+function createTextMatcherFromBody(selector, internal) {
+  if (selector[0] === '/' && selector.lastIndexOf('/') > 0) {
+    const lastSlash = selector.lastIndexOf('/');
+    let re;
+    try {
+      re = new RegExp(selector.substring(1, lastSlash), selector.substring(lastSlash + 1));
+    } catch (e) {
+      throw invalidSelectorError(e.message);
+    }
+    return { matcher: elementText => re.test(elementText.full), kind: 'regex' };
+  }
+  const unquote = internal ? JSON.parse.bind(JSON) : cssUnquote;
+  let strict = false;
+  if (selector.length > 1 && selector[0] === '"' && selector[selector.length - 1] === '"') {
+    selector = unquote(selector);
+    strict = true;
+  } else if (internal && selector.length > 1 && selector[0] === '"' && selector[selector.length - 2] === '"' && selector[selector.length - 1] === 'i') {
+    selector = unquote(selector.substring(0, selector.length - 1));
+    strict = false;
+  } else if (internal && selector.length > 1 && selector[0] === '"' && selector[selector.length - 2] === '"' && selector[selector.length - 1] === 's') {
+    selector = unquote(selector.substring(0, selector.length - 1));
+    strict = true;
+  } else if (selector.length > 1 && selector[0] === "'" && selector[selector.length - 1] === "'") {
+    selector = unquote(selector);
+    strict = true;
+  }
+  selector = normalizeWhiteSpace(selector);
+  if (strict) {
+    if (internal)
+      return { kind: 'strict', matcher: elementText => elementText.normalized === selector };
+    const strictTextNodeMatcher = elementText => {
+      if (!selector && !elementText.immediate.length)
+        return true;
+      return elementText.immediate.some(s => normalizeWhiteSpace(s) === selector);
+    };
+    return { matcher: strictTextNodeMatcher, kind: 'strict' };
+  }
+  selector = selector.toLowerCase();
+  return { kind: 'lax', matcher: elementText => elementText.normalized.toLowerCase().includes(selector) };
+}
+
+// `part` is either `{text: spec}` (the getByText family, always internal) or
+// `{body, internal}`, the raw body of a `text=`/`internal:text=` selector.
+function queryText(cache, root, part) {
+  const internal = part.body === undefined ? true : !!part.internal;
+  const { matcher, kind } = part.body === undefined
+      ? createTextMatcher(part.text)
+      : createTextMatcherFromBody(part.body, internal);
   const result = [];
   let lastDidNotMatchSelf = null;
   const appendElement = element => {
@@ -137,12 +228,13 @@ function queryText(cache, root, spec) {
     const matches = elementMatchesText(cache, element, matcher);
     if (matches === 'none')
       lastDidNotMatchSelf = element;
-    if (matches === 'self')
+    if (matches === 'self' || (matches === 'selfAndChildren' && kind === 'strict' && !internal))
       result.push(element);
   };
   if (root.nodeType === 1)
     appendElement(root);
-  for (const element of allElementsPiercing(root))
+  // `text:light=` (upstream's non-piercing variant) stays out of shadow roots.
+  for (const element of (part.light ? root.querySelectorAll("*") : allElementsPiercing(root)))
     appendElement(element);
   return result;
 }
@@ -168,6 +260,28 @@ function queryTestId(root, names, spec) {
   }));
 }
 
+// Ports selectorUtils.ts#matchesAttributePart for the role engine's name and
+// description, whose string values are whitespace-normalized first.
+function matchesRoleAttribute(value, attr) {
+  if (attr.regex)
+    return !!value.match(toRegExp(attr.regex));
+  let expected = normalizeWhiteSpace(attr.value);
+  let actual = value;
+  if (!attr.caseSensitive) {
+    expected = expected.toUpperCase();
+    actual = actual.toUpperCase();
+  }
+  switch (attr.op) {
+    case '=': return actual === expected;
+    case '*=': return actual.includes(expected);
+    case '^=': return actual.startsWith(expected);
+    case '$=': return actual.endsWith(expected);
+    case '|=': return actual === expected || actual.startsWith(expected + '-');
+    case '~=': return actual.split(' ').includes(expected);
+  }
+  return false;
+}
+
 function queryRole(root, options) {
   const result = [];
   for (const element of allElementsPiercing(root)) {
@@ -187,6 +301,17 @@ function queryRole(root, options) {
       continue;
     if (!options.includeHidden && isElementHiddenForAria(element))
       continue;
+    // The public `role=` engine: `[name="x"]`, `[name*="x"i]`, `[name=/re/]`.
+    if (options.nameAttr !== undefined) {
+      const accessibleName = normalizeWhiteSpace(getElementAccessibleName(element, !!options.includeHidden));
+      if (!matchesRoleAttribute(accessibleName, options.nameAttr))
+        continue;
+    }
+    if (options.descriptionAttr !== undefined) {
+      const accessibleDescription = normalizeWhiteSpace(getElementAccessibleDescription(element, !!options.includeHidden));
+      if (!matchesRoleAttribute(accessibleDescription, options.descriptionAttr))
+        continue;
+    }
     if (options.name !== undefined) {
       const accessibleName = normalizeWhiteSpace(getElementAccessibleName(element, !!options.includeHidden));
       const spec = options.name.regex
@@ -214,7 +339,7 @@ function queryEngine(cache, scope, part) {
   switch (part.engine) {
     case 'css': return queryCSS(scope, part.body);
     case 'xpath': return queryXPath(scope, part.body);
-    case 'text': return queryText(cache, scope, part.text);
+    case 'text': return queryText(cache, scope, part);
     case 'label': return queryLabel(cache, scope, part.text);
     case 'attr': return queryAttr(scope, part.name, part.text);
     case 'testid': return queryTestId(scope, part.names, part.text);
@@ -243,6 +368,18 @@ function queryCustom(scope, part) {
 }
 
 function queryParts(root, parts) {
+  // Ports the capture handling of injectedScript.ts#querySelectorAll: the
+  // parts after the `*` capture become an `internal:has` of the captured one.
+  const captureIndex = parts.findIndex(p => p.capture);
+  if (captureIndex !== -1) {
+    if (parts.some(p => p.engine === 'nth'))
+      throw invalidSelectorError(`Can't query n-th element in a request with the capture.`);
+    const withHas = parts.slice(0, captureIndex + 1);
+    withHas[captureIndex] = Object.assign({}, withHas[captureIndex], { capture: false });
+    if (captureIndex < parts.length - 1)
+      withHas.push({ engine: 'has', parts: parts.slice(captureIndex + 1) });
+    return queryParts(root, withHas);
+  }
   const cache = new Map();
   let elements = [root];
   for (const part of parts) {
@@ -259,17 +396,29 @@ function queryParts(root, parts) {
         throw error;
       }
       elements = [element];
+    } else if (part.engine === 'invalid') {
+      throw invalidSelectorError(part.message);
     } else if (part.engine === 'chain') {
-      // Upstream's `internal:chain`: the inner selector, resolved inside each
-      // element matched so far.
       const next = [];
       for (const scope of elements) {
         for (const element of queryParts(scope, part.parts)) {
-          if (element !== scope && !next.includes(element))
+          if (!next.includes(element))
             next.push(element);
         }
       }
       elements = next;
+    } else if (part.engine === 'layout') {
+      const inner = queryParts(root, part.parts);
+      const scored = [];
+      for (const element of elements) {
+        if (element.nodeType !== 1)
+          continue;
+        const score = layoutSelectorScore(part.name, element, inner, part.distance);
+        if (score !== undefined)
+          scored.push({ element, score });
+      }
+      scored.sort((a, b) => a.score - b.score);
+      elements = scored.map(s => s.element);
     } else if (part.engine === 'describe') {
       // Upstream's `internal:describe` engine: it only names the locator, and
       // keeps the elements it is given.
@@ -394,6 +543,43 @@ function describeSelector(parts) {
       default: return part.engine;
     }
   }).join(' >> ');
+}
+
+// Ports injectedScript.ts#previewNode: the one-line form of a node that
+// error messages and handle previews print.
+function previewNode(node) {
+  const oneLine = s => s.replace(/\n/g, '↵').replace(/\t/g, '⇆');
+  const trim = (s, cap) => s.length > cap ? s.substring(0, cap - 1) + '…' : s;
+  if (node.nodeType === 3)
+    return oneLine('#text=' + (node.nodeValue || ''));
+  if (node.nodeType !== 1)
+    return oneLine('<' + node.nodeName.toLowerCase() + ' />');
+  const booleanAttributes = new Set(['checked', 'selected', 'disabled', 'readonly', 'multiple']);
+  const autoClosing = new Set(['AREA', 'BASE', 'BR', 'COL', 'COMMAND', 'EMBED', 'HR', 'IMG', 'INPUT', 'KEYGEN', 'LINK', 'MENUITEM', 'META', 'PARAM', 'SOURCE', 'TRACK', 'WBR']);
+  const attrs = [];
+  for (let i = 0; i < node.attributes.length; i++) {
+    const { name, value } = node.attributes[i];
+    if (name === 'style')
+      continue;
+    if (!value && booleanAttributes.has(name))
+      attrs.push(' ' + name);
+    else
+      attrs.push(' ' + name + '="' + value + '"');
+  }
+  attrs.sort((a, b) => a.length - b.length);
+  const attrText = trim(attrs.join(''), 500);
+  const tag = node.nodeName.toLowerCase();
+  if (autoClosing.has(node.nodeName))
+    return oneLine('<' + tag + attrText + '/>');
+  const children = node.childNodes;
+  let onlyText = false;
+  if (children.length <= 5) {
+    onlyText = true;
+    for (let i = 0; i < children.length; i++)
+      onlyText = onlyText && children[i].nodeType === 3;
+  }
+  const text = onlyText ? (node.textContent || '') : (children.length ? '…' : '');
+  return oneLine('<' + tag + attrText + '>' + trim(text, 50) + '</' + tag + '>');
 }
 
 function describeText(spec) {
@@ -1531,10 +1717,23 @@ window.__pwDart = {
     if (!elements.length)
       return null;
     if (strict && elements.length > 1) {
-      throw new Error('strict mode violation: ' + describeSelector(parts) +
+      const error = new Error('strict mode violation: ' + describeSelector(parts) +
           ' resolved to ' + elements.length + ' elements');
+      // The Dart side rebuilds the message with the locator spelling.
+      error.__pwStrict = { count: elements.length, previews: elements.slice(0, 10).map(previewNode) };
+      throw error;
     }
     return elements[0];
+  },
+
+  previewNode,
+
+  // The `<iframe> was expected` check of frameSelectors.ts: null when
+  // `element` owns a frame, its preview otherwise.
+  previewIfNotFrame(element) {
+    if (element && (element.nodeName === 'IFRAME' || element.nodeName === 'FRAME'))
+      return null;
+    return previewNode(element);
   },
 
   count(parts, root) {
@@ -1563,6 +1762,8 @@ window.__pwDart = {
     } catch (e) {
       if (isInvalidSelectorError(e))
         return { error: 'invalid', message: e.message };
+      if (e && e.__pwStrict)
+        return Object.assign({ error: 'strict', message: e.message }, e.__pwStrict);
       if (e && e.__pwDetached)
         return { error: 'detached', message: e.message };
       throw e;
@@ -1593,21 +1794,22 @@ window.__pwDart = {
         return { error: 'invalid', message: e.message };
       if (e && e.__pwDetached)
         return { error: 'detached', message: e.message };
-      return { error: 'strict', message: e.message };
+      return Object.assign({ error: 'strict', message: e.message }, e.__pwStrict || {});
     }
     if (!element)
       return { error: 'notfound' };
-    if (states && states.length) {
-      const missing = checkStates(element, states, options);
-      if (missing)
-        return { error: 'state', state: missing };
-    }
+    // An exception past this point is about the element itself (wrong kind
+    // of node, a page function that threw): upstream fails the call at once
+    // instead of retrying, and so does the Dart side on `fatal`.
     try {
+      if (states && states.length) {
+        const missing = checkStates(element, states, options);
+        if (missing)
+          return { error: 'state', state: missing };
+      }
       return { ok: true, value: body(element) };
     } catch (e) {
-      if (e && e.__pwFatal)
-        return { error: 'fatal', message: e.message };
-      throw e;
+      return { error: 'fatal', message: (e && e.message !== undefined) ? e.message : String(e) };
     }
   },
 

@@ -46,7 +46,10 @@ class FrameLocatorImpl extends FrameLocator {
     if (inner.frame != _owner.frame) {
       throw PlaywrightException('Locators must belong to the same frame.');
     }
-    return inner.selector.parts;
+    // A frame prefix shared with this frame locator is dropped, as upstream's
+    // parseSelector does for nested selectors.
+    return nestedPartsFor(
+        [..._owner.selector.parts, Selectors.frame()], inner.selector.parts);
   }
 
   @override

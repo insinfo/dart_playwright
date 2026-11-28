@@ -11,7 +11,7 @@ export 'src/browser_context.dart';
 export 'src/cdp_session.dart' show CDPSession;
 export 'src/selectors.dart' show Selectors;
 export 'src/page.dart';
-export 'src/locator.dart' hide Selectors;
+export 'src/locator.dart' hide Selectors, nestedPartsFor, filterParts;
 export 'src/frame.dart';
 export 'src/frame_locator.dart';
 export 'src/network.dart';

@@ -8,6 +8,9 @@
 
 import 'dart:convert';
 
+import 'package:playwright_isomorphic/src/js_regexp.dart' as iso;
+import 'package:playwright_isomorphic/src/selector_parser.dart' as iso;
+
 /// How a piece of text is matched: a literal string (exact or a
 /// case-insensitive substring) or a regular expression.
 ///
@@ -126,13 +129,28 @@ class ParsedSelector {
   @override
   String toString() => description;
 
+  /// One part in upstream's selector string syntax, so the description can
+  /// be fed back to `asLocator` (the trace viewer and the error messages do).
   static String _describePart(Map<String, dynamic> part) {
+    final described = _describeEngine(part);
+    if (part['capture'] != true) return described;
+    return part['engine'] == 'css' ? '*css=$described' : '*$described';
+  }
+
+  static String _describeEngine(Map<String, dynamic> part) {
+    String nested() => jsonEncode(ParsedSelector(_nested(part)).description);
     switch (part['engine']) {
       case 'css':
         return part['body'] as String;
       case 'xpath':
         return 'xpath=${part['body']}';
       case 'text':
+        if (part['body'] != null) {
+          final engine = part['internal'] == true
+              ? 'internal:text'
+              : (part['light'] == true ? 'text:light' : 'text');
+          return '$engine=${part['body']}';
+        }
         return 'internal:text=${_describeText(part['text'])}';
       case 'label':
         return 'internal:label=${_describeText(part['text'])}';
@@ -142,35 +160,63 @@ class ParsedSelector {
         return 'internal:testid=[${(part['names'] as List).join(',')}'
             '=${_describeText(part['text'])}]';
       case 'role':
-        return 'internal:role=${part['role']}'
-            '${part['name'] != null ? '[name=${_describeText(part['name'])}]' : ''}';
+        return _describeRole(part);
       case 'nth':
         return 'nth=${part['index']}';
       case 'visible':
         return 'visible=${part['value']}';
       case 'has':
-        return 'internal:has=${ParsedSelector(_nested(part)).description}';
+        return 'internal:has=${nested()}';
       case 'hasNot':
-        return 'internal:has-not=${ParsedSelector(_nested(part)).description}';
+        return 'internal:has-not=${nested()}';
       case 'hasText':
         return 'internal:has-text=${_describeText(part['text'])}';
       case 'hasNotText':
         return 'internal:has-not-text=${_describeText(part['text'])}';
       case 'and':
-        return 'internal:and=${ParsedSelector(_nested(part)).description}';
+        return 'internal:and=${nested()}';
       case 'or':
-        return 'internal:or=${ParsedSelector(_nested(part)).description}';
-      case 'frame':
-        return 'internal:control=enter-frame';
+        return 'internal:or=${nested()}';
+      case 'chain':
+        return 'internal:chain=${nested()}';
+      case 'layout':
+        final distance = part['distance'];
+        return '${part['name']}=${nested()}'
+            '${distance != null ? ',$distance' : ''}';
       case 'describe':
         return 'internal:describe=${jsonEncode(part['description'])}';
+      case 'frame':
+        return 'internal:control=enter-frame';
+      case 'anyFrame':
+        return 'internal:control=any-frame';
       case 'handle':
         return 'internal:handle';
-      case 'chain':
-        return 'internal:chain=${jsonEncode(ParsedSelector(_nested(part)).description)}';
+      case 'invalid':
+        return '${part['message']}';
       default:
         return part['engine'].toString();
     }
+  }
+
+  /// Upstream's `getByRoleSelector` order.
+  static String _describeRole(Map<String, dynamic> part) {
+    final props = <String>[];
+    void add(String name, Object? value) {
+      if (value != null) props.add('[$name=$value]');
+    }
+
+    add('checked', part['checked']);
+    add('disabled', part['disabled']);
+    add('selected', part['selected']);
+    add('expanded', part['expanded']);
+    add('include-hidden', part['includeHidden']);
+    add('level', part['level']);
+    if (part['name'] != null) add('name', _describeText(part['name']));
+    if (part['description'] != null) {
+      add('description', _describeText(part['description']));
+    }
+    add('pressed', part['pressed']);
+    return 'internal:role=${part['role']}${props.join()}';
   }
 
   static List<Map<String, dynamic>> _nested(Map<String, dynamic> part) =>
@@ -310,56 +356,136 @@ class Selectors {
 
   /// Parses a Playwright selector string into engine parts.
   ///
-  /// Supports the forms the port actually needs: `>>` chaining, the `css=`,
-  /// `css:light=`, `xpath=`, `text=`, `id=`, `nth=` and `visible=` prefixes,
-  /// and upstream's implicit detection (`//`/`..` is XPath, a quoted string is
-  /// text, anything else is CSS). The CSS body itself is parsed in the page by
-  /// the ported `cssParser`, so Playwright's CSS extensions (`:has-text()`,
-  /// `:visible`, `:nth-match()`, the layout selectors, `:light()`) all work.
-  /// Custom registered engines are not supported.
+  /// The string is split by upstream's own parser (`selectorParser.ts`, ported
+  /// in `playwright_isomorphic`), so `>>` chaining, quoting, the `*` capture,
+  /// implicit engines (`//` is XPath, a quoted string is text, anything else
+  /// is CSS) and the nested `internal:has=`/`and=`/`or=`/`chain=` bodies all
+  /// follow upstream. Each upstream engine is then mapped onto the structured
+  /// parts `window.__pwDart` evaluates. The CSS body itself is evaluated in
+  /// the page by the ported `cssParser`, so Playwright's CSS extensions
+  /// (`:has-text()`, `:visible`, `:nth-match()`, the layout selectors,
+  /// `:light()`) all work.
+  ///
+  /// A selector that does not parse, or names an engine this port does not
+  /// have, is not thrown here: it becomes an `invalid` part, and the first
+  /// action on the locator fails with InvalidSelectorError, which is when
+  /// upstream reports it too. Custom registered engines are not supported.
   static ParsedSelector parse(String selector) {
-    final parts = <Map<String, dynamic>>[];
-    for (final chunk in _splitChain(selector)) {
-      parts.add(_parsePart(chunk.trim()));
+    try {
+      return ParsedSelector(_fromParsed(iso.parseSelector(selector), selector));
+    } on iso.InvalidSelectorError catch (error) {
+      return ParsedSelector([_invalid(error.message)]);
+    } on _UnsupportedEngine catch (error) {
+      return ParsedSelector([_invalid(error.message)]);
+    } catch (error) {
+      return ParsedSelector([
+        _invalid('Malformed selector: $selector (${_errorMessage(error)})')
+      ]);
     }
-    if (parts.isEmpty) {
-      throw ArgumentError('Selector must not be empty');
-    }
-    return ParsedSelector(parts);
   }
 
-  /// Splits on `>>` that is not inside a quoted string.
-  static List<String> _splitChain(String selector) {
-    final result = <String>[];
-    final buffer = StringBuffer();
-    String? quote;
-    for (var i = 0; i < selector.length; i++) {
-      final ch = selector[i];
-      if (quote != null) {
-        if (ch == r'\' && i + 1 < selector.length) {
-          buffer.write(ch);
-          buffer.write(selector[++i]);
-          continue;
-        }
-        if (ch == quote) quote = null;
-        buffer.write(ch);
-        continue;
-      }
-      if (ch == '"' || ch == "'" || ch == '`') {
-        quote = ch;
-        buffer.write(ch);
-        continue;
-      }
-      if (ch == '>' && i + 1 < selector.length && selector[i + 1] == '>') {
-        result.add(buffer.toString());
-        buffer.clear();
-        i++;
-        continue;
-      }
-      buffer.write(ch);
+  static String _errorMessage(Object error) =>
+      error is ArgumentError ? '${error.message}' : '$error';
+
+  static Map<String, dynamic> _invalid(String message) =>
+      {'engine': 'invalid', 'message': message};
+
+  /// The attribute engines: `id=foo` is `[id="foo"]`, piercing shadow roots.
+  static const _attributeEngines = {
+    'id',
+    'data-testid',
+    'data-test-id',
+    'data-test',
+  };
+
+  static List<Map<String, dynamic>> _fromParsed(
+      iso.ParsedSelector parsed, String source) {
+    final parts = <Map<String, dynamic>>[];
+    for (var i = 0; i < parsed.parts.length; i++) {
+      final part = _fromPart(parsed.parts[i], source);
+      if (parsed.capture == i) part['capture'] = true;
+      parts.add(part);
     }
-    result.add(buffer.toString());
-    return result;
+    return parts;
+  }
+
+  static Map<String, dynamic> _fromPart(
+      iso.ParsedSelectorPart part, String source) {
+    final name = part.name;
+    final body = part.body;
+    if (body is iso.NestedSelectorBody) {
+      final nested = _fromParsed(body.parsed, source);
+      switch (name) {
+        case 'internal:has':
+          return {'engine': 'has', 'parts': nested};
+        case 'internal:has-not':
+          return {'engine': 'hasNot', 'parts': nested};
+        case 'internal:and':
+          return {'engine': 'and', 'parts': nested};
+        case 'internal:or':
+          return {'engine': 'or', 'parts': nested};
+        case 'internal:chain':
+          return {'engine': 'chain', 'parts': nested};
+        default:
+          // left-of, right-of, above, below, near.
+          return {
+            'engine': 'layout',
+            'name': name,
+            'parts': nested,
+            if (body.distance != null) 'distance': body.distance,
+          };
+      }
+    }
+    final text = part.source;
+    if (name.endsWith(':light')) {
+      final attribute = name.substring(0, name.length - ':light'.length);
+      if (_attributeEngines.contains(attribute)) {
+        return css(':light([$attribute=${jsonEncode(text)}])');
+      }
+    }
+    if (_attributeEngines.contains(name)) {
+      return css('[$name=${jsonEncode(text)}]');
+    }
+    switch (name) {
+      case 'css':
+        return css(text);
+      case 'xpath':
+        return xpath(text);
+      case 'text':
+        return {'engine': 'text', 'body': text, 'internal': false};
+      case 'text:light':
+        return {
+          'engine': 'text',
+          'body': text,
+          'internal': false,
+          'light': true
+        };
+      case 'nth':
+        if (text == 'first') return nth(0);
+        if (text == 'last') return nth(-1);
+        final index = int.tryParse(text.trim());
+        if (index == null) return _invalid('Malformed selector: nth=$text');
+        return nth(index);
+      case 'visible':
+        return visible(text == 'true');
+      case 'role':
+        return _roleEngine(text);
+      case 'internal:describe':
+        final description = jsonDecode(text);
+        if (description is! String) {
+          return _invalid('Malformed selector: internal:describe=$text');
+        }
+        return describe(description);
+      case 'internal:text':
+        return {'engine': 'text', 'body': text, 'internal': true};
+    }
+    if (name.startsWith('internal:')) return _parseInternalPart('$name=$text');
+    final custom = customEngines[name];
+    if (custom != null) {
+      return {'engine': 'custom', 'name': name, 'body': text, 'source': custom};
+    }
+    throw _UnsupportedEngine(
+        'Unknown engine "$name" while parsing selector $source');
   }
 
   /// The engines `selectors.register` added, by name, with the JavaScript
@@ -423,49 +549,156 @@ class Selectors {
     customEngines[name] = source;
   }
 
-  static Map<String, dynamic> _parsePart(String body) {
-    if (body.isEmpty) {
-      throw ArgumentError('Selector part must not be empty');
+  static const _kAriaCheckedRoles = [
+    'checkbox',
+    'menuitemcheckbox',
+    'option',
+    'radio',
+    'switch',
+    'menuitemradio',
+    'treeitem'
+  ];
+  static const _kAriaPressedRoles = ['button'];
+  static const _kAriaSelectedRoles = [
+    'gridcell',
+    'option',
+    'row',
+    'tab',
+    'rowheader',
+    'columnheader',
+    'treeitem'
+  ];
+  static const _kAriaExpandedRoles = [
+    'application',
+    'button',
+    'checkbox',
+    'combobox',
+    'gridcell',
+    'link',
+    'listbox',
+    'menuitem',
+    'row',
+    'rowheader',
+    'tab',
+    'treeitem',
+    'columnheader',
+    'menuitemcheckbox',
+    'menuitemradio',
+    'switch'
+  ];
+  static const _kAriaLevelRoles = ['heading', 'listitem', 'row', 'treeitem'];
+
+  /// The public `role=` engine: `role=button[name="Hi"][pressed]`.
+  ///
+  /// Ports the attribute validation of upstream's `roleSelectorEngine.ts`; a
+  /// bad attribute becomes an `invalid` part carrying upstream's message.
+  static Map<String, dynamic> _roleEngine(String body) {
+    final iso.AttributeSelector parsed;
+    try {
+      parsed = iso.parseAttributeSelector(body, true);
+    } on iso.InvalidSelectorError catch (error) {
+      return _invalid(error.message);
     }
-    if (customEngines.isNotEmpty) {
-      final equals = body.indexOf('=');
-      if (equals > 0) {
-        final name = body.substring(0, equals).trim();
-        final source = customEngines[name];
-        if (source != null) {
-          return {
-            'engine': 'custom',
-            'name': name,
-            'body': body.substring(equals + 1),
-            'source': source,
-          };
-        }
+    if (parsed.name.isEmpty) return _invalid('Role must not be empty');
+    final role = parsed.name;
+    final part = <String, dynamic>{'engine': 'role', 'role': role};
+    String jsonish(Object? v) => v is String ? jsonEncode(v) : '$v';
+    String? checkRole(String attr, List<String> roles) {
+      if (roles.contains(role)) return null;
+      final sorted = [...roles]..sort();
+      return '"$attr" attribute is only supported for roles: '
+          '${sorted.map((r) => '"$r"').join(', ')}';
+    }
+
+    String? checkValues(iso.AttributeSelectorPart attr, List<Object> values) {
+      if (attr.op != '<truthy>' && !values.contains(attr.value)) {
+        return '"${attr.name}" must be one of '
+            '${values.map(jsonish).join(', ')}';
       }
+      return null;
     }
-    if (body.startsWith('internal:')) return _parseInternalPart(body);
-    if (body.startsWith('css=')) return css(body.substring(4));
-    // `css:light=` is upstream's opt-out from shadow piercing; it is spelled
-    // `:light()` once it reaches the evaluator.
-    if (body.startsWith('css:light=')) {
-      return css(':light(${body.substring(10)})');
+
+    String? checkOp(iso.AttributeSelectorPart attr) {
+      if (attr.op != '<truthy>' && attr.op != '=') {
+        return '"${attr.name}" does not support "${attr.op}" matcher';
+      }
+      return null;
     }
-    if (body.startsWith('xpath=')) return xpath(body.substring(6));
-    if (body.startsWith('nth=')) {
-      final raw = body.substring(4);
-      if (raw == 'first') return nth(0);
-      if (raw == 'last') return nth(-1);
-      return nth(int.parse(raw));
+
+    Map<String, dynamic> matcher(iso.AttributeSelectorPart attr) {
+      final value = attr.value;
+      if (value is iso.JsRegExp) {
+        return {
+          'op': attr.op,
+          'regex': {'source': value.source, 'flags': value.flags},
+        };
+      }
+      return {
+        'op': attr.op,
+        'value': '$value',
+        'caseSensitive': attr.caseSensitive,
+      };
     }
-    if (body.startsWith('visible=')) {
-      return visible(body.substring(8) == 'true');
+
+    for (final attr in parsed.attributes) {
+      final truthy = attr.op == '<truthy>';
+      String? error;
+      switch (attr.name) {
+        case 'checked':
+        case 'pressed':
+          error = checkRole(
+                  attr.name,
+                  attr.name == 'checked'
+                      ? _kAriaCheckedRoles
+                      : _kAriaPressedRoles) ??
+              checkValues(attr, [true, false, 'mixed']) ??
+              checkOp(attr);
+          part[attr.name] = truthy ? true : attr.value;
+          break;
+        case 'selected':
+        case 'expanded':
+          error = checkRole(
+                  attr.name,
+                  attr.name == 'selected'
+                      ? _kAriaSelectedRoles
+                      : _kAriaExpandedRoles) ??
+              checkValues(attr, [true, false]) ??
+              checkOp(attr);
+          part[attr.name] = truthy ? true : attr.value;
+          break;
+        case 'level':
+          error = checkRole(attr.name, _kAriaLevelRoles);
+          final value = attr.value;
+          final level = value is num ? value : num.tryParse('$value');
+          if (error == null && (attr.op != '=' || level == null)) {
+            error = '"level" attribute must be compared to a number';
+          }
+          part['level'] = level;
+          break;
+        case 'disabled':
+        case 'include-hidden':
+          error = checkValues(attr, [true, false]) ?? checkOp(attr);
+          part[attr.name == 'disabled' ? 'disabled' : 'includeHidden'] =
+              truthy ? true : attr.value;
+          break;
+        case 'name':
+        case 'description':
+          if (truthy) {
+            error = '"${attr.name}" attribute must have a value';
+          } else if (attr.value is! String && attr.value is! iso.JsRegExp) {
+            error = '"${attr.name}" attribute must be a string or a regular '
+                'expression';
+          }
+          part['${attr.name}Attr'] = matcher(attr);
+          break;
+        default:
+          error = 'Unknown attribute "${attr.name}", must be one of '
+              '"checked", "description", "disabled", "expanded", '
+              '"include-hidden", "level", "name", "pressed", "selected".';
+      }
+      if (error != null) return _invalid(error);
     }
-    if (body.startsWith('id=')) return css('#${body.substring(3)}');
-    if (body.startsWith('text=')) return _parseTextBody(body.substring(5));
-    if (body.startsWith('//') || body.startsWith('..')) return xpath(body);
-    if (body.length > 1 && body.startsWith('"') && body.endsWith('"')) {
-      return _parseTextBody(body);
-    }
-    return css(body);
+    return part;
   }
 
   /// The `internal:*` engines, which is the spelling the in-page selector
@@ -483,6 +716,7 @@ class Selectors {
     switch (name) {
       case 'internal:control':
         if (value == 'enter-frame') return frame();
+        if (value == 'any-frame') return {'engine': 'anyFrame'};
         throw ArgumentError('Unsupported selector: $body');
       case 'internal:chain':
         final inner = jsonDecode(value);
@@ -560,6 +794,9 @@ class Selectors {
           part[attribute.key] =
               attribute.value == 'mixed' ? 'mixed' : attribute.value == 'true';
           break;
+        case 'include-hidden':
+          part['includeHidden'] = attribute.value == 'true';
+          break;
         default:
           part[attribute.key] = attribute.value == 'true';
       }
@@ -624,27 +861,10 @@ class Selectors {
     }
     return TextMatch.text(text).toJson();
   }
+}
 
-  /// `text="foo"` is exact; `text=foo` is a case-insensitive substring;
-  /// `text=/re/flags` is a regular expression. Matches upstream's
-  /// `createTextMatcher`.
-  static Map<String, dynamic> _parseTextBody(String body) {
-    if (body.length > 1 && body.startsWith('/') && body.lastIndexOf('/') > 0) {
-      final lastSlash = body.lastIndexOf('/');
-      final source = body.substring(1, lastSlash);
-      final flags = body.substring(lastSlash + 1);
-      return byText(RegExp(source,
-          caseSensitive: !flags.contains('i'),
-          multiLine: flags.contains('m'),
-          dotAll: flags.contains('s'),
-          unicode: flags.contains('u')));
-    }
-    if (body.length > 1 && body.startsWith('"') && body.endsWith('"')) {
-      return byText(jsonDecode(body) as String, exact: true);
-    }
-    if (body.length > 1 && body.startsWith("'") && body.endsWith("'")) {
-      return byText(body.substring(1, body.length - 1), exact: true);
-    }
-    return byText(body);
-  }
+/// An engine name upstream knows but this port does not evaluate.
+class _UnsupportedEngine implements Exception {
+  final String message;
+  _UnsupportedEngine(this.message);
 }
