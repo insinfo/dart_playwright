@@ -1,3 +1,5 @@
+import 'package:playwright_protocol/playwright_protocol.dart' show PlaywrightException;
+import '../core_page.dart' show CorePage;
 import '../mouse.dart';
 import '../keyboard.dart';
 import '../mac_editing_commands.dart';
@@ -68,8 +70,15 @@ class WkRawKeyboard implements RawKeyboard {
 /// command, not a page-target one.
 class WkRawMouse implements RawMouse {
   final WkPageProxySession session;
+  CorePage? _page;
 
   WkRawMouse(this.session);
+
+  /// The page this mouse drives (upstream `RawMouseImpl.setPage`): [wheel]
+  /// evaluates in its main frame and reads its context's `isMobile`.
+  void setPage(CorePage page) {
+    _page = page;
+  }
 
   @override
   Future<void> move(double x, double y,
@@ -123,6 +132,22 @@ class WkRawMouse implements RawMouse {
   @override
   Future<void> wheel(double x, double y, double deltaX, double deltaY,
       {Set<String> modifiers = const {}}) async {
+    final page = _page!;
+    if (page.browserContext?.options.isMobile ?? false) {
+      throw PlaywrightException('Mouse wheel is not supported in mobile WebKit');
+    }
+    // Upstream wkInput.ts `wheel`. On macOS the wheel event is hit-tested by
+    // the UI-process scrolling tree before it reaches the web process, and
+    // that tree only learns about the page's wheel listeners (its event
+    // region) in a rendering update. Without one since the listener was
+    // added, the event is consumed there: no `wheel` event, no scroll.
+    await session.sendToTarget('Page.updateScrollingState');
+    // Wheel events hit the compositor first, so wait one frame for it to be
+    // synced. This must go through the frame's evaluate, which awaits the
+    // promise: WebKit's Runtime.evaluate ignores `awaitPromise` and would
+    // hand back the pending Promise at once, skipping the wait. The port has
+    // no utility world, so this runs in the main one.
+    await page.mainFrame.evaluate('new Promise(requestAnimationFrame)');
     await session.send('Input.dispatchWheelEvent', {
       'x': x,
       'y': y,
