@@ -26,6 +26,7 @@ import 'instrumented.dart';
 import 'page.dart';
 import 'page_error.dart';
 import 'route.dart';
+import 'timeout_settings.dart';
 import 'tracing.dart';
 import 'web_socket_route.dart';
 import 'waiter.dart';
@@ -152,8 +153,8 @@ abstract class BrowserContext {
   /// The default timeout of this context's pages, which also applies to
   /// navigations when [setDefaultNavigationTimeout] was not called.
   ///
-  /// Navigations honor it today; locator actions keep their own 30 s
-  /// default until the page layer reads `timeoutSettings` from the core page.
+  /// Locator actions, waits and navigations of every page read it, unless
+  /// the page set its own with `page.setDefaultTimeout`.
   void setDefaultTimeout(Duration? timeout);
 
   /// A raw Chrome DevTools Protocol session on [page] — a [Page], or the main
@@ -506,12 +507,19 @@ class BrowserContextImpl implements BrowserContext {
       _coreContext.setHTTPCredentials(httpCredentials);
 
   @override
-  void setDefaultNavigationTimeout(Duration? timeout) =>
-      _coreContext.timeoutSettings.setDefaultNavigationTimeout(timeout);
+  void setDefaultNavigationTimeout(Duration? timeout) {
+    // The page layer reads the public settings; the core keeps its own copy
+    // for the waits the engines run without a caller-supplied timeout.
+    timeoutSettingsForContext(_coreContext)
+        .setDefaultNavigationTimeout(timeout);
+    _coreContext.timeoutSettings.setDefaultNavigationTimeout(timeout);
+  }
 
   @override
-  void setDefaultTimeout(Duration? timeout) =>
-      _coreContext.timeoutSettings.setDefaultTimeout(timeout);
+  void setDefaultTimeout(Duration? timeout) {
+    timeoutSettingsForContext(_coreContext).setDefaultTimeout(timeout);
+    _coreContext.timeoutSettings.setDefaultTimeout(timeout);
+  }
 
   @override
   Future<CDPSession> newCDPSession(Object page) async {

@@ -2351,7 +2351,10 @@ A frente de Page deixou tres pontas para esta, que foram fechadas aqui:
   Chromium fecha o alvo (`Target.closeTarget`, que pula o `beforeunload`,
   como o `_closePage` do upstream) e os tres motores esperam o fechamento;
   com ele, `Page.close`/`Playwright.closePage` rodam o `beforeunload` e a
-  chamada volta sem esperar.
+  chamada volta sem esperar. Como `close()` agora so volta com a pagina
+  fechada, `screencast.start()` numa pagina ja fechada deixou de lancar
+  `Screencast ja parado` e so devolve o stream fechado, que e o que o teste
+  `Deve fechar o stream quando a pagina ja estava fechada` sempre pediu.
 - **`waitForRequest`/`waitForResponse(url:)`**: glob (resolvido contra o
   `baseURL`) ou `RegExp`, alem do predicado.
 

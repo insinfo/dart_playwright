@@ -97,6 +97,10 @@ abstract class CorePage extends EventEmitter {
   CoreFrame get mainFrame;
   List<CoreFrame> get frames;
 
+  /// The `reason` given to `page.close`, or null.
+  String? get closeReason;
+  set closeReason(String? value);
+
   /// This page's default timeouts, falling back to its context's.
   ///
   /// The engines read the navigation timeout from here when a navigation
@@ -390,7 +394,10 @@ abstract class CorePage extends EventEmitter {
   /// `page.coverage` on the Chromium page alone. See [CoreCoverage].
   CoreCoverage get coverage;
 
-  Future<void> close();
+  /// Closes the page. With [runBeforeUnload] the page's `beforeunload`
+  /// handlers run first and may keep it open (a `beforeunload` dialog);
+  /// without, it closes unconditionally — upstream's two modes.
+  Future<void> close({bool runBeforeUnload = false});
 
   // ------------------------------------------------------- page API tail
 
@@ -642,6 +649,10 @@ mixin CorePageOwnership {
 
   /// See [CorePage.guid].
   final String guid = 'page@${createGuid()}';
+
+  /// The `reason` given to `page.close`, reported by what the closure
+  /// interrupts. Null when nobody gave one.
+  String? closeReason;
 
   /// See [CorePage.timeoutSettings].
   late final CoreTimeoutSettings timeoutSettings =

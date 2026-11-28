@@ -908,9 +908,26 @@ class CrPage extends EventEmitter
   bool get isClosed => _isClosed;
 
   /// Close the page.
-  Future<void> close() async {
+  Future<void> close({bool runBeforeUnload = false}) async {
     if (_isClosed) return;
-    await session.send('Page.close');
+    if (runBeforeUnload) {
+      // `Page.close` runs the beforeunload handlers, which may keep the page
+      // open; upstream does not wait for the closure in this mode.
+      await session.send('Page.close');
+      return;
+    }
+    // Closing the target skips beforeunload, as upstream's `_closePage` does.
+    final id = targetId;
+    if (id == null) {
+      await session.send('Page.close');
+    } else {
+      await (session.connection as dynamic)
+          .send('Target.closeTarget', {'targetId': id});
+    }
+    if (!_isClosed) {
+      await waitForEvent<dynamic>('close', timeout: const Duration(seconds: 10))
+          .catchError((Object _) => null);
+    }
   }
 
   void _onClosed() {

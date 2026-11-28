@@ -688,10 +688,17 @@ class WkPage extends EventEmitter
     return headers.map((key, value) => MapEntry('$key', '$value'));
   }
 
-  Future<void> close() async {
+  Future<void> close({bool runBeforeUnload = false}) async {
     if (_isClosed) return;
-    await session.connection
-        .send('Playwright.closePage', {'pageProxyId': session.pageProxyId});
+    await session.connection.send('Playwright.closePage', {
+      'pageProxyId': session.pageProxyId,
+      'runBeforeUnload': runBeforeUnload,
+    });
+    // Upstream waits for the closure unless beforeunload may veto it.
+    if (!runBeforeUnload && !_isClosed) {
+      await waitForEvent<dynamic>('close', timeout: const Duration(seconds: 10))
+          .catchError((Object _) => null);
+    }
   }
 
   @override

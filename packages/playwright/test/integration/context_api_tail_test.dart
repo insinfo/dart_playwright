@@ -678,6 +678,61 @@ void main() {
               'dois');
         });
 
+        test('page.routeFromHAR reproduz um HAR so naquela pagina', () async {
+          final har = writeHar('page.har');
+          server.harPageBody = '<title>mudou</title>';
+          try {
+            await page.routeFromHAR(har, url: '**/har-page');
+            await page.goto(server.url('/har-page'));
+            expect(await page.title(), 'original');
+            final other = await context.newPage();
+            await other.goto(server.url('/har-page'));
+            expect(await other.title(), 'mudou');
+          } finally {
+            server.harPageBody = null;
+          }
+        });
+
+        test('waitForRequest e waitForResponse casam a URL', () async {
+          await page.goto(server.url('/empty'));
+          final request = page.waitForRequest(url: '**/json');
+          final response = page.waitForResponse(url: RegExp(r'/json$'));
+          await page.evaluate('''() => {
+            fetch('${server.url('/echo-headers')}');
+            fetch('${server.url('/json')}');
+          }''');
+          expect((await request).url(), server.url('/json'));
+          expect((await response).url(), server.url('/json'));
+        });
+
+        test('close(runBeforeUnload:) roda o beforeunload; close() nao',
+            () async {
+          await page.goto(server.url('/beforeunload'));
+          // A beforeunload handler only counts after a user gesture.
+          await page.click('body');
+          final dialog = page.onDialog.first;
+          final closed = page.onClose.first;
+          await page.close(runBeforeUnload: true);
+          final shown = await dialog.timeout(const Duration(seconds: 10));
+          expect(shown.type, 'beforeunload');
+          await shown.accept();
+          await closed.timeout(const Duration(seconds: 10));
+          expect(page.isClosed(), isTrue);
+
+          final other = await context.newPage();
+          await other.goto(server.url('/beforeunload'));
+          await other.click('body');
+          var dialogs = 0;
+          final sub = other.onDialog.listen((d) {
+            dialogs++;
+            d.dismiss();
+          });
+          await other.close(reason: 'sem perguntar');
+          await sub.cancel();
+          expect(other.isClosed(), isTrue);
+          expect(dialogs, 0);
+        });
+
         test('context.request herda baseURL e cabecalhos do contexto',
             () async {
           final ctx = await browser.newContext(
@@ -777,6 +832,11 @@ class _Server {
         case '/slow':
           await Future<void>.delayed(const Duration(seconds: 10));
           html('lento');
+        case '/beforeunload':
+          html('<body style="height: 100vh">sair?<script>'
+              'window.addEventListener("beforeunload", e => {'
+              ' e.preventDefault(); e.returnValue = ""; });'
+              '</script></body>');
         case '/har-page':
           html(harPageBody ?? '<title>original</title>');
         case '/sw.html':

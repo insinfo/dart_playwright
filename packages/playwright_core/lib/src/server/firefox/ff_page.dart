@@ -670,9 +670,14 @@ class FfPage extends EventEmitter
   }
 
   /// Close the page.
-  Future<void> close() async {
+  Future<void> close({bool runBeforeUnload = false}) async {
     if (_isClosed) return;
-    await session.send('Page.close');
+    await session.send('Page.close', {'runBeforeUnload': runBeforeUnload});
+    // Upstream waits for the closure unless beforeunload may veto it.
+    if (!runBeforeUnload && !_isClosed) {
+      await waitForEvent<dynamic>('close', timeout: const Duration(seconds: 10))
+          .catchError((Object _) => null);
+    }
   }
 
   @override
