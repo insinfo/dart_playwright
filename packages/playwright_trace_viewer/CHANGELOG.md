@@ -39,7 +39,7 @@ with no UI.
   aria snapshot each call has.
 - `protocol_formatter.dart` renders the title, the subtitle and the curated
   params of a call from the protocol table, with the locator rendering left
-  pluggable until the code generator is ported.
+  pluggable (`asLocator` of `playwright_isomorphic` fits it).
 
 ### The snapshot
 

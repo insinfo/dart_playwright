@@ -22,7 +22,14 @@ on the command line -- so it imports only `dart:convert`, and never `dart:io`,
   C# and JSONL.
 - A Dart generator, which upstream does not have because there is no official
   Dart binding. It emits code for `package:playwright` and
-  `package:playwright_test`.
+  `package:playwright_test`, with a header carrying the context options the
+  session ran with (in `newContext`, or in `PlaywrightTestOptions` where they
+  fit).
+- A device table the generators read for `--device`, filled by the caller
+  (`package:playwright` fills it from its `devices`).
+- `urlMatches`, `globToRegexPattern` and `constructURLBasedOnBaseURL`:
+  upstream's URL glob matching and `baseURL` resolution, used by routing and
+  the waiters.
 - `JsRegExp`, because Dart's `RegExp` keeps neither the source nor the flag
   string, so `/a/im` did not survive the round trip. It reproduces the
   `EscapeRegExpPattern` of ECMA-262.

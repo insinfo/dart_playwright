@@ -7,8 +7,8 @@ A native Dart port of Playwright focused on browser automation across Chromium,
 Firefox, and WebKit.
 
 This repository is organized as a Dart workspace and provides the public
-`playwright` API, a protocol/core implementation, browser binary management, and
-an experimental MCP server package.
+`playwright` API, a protocol/core implementation, browser binary management, a
+test layer over `package:test`, a trace viewer, and an MCP server package.
 
 ## Why This Port Exists
 
@@ -27,11 +27,14 @@ the runtime control plane.
 | `packages/playwright_core` | Browser registry, process transport, and engine-specific implementations for Chromium, Firefox, and WebKit. | yes, as a dependency of `playwright` |
 | `packages/playwright_protocol` | Shared protocol types, transport types, errors, and event utilities. | yes, as a dependency of the two above |
 | `packages/playwright_mcp` | Model Context Protocol server backed by this Playwright Dart implementation. | yes |
-| `packages/playwright_test` | Browser fixtures and retrying assertions on top of `package:test`. | yes |
+| `packages/playwright_test` | Browser fixtures and retrying assertions on top of `package:test`, plus HTML, JSON and JUnit reports. | yes |
+| `packages/playwright_isomorphic` | Selector parsing, locator rendering, URL globs and the code generators, shared by the recorder and the trace viewer. | yes, as a dependency of `playwright` and `playwright_core` |
+| `packages/playwright_trace_viewer` | The trace model: reads, modernizes and renders a trace archive, in pure Dart. | yes |
+| `packages/playwright_trace_viewer_ui` | The trace viewer UI, compiled to the web with dart2js, and the `show_trace` command. | yes |
 
-All five are published. `playwright_mcp` was internal for a while — it had no
+All eight are published, at 0.1.0. `playwright_mcp` was internal for a while — it had no
 public library, no tests, and six tools sitting on an API that was still
-moving. It now has a public library, twenty-two tools, dual-era MCP version
+moving. It now has a public library, twenty-three tools, dual-era MCP version
 negotiation, and protocol tests that run the server as a real process and
 speak JSON-RPC over the pipe.
 
@@ -62,6 +65,10 @@ dart pub get
 dart run playwright install chromium firefox webkit
 ```
 
+`dart run playwright install` with no names downloads every browser plus
+`ffmpeg`, which video recording needs; `dart run playwright install ffmpeg`
+adds it on its own.
+
 List installed browsers:
 
 ```bash
@@ -72,7 +79,7 @@ Run the test suite:
 
 ```bash
 dart analyze packages
-dart test packages/playwright/test packages/playwright_core/test packages/playwright_mcp/test packages/playwright_test/test --timeout 180s
+dart test packages/playwright/test packages/playwright_core/test packages/playwright_mcp/test packages/playwright_test/test packages/playwright_isomorphic/test packages/playwright_trace_viewer/test packages/playwright_trace_viewer_ui/test --timeout 180s
 ```
 
 Test an unpacked Chromium extension:
@@ -83,11 +90,11 @@ dart run examples/web_canvas_smoke.dart http://localhost:8787 captura.png
 ```
 
 The Chromium launcher exposes `ignoreDefaultArgs`, `executablePath`,
-`userDataDir`, and `extensionPaths`. Firefox requires a signed add-on for
-permanent installation; use `about:debugging` or Mozilla's `web-ext` for a
-temporary development install.
-`userDataDir`; extension tests normally remove `--disable-extensions` and pass
-`--disable-extensions-except` plus `--load-extension`.
+`userDataDir`, and `extensionPaths`. `extensionPaths` requires `userDataDir`;
+it drops `--disable-extensions` and passes `--disable-extensions-except` plus
+`--load-extension` for you. Firefox requires a signed add-on for permanent
+installation; use `about:debugging` or Mozilla's `web-ext` for a temporary
+development install.
 
 ## Quick Example
 
@@ -102,7 +109,7 @@ Future<void> main() async {
     final context = await browser.newContext();
     final page = await context.newPage();
 
-    await page.goto('https://example.com');
+    await page.setContent('<title>Hello</title><h1>Playwright for Dart</h1>');
 
     print(await page.title());
     print(await page.locator('h1').textContent());
@@ -200,12 +207,16 @@ What is **missing**:
 | WebAuthn (`context.credentials`) and client certificates | They need the same server layer |
 | `evaluate` arguments that are not JSON (`Date`, `RegExp`, `NaN`, handles nested in objects) | Return values come back in full; arguments are still JSON |
 | `ConsoleMessage.args()` | The engines would have to keep each argument's object alive |
+| Some call options and results: `trial` and `modifiers` on actions, `goto`/`reload` returning the `Response`, `waitForFunction` with `arg` or returning a handle, `setInputFiles` with a directory or an in-memory file | Not ported yet |
 
 Known defects, each covered by a skipped test that names it:
 
 - WebKit does not finish a cross-origin navigation that swaps the web process.
 - Chromium does not attach out-of-process (cross-origin) iframes as frames of
   the page, and clicks inside transformed iframes land in the wrong place.
+- Chromium does not intercept native HTML5 drag (`Input.setInterceptDrags`),
+  so a drag between `draggable` elements does not fire the events upstream's
+  does.
 - `setContent` does not wait for images to load.
 
 `page.coverage` is **Chromium only**, and that is not a gap of this port:
@@ -257,7 +268,7 @@ Useful commands:
 dart pub get
 dart analyze packages
 dart run playwright install chromium firefox webkit
-dart test packages/playwright/test packages/playwright_core/test packages/playwright_mcp/test packages/playwright_test/test --timeout 180s
+dart test packages/playwright/test packages/playwright_core/test packages/playwright_mcp/test packages/playwright_test/test packages/playwright_isomorphic/test packages/playwright_trace_viewer/test packages/playwright_trace_viewer_ui/test --timeout 180s
 ```
 
 From the workspace root a bare `dart test` does not pick the packages up; name
@@ -277,8 +288,8 @@ repositories:
   says `Found 0 warnings and 0 errors` — `dart doc` exits 0 even when it warns,
   so the exit code alone would prove nothing.
 - `dart pub publish --dry-run` for each published package, on Ubuntu.
-- **The full parity suite — 410 tests, on Chromium, Firefox and WebKit — on
-  Ubuntu, Windows and macOS**, plus the MCP protocol tests, which start the
+- **The full parity suite — including the ports of upstream's specs, on
+  Chromium, Firefox and WebKit — on Ubuntu, Windows and macOS**, plus the MCP protocol tests, which start the
   server as a real process and drive a browser through it. All three engines
   really are launched on all three operating systems; the browsers come from
   this repository's own Dart registry, not from an npm install.
@@ -322,8 +333,8 @@ Read from the local pub cache, not guessed:
 
 | Dependency | License |
 | --- | --- |
-| `path`, `crypto`, `logging`, `collection`, `async`, `meta`, `args`, `http`, `web_socket_channel`, `ffi` | BSD-3-Clause (Dart project authors) |
-| `archive` | MIT |
+| `path`, `crypto`, `logging`, `collection`, `async`, `meta`, `args`, `http`, `web_socket_channel`, `ffi`, `web`, `test`, `test_api`, `stack_trace`, `source_maps`, `source_map_stack_trace` | BSD-3-Clause (Dart project authors) |
+| `archive`, `yaml` | MIT |
 | `win32` | BSD-3-Clause |
 | **`stdlibc`** | **MPL-2.0 — weak copyleft** |
 

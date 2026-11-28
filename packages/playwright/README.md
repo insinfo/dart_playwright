@@ -59,12 +59,16 @@ What is **missing**:
 | WebAuthn (`context.credentials`) and client certificates | They need the same server layer |
 | `evaluate` arguments that are not JSON (`Date`, `RegExp`, `NaN`, handles nested in objects) | Return values come back in full; arguments are still JSON |
 | `ConsoleMessage.args()` | The engines would have to keep each argument's object alive |
+| Some call options and results: `trial` and `modifiers` on actions, `goto`/`reload` returning the `Response`, `waitForFunction` with `arg` or returning a handle, `setInputFiles` with a directory or an in-memory file | Not ported yet |
 
 Known defects, each covered by a skipped test that names it:
 
 - WebKit does not finish a cross-origin navigation that swaps the web process.
 - Chromium does not attach out-of-process (cross-origin) iframes as frames of
   the page, and clicks inside transformed iframes land in the wrong place.
+- Chromium does not intercept native HTML5 drag (`Input.setInterceptDrags`),
+  so a drag between `draggable` elements does not fire the events upstream's
+  does.
 - `setContent` does not wait for images to load.
 
 If any of the above is on your critical path, use the Node Playwright for now.
@@ -84,6 +88,9 @@ dart run playwright install chromium firefox webkit
 dart run playwright list
 ```
 
+With no names, `install` downloads every browser plus `ffmpeg`, which video
+recording needs (`dart run playwright install ffmpeg` adds it on its own).
+
 ## Example
 
 ```dart
@@ -101,14 +108,18 @@ Future<void> main() async {
       print('[${message.type()}] ${message.text()}');
     });
 
-    await page.goto('https://example.com');
+    await page.setContent('''
+      <title>Demo</title>
+      <h1>Hello</h1>
+      <button onclick="console.log('clicked')">Say it</button>
+    ''');
     print(await page.title());
     print(await page.getByRole('heading').textContent());
 
     // Start the wait before the action that triggers it.
-    final popup = page.waitForPopup();
-    await page.getByRole('link', name: 'More information').click();
-    print(await (await popup).title());
+    final message = page.waitForConsoleMessage();
+    await page.getByRole('button', name: 'Say it').click();
+    print((await message).text());
   } finally {
     await browser.close();
   }
@@ -122,8 +133,11 @@ Future<void> main() async {
 | `playwright` | This one. The API you write against. |
 | `playwright_core` | Browser registry, transport and the three engine drivers. A dependency, not something you import directly. |
 | `playwright_protocol` | Protocol envelopes, errors and the event emitter shared by both. |
-| `playwright_test` | Browser fixtures and retrying assertions on top of `package:test`. |
+| `playwright_isomorphic` | Selector parsing, locator rendering, URL globs and the code generators behind `codegen`. A dependency. |
+| `playwright_test` | Browser fixtures and retrying assertions on top of `package:test`, plus HTML, JSON and JUnit reports. |
 | `playwright_mcp` | A Model Context Protocol server that drives this port. |
+| `playwright_trace_viewer` | The trace model: reads and renders the archives `context.tracing` writes. |
+| `playwright_trace_viewer_ui` | The trace viewer itself: `dart run playwright_trace_viewer_ui:show_trace trace.zip`. |
 
 ## How this package was built
 

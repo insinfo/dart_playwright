@@ -20,7 +20,7 @@ First release.
 
 ### Tools
 
-Twenty-two tools: `browser_navigate`, `browser_navigate_back`,
+Twenty-three tools: `browser_navigate`, `browser_navigate_back`,
 `browser_navigate_forward`, `browser_snapshot`, `browser_click`,
 `browser_type`, `browser_hover`, `browser_select_option`,
 `browser_press_key`, `browser_file_upload`, `browser_handle_dialog`,
@@ -30,8 +30,9 @@ Twenty-two tools: `browser_navigate`, `browser_navigate_back`,
 `browser_wait_for`, `browser_resize` and `browser_close`.
 
 - `browser_snapshot` returns the page as roles, names and element references,
-  computed by walking the DOM so it behaves the same on all three engines —
-  `page.accessibilitySnapshot()` is only real on Chromium.
+  computed by walking the DOM and stamping each listed element, so a later
+  tool can address it by `ref` — `page.accessibilitySnapshot()` returns
+  values, with nothing that points at an element.
 - Every element-targeting tool accepts `ref`, `selector`, or `role` plus
   `name`.
 - Dialogs stay open until `browser_handle_dialog` answers them.

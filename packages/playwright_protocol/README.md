@@ -16,12 +16,14 @@ agree on a handful of types without depending on each other.
   `sessionId`.
 - **Errors** — `PlaywrightException` and the taxonomy under it:
   `TimeoutException`, `TargetClosedException`, `ProtocolException`,
-  `NavigationException`, `ActionabilityException`, `SelectorException`.
+  `NavigationException`, `AbortException`, `ActionabilityException`,
+  `SelectorException`.
 - **Event emitter** — ordered listener dispatch with `once`, bridged to Dart
   broadcast streams. The bridge registers its underlying listener only while a
   stream has subscribers, which is what lets the port tell "nobody is watching
   this dialog" from "somebody read the getter".
-- **Common types** — viewport size, load states, wait-until states.
+- **Common types** — viewport size, geolocation, proxy settings, HTTP
+  credentials, load states, wait-until states and the option enums.
 
 ## Stability
 

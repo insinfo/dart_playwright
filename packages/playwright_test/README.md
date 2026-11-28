@@ -11,9 +11,9 @@ Browser fixtures and retrying assertions for
 import 'package:playwright_test/playwright_test.dart';
 
 void main() {
-  playwrightGroup('example.com', () {
+  playwrightGroup('a page', () {
     playwrightTest('the heading is there', (t) async {
-      await t.page.goto('https://example.com');
+      await t.page.setContent('<title>Example</title><h1>Welcome</h1>');
       await expectLocator(t.page.getByRole('heading')).toBeVisible();
       await expectPage(t.page).toHaveTitle(RegExp('Example'));
     });
@@ -34,8 +34,9 @@ tag, retries them and runs them in parallel, and a second runner competing
 with it would be worse than either.
 
 What this package adds is the part `dart test` cannot know about: the browser
-lifecycle, a clean page per test, assertions that retry, and a screenshot when
-something fails.
+lifecycle, a clean page per test, assertions that retry, a screenshot when
+something fails, and HTML, JSON and JUnit reports built from `dart test`'s own
+machine-readable output.
 
 ## Fixtures
 
@@ -63,7 +64,7 @@ Each engine becomes a separate `dart test` case, so a failure names the engine
 and `--name` can select one.
 
 `PlaywrightTestOptions` also carries `headless`, `viewport`, `locale`,
-`timezoneId`, `colorScheme`, `hasTouch` and `artifactsPath`.
+`timezoneId`, `colorScheme`, `hasTouch`, `baseURL` and `artifactsPath`.
 
 ## Your own fixtures
 
@@ -175,6 +176,10 @@ steps. `step` returns whatever its body returned, and re-raises a failure
 unchanged — the step turns red in the trace and the error stays the error the
 matcher threw. With no trace recording on, it just runs the body.
 
+`attach(name, body: ..., path: ..., contentType: ...)` hangs a file off the
+running step, which is where upstream's `testInfo.attach` lands: the trace
+viewer's Attachments tab and the HTML report both show it.
+
 ## Assertions
 
 Every locator and page assertion **retries** until it passes or its timeout
@@ -249,9 +254,31 @@ When a test fails, a full-page screenshot is written under `artifactsPath`
 (`test-results` by default) and its path is added to the error. Set
 `artifactsPath: null` to turn it off.
 
-Video on failure is **not** here: the port does not record video yet. Trace
-recording exists (`context.tracing`, and `step` writes into it), but turning it
-on and keeping only the failing runs is still something you wire yourself.
+Video and trace on failure are **not** wired in. `package:playwright` records
+both (`recordVideo` on the context, `context.tracing`, and `step` writes into
+the trace), but turning them on and keeping only the failing runs is still
+something you wire yourself.
+
+## Reports
+
+```bash
+dart run playwright_test:report -- test/
+dart run playwright_test:report --junit results.xml --json results.json -- test/ -j 1
+```
+
+Everything after `--` goes to `dart test` untouched, and the console output is
+`dart test`'s own; the command reads the `--file-reporter json:` stream and
+writes an HTML report (`playwright-report/` by default, `--html ''` skips
+it), plus a Playwright-shaped JSON (`--json`) and JUnit XML (`--junit`).
+`--input events.jsonl` builds the reports from a stream an earlier run wrote.
+Steps and attachments reach the report through a side file the command names
+in `PLAYWRIGHT_REPORT_EVENTS`; a plain `dart test` run writes nothing. The
+exit code is `dart test`'s.
+
+The reporters are a library too (`package:playwright_test/reporters.dart`:
+`DartTestParser`, `HtmlReporter`, `JsonReporter`, `JUnitReporter`). There is
+no `list`, `line` or `dot` reporter: `dart test -r expanded`, `-r compact` and
+`-r github` already are those.
 
 ## Web server
 

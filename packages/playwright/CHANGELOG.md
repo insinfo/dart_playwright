@@ -109,8 +109,8 @@ First release on pub.dev.
 - The session now ends when its last page closes, as upstream; storage, trace
   and HAR are saved before the browser goes.
 - `--ignore-https-errors`, `--load-storage` and `--block-service-workers` are
-  refused with a message: `newContext` has no `ignoreHTTPSErrors`,
-  `storageState` or `serviceWorkers` yet.
+  accepted and then refused with a message: the recorder does not hand them
+  to the context yet.
 
 ### Page, Frame and handles: the rest of upstream's surface
 
@@ -154,7 +154,36 @@ First release on pub.dev.
   well as a selector string (upstream's `string | Locator`): under a locator
   the inner one is resolved inside each match (`internal:chain`).
 
+### Launch, recording and scripting
+
+- `launchPersistentContext`, `connectOverCDP` (Chromium), and the launch
+  options `channel`, `executablePath`, `env`, `downloadsPath`, `tracesDir`,
+  `timeout`, `slowMo`, `chromiumSandbox`, `firefoxUserPrefs`,
+  `ignoreDefaultArgs`/`ignoreAllDefaultArgs`, `extensionPaths` and
+  `handleSIGINT`/`handleSIGTERM`/`handleSIGHUP`; `proxy` per launch and per
+  context; `baseURL` with upstream's URL globs.
+- `context.tracing` (`start`, `startChunk`, `stopChunk`, `stop`, `group`,
+  `groupEnd`) writes upstream's trace format, with DOM snapshots, the
+  screencast filmstrip and the Dart sources, which `npx playwright
+  show-trace` and `playwright_trace_viewer_ui` open.
+- Video recording (`recordVideo`, `page.video()`) and HAR recording
+  (`recordHar`).
+- `WebSocket` events, `routeWebSocket`, and `Worker` on the three engines.
+- `addInitScript`, `exposeFunction`/`exposeBinding`, `Clock`, and `Coverage`
+  (Chromium only, as upstream).
+- `page.accessibilitySnapshot()` and `ariaSnapshot()`, computed in the page
+  so the three engines agree.
+- Playwright's CSS extensions (`:has-text()`, `:visible`, `:nth-match()`, the
+  layout selectors and the rest) in the `css` engine, which pierces open
+  shadow roots like the other engines.
+- Screenshots with `mask`, `maskColor`, `caret`, `animations`, `style` and
+  `omitBackground`.
+- `dart run playwright codegen`, which records what you do in the browser
+  and prints the code, in Dart by default.
+
 ### Foundation
+
+What the items above are built on.
 
 ### Browsers
 
@@ -239,14 +268,16 @@ First release on pub.dev.
   `hasTouch: true`.
 - A `devices` catalogue of ready-made presets, and `setTestIdAttribute`.
 
-### Known limitation
+### Evaluation
 
-`page.evaluate` of an expression returning a promise resolves it on Chromium
-and WebKit but not on Firefox: Juggler's `Runtime.evaluate` has no
-`awaitPromise` flag and no equivalent command. Store the result on the page
-and poll for it with `waitForFunction` when you need this on Firefox.
+`page.evaluate` of an expression returning a promise resolves it on all three
+engines: Chromium through `awaitPromise`, WebKit through
+`Runtime.callFunctionOn`, Firefox through Juggler's `Runtime.callFunction`.
+Return values go through upstream's serializer (`NaN`, `Date`, `RegExp`,
+cycles); arguments are still JSON.
 
 ### Verified on
 
-391 end-to-end parity tests run on Chromium, Firefox and WebKit, plus the
-MCP protocol tests.
+The parity suite, including ports of upstream's `locator-*`, `selectors-*`,
+`page-*` and `elementhandle-*` specs, runs on Chromium, Firefox and WebKit,
+on Linux, Windows and macOS, plus the MCP protocol tests.

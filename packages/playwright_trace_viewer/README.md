@@ -46,7 +46,7 @@ abstract class TraceLoaderBackend {
 | A zip already in memory | `ZipTraceLoaderBackend(bytes, live: false)` | the core, web included |
 | A zip on disk | `openTraceFile(path)` / `loadTraceFile(path)` | `io.dart` |
 | A directory being written right now | `DirectoryTraceLoaderBackend(dir)` | `io.dart` |
-| A fetch, a file picker, a service worker | your own three methods | your code |
+| A fetch, a file picker, a service worker | your own `TraceLoaderBackend` | your code |
 
 `isLive()` matters: in a finished trace an action with no `after` event is
 closed by the end of its children, because the archive is usually written
@@ -158,14 +158,15 @@ transcription of upstream's protocol table: `Frame.click` is `Click` with the
 selector under it, `Frame.fill` is `Fill "{value}"`.
 
 Rendering a selector as a locator (`getByRole('button')` rather than
-`internal:role=button`) belongs to the code generator, which is a front of
-its own in this port. Until it lands, pass your own:
+`internal:role=button`) belongs to the code generator, which lives in
+`playwright_isomorphic`. This package does not depend on it, so pass your own:
 
 ```dart
 typedef LocatorDescriber = String Function(String sdkLanguage, String selector);
 ```
 
-The default, `passThroughLocatorDescriber`, shows the selector as recorded.
+`asLocator` from `package:playwright_isomorphic` has that shape. The default,
+`passThroughLocatorDescriber`, shows the selector as recorded.
 
 ## Snapshots
 

@@ -5,9 +5,11 @@ both in a browser and on the command line.
 
 It is a port of upstream's `packages/isomorphic`, and it imports only
 `dart:convert` -- no `dart:io`, no `dart:html`, no `package:web`. That is the
-whole point of it being a package of its own: the trace viewer is compiled to
-the web with dart2js, the recorder runs in the VM, and both need the same
-selector parsing and the same code generators.
+whole point of it being a package of its own: it compiles to the web with
+dart2js as well as running in the VM, so the trace viewer can share the
+selector parsing and the code generators the recorder uses. Today the
+recorder (`playwright codegen`) and the engine layer use it; the trace viewer
+packages do not depend on it yet.
 
 You probably want the [`playwright`][pw] package instead. This one is a
 dependency of it.
@@ -28,9 +30,16 @@ asLocator('dart', "internal:role=button[name=\"Entrar\"i]");
 
 ## Code generation
 
-`generateCode` takes the actions a recorder collected and emits a script.
-Generators ship for Dart, JavaScript, Python, Java, C# and JSONL; the Dart one
-is the default here, because it is the binding this repository has.
+`generateCode` takes the actions a recorder collected and a generator, and
+emits a script. Generators ship for Dart, JavaScript, Python, Java, C# and
+JSONL; the Dart one is what `playwright codegen` uses by default, because it is
+the binding this repository has.
+
+## URL matching
+
+`urlMatches(baseURL, url, match)` is upstream's URL matching: a glob, a
+`RegExp` or a predicate, with relative globs resolved against `baseURL`.
+`globToRegexPattern` exposes the glob translation on its own.
 
 ## License
 

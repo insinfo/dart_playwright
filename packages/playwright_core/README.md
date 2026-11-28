@@ -21,8 +21,12 @@ sits on, published separately only because `playwright` depends on it.
   protocol for WebKit. Frames, execution contexts per frame, network
   managers, input, dialogs and the event model live here.
 - **Injected selector engine** — a hand port of Playwright's in-page script:
-  the `text`, `label`, `role` and `internal:*` engines, ARIA role resolution
-  and accessible-name computation.
+  the `text`, `label`, `role` and `internal:*` engines, the `css` engine with
+  Playwright's CSS extensions, ARIA role resolution, accessible-name
+  computation and the aria snapshot.
+- **Recorders** — tracing in upstream's trace format (DOM snapshots, HAR,
+  sources), the per-engine screencast behind video recording, and HAR
+  recording.
 
 ## Stability
 

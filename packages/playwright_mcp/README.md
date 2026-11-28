@@ -14,6 +14,7 @@ protocol transports are all Dart.
 
 ```bash
 dart pub global activate playwright_mcp
+dart pub global activate playwright
 dart pub global run playwright:playwright install chromium
 playwright_mcp --browser chromium
 ```
@@ -69,12 +70,12 @@ and element references, and stamps each listed element so the other tools can
 address it by `ref`:
 
 ```
-url: https://example.com/
-title: Example Domain
+url: http://localhost:8080/login
+title: Sign in
 
-- heading "Example Domain" [ref=e1]
-- paragraph "This domain is for use in illustrative examples..." [ref=e2]
-- link "More information..." [ref=e3]
+- heading "Sign in" [ref=e1]
+- textbox "Email" [ref=e2]
+- button "Continue" [ref=e3]
 ```
 
 Every element-targeting tool accepts `ref`, or a CSS `selector`, or a `role`
@@ -124,15 +125,19 @@ missing, and why:
 - **`browser_install`** — browser installation is `dart run playwright
   install`, deliberately kept outside the agent's reach.
 - **Coverage, `browser_generate_playwright_test`, the vision/coordinate
-  tools** — they depend on parts of the port that are not built yet
-  (`Coverage`, a test runner).
+  tools** — not exposed yet. `package:playwright` has `page.coverage`
+  (Chromium) and the code generators `playwright codegen` uses; no MCP tool
+  is built on them.
 
 ### A caveat about the snapshot
 
 `browser_snapshot` walks the DOM in the page rather than calling
-`page.accessibilitySnapshot()`, because that one is backed by
-`Accessibility.getFullAXTree` and only Chromium answers it properly — Firefox
-and WebKit return a stub. Walking the DOM behaves the same on all three.
+`page.accessibilitySnapshot()`. That one answers on all three engines and
+computes real ARIA roles and names, but it returns a tree of values: nothing
+in it points at an element, so an agent could read it and still not be able
+to click anything. Stamping each listed element with a `ref` is the whole
+point of this tool; giving the aria tree element handles is upstream's `ai`
+mode, which this port does not have.
 
 The role and name computation is pragmatic, not a full ARIA implementation: an
 explicit `role` wins, then a small tag-to-role table covering the interactive

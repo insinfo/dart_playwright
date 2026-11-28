@@ -4,8 +4,9 @@
 
 First release, extracted as the engine layer under `playwright`.
 
-- Browser registry: resolve, download and verify Chromium, Firefox, WebKit and
-  ffmpeg builds per platform.
+- Browser registry: resolve, download and verify Chromium, the Chromium
+  headless shell, Firefox, WebKit and ffmpeg builds per platform, including
+  the macOS WebKit build that matches the system version.
 - Transport: the Playwright fd3/fd4 pipe model on Windows named pipes and
   POSIX FIFOs, plus a WebSocket transport.
 - Chromium driver over Chrome DevTools Protocol, Firefox driver over Juggler,
@@ -17,7 +18,10 @@ First release, extracted as the engine layer under `playwright`.
   three protocols.
 - Injected selector engine: `text`, `label`, `role` and `internal:*` engines,
   ARIA role resolution and accessible-name computation, entering open shadow
-  roots.
+  roots, and the `css` engine running upstream's `selectorEvaluator` with
+  Playwright's CSS extensions.
+- The accessibility tree and the aria snapshot, computed in the page by the
+  same injected code on all three engines.
 - US keyboard layout and macOS editing commands.
 - Complete network model per engine: resource types, failure text, redirect
   chains, timings, sizes, remote address and TLS details, normalized across
@@ -39,8 +43,19 @@ First release, extracted as the engine layer under `playwright`.
   wants.
 - Touch dispatch per engine, and the permission name tables, which differ in
   size between the three.
-- WebKit's `Runtime.evaluate` now resolves promises through
-  `Runtime.awaitPromise`; Juggler has no equivalent and cannot.
+- Promise results resolve on all three engines: `awaitPromise` on Chromium,
+  `Runtime.callFunctionOn` on WebKit, Juggler's `Runtime.callFunction` on
+  Firefox. Results go through upstream's evaluation serializer.
+- Tracing in upstream's format (snapshotter, HAR tracer, instrumentation),
+  and the per-engine screencast behind video recording and the trace
+  filmstrip.
+- WebSocket and worker events on the three engines, and the injected
+  WebSocket mock behind `routeWebSocket`.
+- Persistent contexts, `connectOverCDP`, per-context proxy, and browser
+  processes that are taken down when the Dart process is interrupted.
+- Firefox launches on recent macOS: `MOZ_APP_DATA` points away from
+  `~/Library/Application Support`, which macOS refuses to builds that are not
+  Mozilla's own, so the profile service no longer hangs the launch.
 
 
 The API of this package is internal and will change without a major version

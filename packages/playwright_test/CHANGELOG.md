@@ -4,43 +4,59 @@
 
 First release on pub.dev.
 
-### Fixtures proprias
+### Custom fixtures
 
-- `defineFixture(name, setUp, tearDown:, scope:)` declara uma fixture. O objeto
-  devolvido e a chave tipada: `t.use(chave)` devolve `Future<T>`, sem cast e
-  sem geracao de codigo.
-- `FixtureScope.test` (padrao) e `FixtureScope.worker` (uma vez por arquivo e
-  motor, desfeita pelo `playwrightGroup`).
-- O teardown roda na ordem inversa do setup, **inclusive quando o teste falha**.
-- `FixtureContext` da as fixtures embutidas mais `use` e `onTeardown`, entao uma
-  fixture compoe com outra.
-- `defineOption(name, padrao)` e `opcao.overrideWith(valor)` para fixtures de
-  opcao; `fixture.asAuto` para as automaticas. Ambos entram em
+- `defineFixture(name, setUp, tearDown:, scope:)` declares a fixture. The
+  object it returns is the typed key: `t.use(key)` returns `Future<T>`, with no
+  cast and no code generation.
+- `FixtureScope.test` (the default) and `FixtureScope.worker` (once per file
+  and engine, torn down by `playwrightGroup`).
+- Teardown runs in the reverse order of setup, **including when the test
+  fails**.
+- `FixtureContext` gives the built-in fixtures plus `use` and `onTeardown`, so
+  one fixture composes with another.
+- `defineOption(name, default)` and `option.overrideWith(value)` for option
+  fixtures; `fixture.asAuto` for automatic ones. Both go in
   `PlaywrightTestOptions.fixtures`.
 
 ### storageState
 
-- `StorageState(path:, logIn:, verify:, maxAge:)` loga uma vez e reaplica o
-  estado a cada contexto, via `PlaywrightTestOptions.storageState`.
-- Estado vencido e detectado por cookie expirado no arquivo, por idade do
-  arquivo e por `verify`, que refaz o login uma unica vez.
+- `StorageState(path:, logIn:, verify:, maxAge:)` logs in once and applies the
+  state to every context, through `PlaywrightTestOptions.storageState`.
+- Stale state is detected by an expired cookie in the file, by the file's age
+  and by `verify`, which redoes the login once.
 
 ### test.step
 
-- `step(titulo, corpo)` grava um par `before`/`after` como
-  `Tracing.tracingGroup`, que o visualizador oficial desenha. As acoes de
-  dentro aninham embaixo do passo, e passos aninham entre si.
+- `step(title, body)` records a `before`/`after` pair as
+  `Tracing.tracingGroup`, which the official viewer draws. The actions inside
+  nest under the step, and steps nest within each other.
+- `attach(name, body:, path:, contentType:)` hangs a file off the running
+  step, in the trace and in the HTML report.
 
 ### Assertions
 
-- Novos matchers de locator: `toHaveCSS`, `toHaveId`, `toHaveJSProperty`,
+- New locator matchers: `toHaveCSS`, `toHaveId`, `toHaveJSProperty`,
   `toHaveValues`, `toBeInViewport`, `toHaveAccessibleName`,
-  `toHaveAccessibleDescription` e `toHaveRole`.
-- `expectPoll(funcao, matcher)` repete uma funcao ate a condicao valer.
-- `.soft` nas classes de assertion acumula a falha e derruba o teste no fim com
-  todas juntas.
-- Argumento invalido (um `toHaveValues` sobre um `<select>` sem `multiple`)
-  sobe na hora em vez de esperar o prazo inteiro.
+  `toHaveAccessibleDescription`, `toHaveRole`, and `toMatchAriaSnapshot` on
+  locators and pages.
+- `expectPoll(function, matcher)` retries a function until the matcher holds.
+- `.soft` on the assertion classes records the failure and fails the test at
+  the end with all of them together.
+- An invalid argument (a `toHaveValues` on a `<select>` without `multiple`)
+  fails at once instead of waiting out the whole timeout.
+
+### Reports
+
+- `dart run playwright_test:report [options] -- <dart test arguments>` runs
+  `dart test` and writes an HTML report, a Playwright-shaped JSON
+  (`--json`) and JUnit XML (`--junit`) from its `--file-reporter json:`
+  stream; `--input` reports on a stream an earlier run wrote. The console
+  output and the exit code stay `dart test`'s.
+- `package:playwright_test/reporters.dart` exposes `DartTestParser`,
+  `HtmlReporter`, `JsonReporter` and `JUnitReporter`. Steps, attachments and
+  the failure screenshot reach the report through the
+  `PLAYWRIGHT_REPORT_EVENTS` side file.
 
 ### Web server
 
@@ -68,6 +84,8 @@ First release on pub.dev.
 
 ### Foundation
 
+What the items above are built on.
+
 ### Fixtures
 
 - `playwrightTest(description, body, options:)` runs a body once per engine
@@ -77,7 +95,8 @@ First release on pub.dev.
   The browser is shared per file and engine; the context and page are created
   fresh for each test and closed after it.
 - `PlaywrightTestOptions` carries `browsers`, `headless`, `viewport`,
-  `locale`, `timezoneId`, `colorScheme`, `hasTouch` and `artifactsPath`.
+  `locale`, `timezoneId`, `colorScheme`, `hasTouch`, `baseURL` and
+  `artifactsPath`.
 - A full-page screenshot is written when a test fails, and its path is added
   to the error.
 
@@ -97,6 +116,6 @@ out, and every one accepts `.not`.
 ### Not included
 
 This is a layer over `package:test`, not a runner: `dart test` keeps its CLI,
-its reporters, its filtering and its parallelism. Video and trace on failure,
-snapshot and screenshot assertions, projects, sharding and custom fixtures are
+its console reporters, its filtering and its parallelism. Video and trace on
+failure, snapshot and screenshot assertions, projects, sharding and UI mode are
 not here; the README says why for each.
