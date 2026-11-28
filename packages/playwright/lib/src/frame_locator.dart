@@ -1,3 +1,6 @@
+import 'package:playwright_protocol/playwright_protocol.dart'
+    show PlaywrightException;
+
 import 'locator.dart';
 
 /// A view into an `iframe`, resolved lazily like a [Locator].
@@ -33,6 +36,17 @@ class FrameLocatorImpl extends FrameLocator {
       _owner.frameImpl,
       _owner.selector.append([Selectors.frame(), ...parts]),
     );
+  }
+
+  /// Upstream's `frameLocator.locator(locator)`: the inner locator's selector
+  /// is entered as is, after the frame boundary, and must have been created
+  /// from the frame that owns the iframe.
+  @override
+  List<Map<String, dynamic>> partsForInnerLocator(Locator inner) {
+    if (inner.frame != _owner.frame) {
+      throw PlaywrightException('Locators must belong to the same frame.');
+    }
+    return inner.selector.parts;
   }
 
   @override
