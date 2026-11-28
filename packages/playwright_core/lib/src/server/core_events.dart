@@ -53,12 +53,20 @@ class CoreConsoleMessage {
   /// type lives in a library this one cannot import without a cycle.
   final Object? worker;
 
-  const CoreConsoleMessage({
+  /// When the message was produced, in milliseconds since the epoch.
+  ///
+  /// Upstream takes it from the protocol event; here it is stamped when the
+  /// engine driver turns the event into this object, which is the same
+  /// instant give or take the time the event spent on the wire.
+  final double timestamp;
+
+  CoreConsoleMessage({
     required this.type,
     required this.text,
     this.location = const CoreSourceLocation(),
     this.worker,
-  });
+    double? timestamp,
+  }) : timestamp = timestamp ?? DateTime.now().microsecondsSinceEpoch / 1000;
 
   @override
   String toString() => '[$type] $text';

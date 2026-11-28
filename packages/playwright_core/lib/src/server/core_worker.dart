@@ -112,6 +112,16 @@ mixin CorePageWorkers on EventEmitter {
 
   void addWorker(String workerId, CoreWorker worker) {
     _workers[workerId] = worker;
+    // The engines report a worker's console through its page, tagged with
+    // the worker; upstream also emits it on the worker itself.
+    void relay(dynamic message) {
+      if (message is CoreConsoleMessage && identical(message.worker, worker)) {
+        worker.emit('console', message);
+      }
+    }
+
+    on('console', relay);
+    worker.once('close', ([dynamic _]) => off('console', relay));
     emit('worker', worker);
   }
 

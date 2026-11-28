@@ -219,15 +219,62 @@ function queryEngine(cache, scope, part) {
     case 'attr': return queryAttr(scope, part.name, part.text);
     case 'testid': return queryTestId(scope, part.names, part.text);
     case 'role': return queryRole(scope, part);
+    case 'custom': return queryCustom(scope, part);
     default: throw new Error('Unknown selector engine: ' + part.engine);
   }
+}
+
+// A `selectors.register` engine. The part carries the engine's source, so
+// nothing has to be installed ahead of time: the engine is built the first
+// time a document meets it and kept for the life of the document.
+function queryCustom(scope, part) {
+  const engines = globalThis.__pwDartCustomEngines ||
+      (globalThis.__pwDartCustomEngines = new Map());
+  let entry = engines.get(part.name);
+  if (!entry || entry.source !== part.source) {
+    entry = { source: part.source, engine: (0, eval)('(' + part.source + ')') };
+    engines.set(part.name, entry);
+  }
+  const engine = entry.engine;
+  if (typeof engine.queryAll === 'function')
+    return Array.from(engine.queryAll(scope, part.body) || []);
+  const single = engine.query(scope, part.body);
+  return single ? [single] : [];
 }
 
 function queryParts(root, parts) {
   const cache = new Map();
   let elements = [root];
   for (const part of parts) {
-    if (part.engine === 'nth') {
+    if (part.engine === 'handle') {
+      // An element handle used as a selector root: the Dart side registered
+      // the element under `part.id` on its own window. A detached element is
+      // a hard failure, as upstream's "Element is not attached to the DOM",
+      // not something waiting can fix.
+      const registry = window.__pwDartHandles;
+      const element = registry ? registry.get(part.id) : undefined;
+      if (!element || !element.isConnected) {
+        const error = new Error('Element is not attached to the DOM');
+        error.__pwDetached = true;
+        throw error;
+      }
+      elements = [element];
+    } else if (part.engine === 'chain') {
+      // Upstream's `internal:chain`: the inner selector, resolved inside each
+      // element matched so far.
+      const next = [];
+      for (const scope of elements) {
+        for (const element of queryParts(scope, part.parts)) {
+          if (element !== scope && !next.includes(element))
+            next.push(element);
+        }
+      }
+      elements = next;
+    } else if (part.engine === 'describe') {
+      // Upstream's `internal:describe` engine: it only names the locator, and
+      // keeps the elements it is given.
+      elements = elements.filter(e => e.nodeType === 1);
+    } else if (part.engine === 'nth') {
       let index = part.index;
       if (index < 0)
         index += elements.length;
@@ -331,6 +378,7 @@ function describeSelector(parts) {
       case 'label': return 'internal:label=' + describeText(part.text);
       case 'attr': return 'internal:attr=[' + part.name + '=' + describeText(part.text) + ']';
       case 'testid': return 'internal:testid=[' + part.names.join(',') + '=' + describeText(part.text) + ']';
+      case 'custom': return part.name + '=' + part.body;
       case 'role': return 'internal:role=' + part.role + (part.name ? '[name=' + describeText(part.name) + ']' : '');
       case 'nth': return 'nth=' + part.index;
       case 'visible': return 'visible=' + part.value;
@@ -340,6 +388,9 @@ function describeSelector(parts) {
       case 'hasNotText': return 'internal:has-not-text=' + describeText(part.text);
       case 'and': return 'internal:and=' + JSON.stringify(describeSelector(part.parts));
       case 'or': return 'internal:or=' + JSON.stringify(describeSelector(part.parts));
+      case 'describe': return 'internal:describe=' + JSON.stringify(part.description);
+      case 'handle': return 'internal:handle';
+      case 'chain': return 'internal:chain=' + JSON.stringify(describeSelector(part.parts));
       default: return part.engine;
     }
   }).join(' >> ');
@@ -1517,6 +1568,8 @@ window.__pwDart = {
     } catch (e) {
       if (isInvalidSelectorError(e))
         return { error: 'invalid', message: e.message };
+      if (e && e.__pwDetached)
+        return { error: 'detached', message: e.message };
       throw e;
     }
   },
@@ -1543,6 +1596,8 @@ window.__pwDart = {
     } catch (e) {
       if (isInvalidSelectorError(e))
         return { error: 'invalid', message: e.message };
+      if (e && e.__pwDetached)
+        return { error: 'detached', message: e.message };
       return { error: 'strict', message: e.message };
     }
     if (!element)

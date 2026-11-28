@@ -236,6 +236,7 @@ class WkNetworkManager extends EventEmitter {
       );
       final response = req.response;
       if (response is WkResponse) {
+        response.setHttpVersion(metrics['protocol'] as String?);
         final remote = metrics['remoteAddress'] as String?;
         final parsed = _parseRemoteAddress(remote);
         if (parsed != null) response.remoteAddr = parsed;

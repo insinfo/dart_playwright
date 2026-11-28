@@ -29,7 +29,9 @@ class WkPage extends EventEmitter
         CorePageAccessibility,
         CorePageInputHelpers,
         CorePageDialogs,
-        CorePageContentHelpers
+        CorePageContentHelpers,
+        CorePageRecords,
+        CorePageEmulation
     implements CorePage {
   final WkPageProxySession session;
   final String? browserContextId;
@@ -433,15 +435,17 @@ class WkPage extends EventEmitter
   Future<void> gotoFrame(CoreFrame frame, String url,
       {WaitUntilState? waitUntil, Duration? timeout, String? referer}) async {
     final loaded = frame.waitForNavigation(
-        waitUntil: waitUntil, timeout: timeout ?? const Duration(seconds: 30));
+        waitUntil: waitUntil,
+        timeout: timeout ?? timeoutSettings.navigationTimeoutOrNull());
     loaded.catchError((_) {});
-    await session.connection.send('Playwright.navigate', {
-      'url': url,
-      'pageProxyId': session.pageProxyId,
-      'frameId': frame.id,
-      if (referer != null) 'referrer': referer,
-    });
-    await loaded;
+    await raceNavigation(
+        session.connection.send('Playwright.navigate', {
+          'url': url,
+          'pageProxyId': session.pageProxyId,
+          'frameId': frame.id,
+          if (referer != null) 'referrer': referer,
+        }),
+        loaded);
   }
 
   @override
@@ -472,25 +476,28 @@ class WkPage extends EventEmitter
       {WaitUntilState? waitUntil, Duration? timeout, String? referer}) async {
     final frame = await frameManager.waitForMainFrame();
     final loaded = frame.waitForNavigation(
-        waitUntil: waitUntil, timeout: timeout ?? const Duration(seconds: 30));
+        waitUntil: waitUntil,
+        timeout: timeout ?? timeoutSettings.navigationTimeoutOrNull());
     // Keep the waiter's timeout handled even while the navigate command
     // stalls on a slow server; the awaited rethrow below still surfaces it.
     loaded.catchError((_) {});
     // Navigation is a Playwright-domain command on the browser session,
     // scoped by pageProxyId (WebKit's Page domain has no Page.navigate).
-    await session.connection.send('Playwright.navigate', {
-      'url': url,
-      'pageProxyId': session.pageProxyId,
-      if (referer != null) 'referrer': referer,
-    });
-    await loaded;
+    await raceNavigation(
+        session.connection.send('Playwright.navigate', {
+          'url': url,
+          'pageProxyId': session.pageProxyId,
+          if (referer != null) 'referrer': referer,
+        }),
+        loaded);
   }
 
   @override
   Future<void> reload({WaitUntilState? waitUntil}) async {
     final frame = await frameManager.waitForMainFrame();
     final loaded = frame.waitForNavigation(
-        waitUntil: waitUntil, timeout: const Duration(seconds: 30));
+        waitUntil: waitUntil,
+        timeout: timeoutSettings.navigationTimeoutOrNull());
     await session.sendToTarget('Page.reload');
     await loaded;
   }
@@ -506,7 +513,8 @@ class WkPage extends EventEmitter
   Future<bool> _goHistory(String method, WaitUntilState? waitUntil) async {
     final frame = await frameManager.waitForMainFrame();
     final loaded = frame.waitForNavigation(
-        waitUntil: waitUntil, timeout: const Duration(seconds: 30));
+        waitUntil: waitUntil,
+        timeout: timeoutSettings.navigationTimeoutOrNull());
     try {
       await session.sendToTarget(method);
     } on PlaywrightException catch (error) {
@@ -682,10 +690,17 @@ class WkPage extends EventEmitter
     return headers.map((key, value) => MapEntry('$key', '$value'));
   }
 
-  Future<void> close() async {
+  Future<void> close({bool runBeforeUnload = false}) async {
     if (_isClosed) return;
-    await session.connection
-        .send('Playwright.closePage', {'pageProxyId': session.pageProxyId});
+    await session.connection.send('Playwright.closePage', {
+      'pageProxyId': session.pageProxyId,
+      'runBeforeUnload': runBeforeUnload,
+    });
+    // Upstream waits for the closure unless beforeunload may veto it.
+    if (!runBeforeUnload && !_isClosed) {
+      await waitForEvent<dynamic>('close', timeout: const Duration(seconds: 10))
+          .catchError((Object _) => null);
+    }
   }
 
   @override
@@ -723,6 +738,50 @@ class WkPage extends EventEmitter
     emitFileChooser(context.createHandle(Map<String, dynamic>.from(element)));
   }
 
+  /// The page proxy activates the target (wkPage.ts `bringToFront`).
+  @override
+  Future<void> bringToFront() async {
+    final targetId = session.targetId ?? await session.waitForTarget();
+    await session.send('Target.activate', {'targetId': targetId});
+  }
+
+  @override
+  Future<void> requestGC() async {
+    await session.sendToTarget('Heap.gc');
+  }
+
+  /// WebKit spreads the features over four commands (wkPage.ts
+  /// `_setEmulateMedia`); a missing `value` removes the override.
+  @override
+  Future<void> applyEmulatedMedia(CoreEmulatedMedia media) async {
+    String? pick(String v, Map<String, String> map) => map[v];
+    await session.sendToTarget('Page.setEmulatedMedia',
+        {'media': media.media == 'no-override' ? '' : media.media});
+    final colorScheme =
+        pick(media.colorScheme, const {'light': 'Light', 'dark': 'Dark'});
+    await session.sendToTarget('Page.overrideUserPreference', {
+      'name': 'PrefersColorScheme',
+      if (colorScheme != null) 'value': colorScheme,
+    });
+    final reducedMotion = pick(media.reducedMotion,
+        const {'reduce': 'Reduce', 'no-preference': 'NoPreference'});
+    await session.sendToTarget('Page.overrideUserPreference', {
+      'name': 'PrefersReducedMotion',
+      if (reducedMotion != null) 'value': reducedMotion,
+    });
+    final forcedColors =
+        pick(media.forcedColors, const {'active': 'Active', 'none': 'None'});
+    await session.sendToTarget('Page.setForcedColors', {
+      if (forcedColors != null) 'forcedColors': forcedColors,
+    });
+    final contrast = pick(media.contrast,
+        const {'more': 'More', 'no-preference': 'NoPreference'});
+    await session.sendToTarget('Page.overrideUserPreference', {
+      'name': 'PrefersContrast',
+      if (contrast != null) 'value': contrast,
+    });
+  }
+
   @override
   Future<void> setViewportSize(int width, int height) async {
     // WebKit splits this across both layers: device metrics are a pageProxy
@@ -741,8 +800,22 @@ class WkPage extends EventEmitter
 
   @override
   Future<void> setExtraHTTPHeaders(Map<String, String> headers) async {
-    await session
-        .sendToTarget('Network.setExtraHTTPHeaders', {'headers': headers});
+    pageExtraHTTPHeaders = headers;
+    await updateExtraHTTPHeaders();
+  }
+
+  /// Sends the context's extra headers merged with this page's, with the
+  /// locale's `Accept-Language` underneath both (`wkPage.ts:678`): WebKit
+  /// keeps one set per page, so a change on either side resends all of it.
+  Future<void> updateExtraHTTPHeaders() async {
+    final locale = browserContext?.options.locale;
+    await session.sendToTarget('Network.setExtraHTTPHeaders', {
+      'headers': mergeHeaders([
+        if (locale != null) {'Accept-Language': locale},
+        browserContext?.extraHTTPHeaders,
+        pageExtraHTTPHeaders,
+      ]),
+    });
   }
 
   @override

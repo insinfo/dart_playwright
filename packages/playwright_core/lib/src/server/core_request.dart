@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'core_page.dart' show CorePage, CoreFrame, CoreWorker;
 import 'core_response.dart';
 
 /// The resource types upstream documents for `Request.resourceType()`.
@@ -126,8 +127,11 @@ abstract class CoreRequest {
   /// Whether this request is driving a frame navigation.
   bool get isNavigationRequest;
 
-  dynamic
-      get frame; // Frame is not fully decoupled yet, so dynamic or CoreFrame later
+  /// The engine's id of the frame that issued the request, or null for a
+  /// request that has no frame (a service worker's own fetches).
+  ///
+  /// [CoreRequestState.resolveFrame] turns it into the [CoreFrame].
+  dynamic get frame;
 
   /// The error text when the request failed, or null while it has not.
   String? get failure;
@@ -173,6 +177,65 @@ mixin CoreRequestState {
   Map<String, String>? rawHeaders;
   CoreResourceTiming _timing = const CoreResourceTiming();
 
+  /// The page whose network manager reported this request. Set when the page
+  /// forwards the event (see `forwardNetworkEvents`) and by the route chain,
+  /// so a request can find its frame and its context. Null for a request a
+  /// service worker issued.
+  CorePage? page;
+
+  /// The service worker that issued this request, for the requests reported
+  /// by a service worker's own network manager (Chromium only, as upstream).
+  CoreWorker? serviceWorker;
+
+  CoreFrame? _resolvedFrame;
+
+  /// The frame that issued this request, or null when it is not known (yet).
+  ///
+  /// Resolved once and cached, the first time the page forwards the request:
+  /// a frame that detaches later leaves the page's frame table, and the
+  /// request must still be able to answer.
+  CoreFrame? resolveFrame() {
+    final cached = _resolvedFrame;
+    if (cached != null) return cached;
+    final owner = page;
+    final frameId = (this as CoreRequest).frame;
+    if (owner == null || frameId == null) return null;
+    for (final candidate in owner.frames) {
+      if (candidate.id == '$frameId') return _resolvedFrame = candidate;
+    }
+    return null;
+  }
+
+  /// What `route.fallback(...)` rewrote on the way to the next handler.
+  ///
+  /// The next handler sees the rewritten request, and when the last one falls
+  /// back the request continues with these, which is upstream's
+  /// `_fallbackOverrides`.
+  String? overrideUrl;
+  String? overrideMethod;
+  Map<String, String>? overrideHeaders;
+  List<int>? overridePostData;
+
+  /// Whether a `fallback` rewrote anything.
+  bool get hasFallbackOverrides =>
+      overrideUrl != null ||
+      overrideMethod != null ||
+      overrideHeaders != null ||
+      overridePostData != null;
+
+  /// Merges a `fallback` rewrite into the ones before it.
+  void applyFallbackOverrides({
+    String? url,
+    String? method,
+    Map<String, String>? headers,
+    List<int>? postData,
+  }) {
+    if (url != null) overrideUrl = url;
+    if (method != null) overrideMethod = method;
+    if (headers != null) overrideHeaders = headers;
+    if (postData != null) overridePostData = postData;
+  }
+
   CoreResourceTiming get timing => _timing.startTime >= 0
       ? _timing
       : CoreResourceTiming(
@@ -198,6 +261,12 @@ mixin CoreRequestState {
   /// it, and the next hop is a request of its own.
   void markFinished([String? failureText]) {
     if (failureText != null) failure = failureText;
+    // A response whose engine never said which protocol it spoke settles on
+    // the default here, so `httpVersion()` cannot hang past the request.
+    final current = response;
+    if (current is CoreResponseState) {
+      (current as CoreResponseState).setHttpVersion(null);
+    }
     if (!_finished.isCompleted) _finished.complete(failureText);
   }
 

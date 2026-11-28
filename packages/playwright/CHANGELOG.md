@@ -1,5 +1,149 @@
 # Changelog
 
+## Unreleased
+
+### Browser, BrowserType
+
+- `browser.newPage(...)`: a page in a context of its own, closed with the
+  page; `newPage` on that context throws `Please use browser.newContext()`.
+- `browser.browserType()`, `browser.onContext`, `browserType.executablePath()`.
+- `browser.startTracing({page, path, screenshots, categories})` /
+  `stopTracing()` (Chromium performance trace; the other engines throw
+  `Tracing is only available in Chromium`, as upstream).
+- `browser.newBrowserCDPSession()` and `context.newCDPSession(page)`, with a
+  public `CDPSession` (`send`, `on`, `detach`). Chromium only.
+- `newContext`/`newPage` take `storageState` (map or JSON file path),
+  `ignoreHTTPSErrors` and `serviceWorkers: 'allow' | 'block'`;
+  `launchPersistentContext` takes the last two as well.
+
+### BrowserContext
+
+- `browser()`, `backgroundPages()` (always empty, as upstream),
+  `serviceWorkers()`, `onServiceWorker`, `waitForServiceWorker` (Chromium).
+- `grantPermissions(permissions, origin:)`, `clearPermissions()`,
+  `setOffline`, `setGeolocation`, `setExtraHTTPHeaders`, `setHTTPCredentials`
+  at runtime, on the three engines. Chromium now honors `httpCredentials`
+  (it silently ignored them before).
+- `setDefaultTimeout` / `setDefaultNavigationTimeout`, honored by every
+  page's locators, waits and navigations; a navigation now fails at its
+  deadline even while the server has not answered yet.
+- `cookies(urls)` filters by URL; `clearCookies(name:, domain:, path:)`
+  takes String or RegExp filters.
+- `storageState({path, indexedDB})` also collects origins whose pages are
+  already closed, and IndexedDB; `setStorageState(state)`.
+- `routeFromHAR(har, {url, notFound, update, updateContent, updateMode})`,
+  shared through `HarRouter`.
+- `route(..., times:)`, `unrouteAll(behavior: 'wait' | 'ignoreErrors')`.
+- Events `onWebError`, `onPageClose`, `onPageLoad`, `onFrameAttached`,
+  `onFrameDetached`, `onFrameNavigated`, `onBackgroundPage` (never fires).
+- `context.request` now uses the context's `baseURL`, extra headers,
+  credentials, user agent and `ignoreHTTPSErrors`.
+
+### Network
+
+- `Request.frame()` (was `UnimplementedError`), `serviceWorker()`,
+  `existingResponse()`; `Response.frame()`, `httpVersion()`.
+- `route.fallback(url:, method:, headers:, postData:)`, `route.fetch(...)`,
+  `route.fulfill(path:, response:)`.
+
+### Page
+
+- `page.routeFromHAR(...)`, `page.close(runBeforeUnload:, reason:)` (without
+  `runBeforeUnload` Chromium no longer runs `beforeunload` on close, as
+  upstream, and every engine waits for the page to be gone), and
+  `waitForRequest`/`waitForResponse(url:)` with a glob or a RegExp.
+
+### APIRequest
+
+- Every verb takes `failOnStatusCode`, `maxRedirects`, `maxRetries`,
+  `ignoreHTTPSErrors` and `multipart`. Redirects are followed by hand, so
+  `Set-Cookie` on a redirect is kept.
+- `APIRequestContext.storageState({path})`, `dispose(reason:)`; a standalone
+  context keeps a cookie jar of its own and takes `storageState`,
+  `httpCredentials`, `userAgent`, `proxy`, `failOnStatusCode` and
+  `maxRedirects`.
+- `APIResponse.serverAddr()`, `securityDetails()`, `timing()`; reading the
+  body after `dispose()` throws.
+
+### Worker, Selectors
+
+- `worker.onConsole`, for dedicated and service workers.
+- `playwright.selectors.register(name, script)` (custom engines) and
+  `playwright.selectors.setTestIdAttribute`. The core selector builders are
+  no longer exported as `Selectors` from `package:playwright`.
+
+### Codegen
+
+- `playwright codegen` takes upstream's browser and context options:
+  `-b/--browser` (with the `cr`, `ff` and `wk` aliases), `--channel`,
+  `--device`, `--viewport-size`, `--lang`, `--timezone`, `--color-scheme`,
+  `--geolocation`, `--user-agent`, `--http-credentials`, `--proxy-server`,
+  `--proxy-bypass`, `--user-data-dir`, `--save-storage`, `--save-har`,
+  `--save-har-glob`, `--save-trace` and `--timeout`. The generated header
+  carries them, as upstream's does, in every target language.
+- **Breaking:** `codegen --timeout` is now upstream's action timeout in
+  milliseconds. The session deadline it used to be is the
+  `PWTEST_CLI_EXIT_AFTER_TIMEOUT` environment variable, as upstream, and
+  `runCodegen(timeout:)` is now `runCodegen(exitAfter:)`; `runCodegen` takes
+  an `OpenOptions` instead of `browserName`.
+- `--device` expands to `devices['iPhone 13']` in the Dart code and to
+  `...devices['iPhone 13']` / `**playwright.devices[...]` /
+  `playwright.Devices[...]` in the others: `installDeviceDescriptors()`
+  (exported by `package:playwright/recorder.dart`, called by
+  `RecorderCollection`) fills the generators' device table from `devices`.
+- The Dart generator prints the context options: the library flavour passes
+  them to `newContext`, the test flavour puts the ones it can in
+  `PlaywrightTestOptions` and otherwise creates its own context from
+  `t.browser`. An option `newContext` does not have and the HAR replay are
+  named in a comment instead of being dropped.
+- The session now ends when its last page closes, as upstream; storage, trace
+  and HAR are saved before the browser goes.
+- `--ignore-https-errors`, `--load-storage` and `--block-service-workers` are
+  refused with a message: `newContext` has no `ignoreHTTPSErrors`,
+  `storageState` or `serviceWorkers` yet.
+
+### Page, Frame and handles: the rest of upstream's surface
+
+- `Page` selector conveniences now cover upstream's full list and all go
+  through the main frame's auto-waiting locator path: `check`, `uncheck`,
+  `setChecked`, `focus`, `selectOption`, `dispatchEvent`, `dragAndDrop`,
+  `textContent`, `innerText`, `innerHTML`, `inputValue`, `getAttribute`,
+  `isVisible`, `isHidden`, `isEnabled`, `isDisabled`, `isEditable`,
+  `isChecked`, plus `querySelector`/`querySelectorAll`/`evalOnSelector`/
+  `evalOnSelectorAll` (upstream's `$`, `$$`, `$eval`, `$$eval`). `click`,
+  `dblclick`, `hover`, `fill`, `tap`, `press` and `type` gained `timeout`,
+  `strict` and `force`, and now wait for actionability like the frame's.
+- `Page`/`Frame`: `addScriptTag`, `addStyleTag`; `evaluate`/`evaluateHandle`
+  take `arg:`. `Frame` gained `setChecked`, `tap`, `setInputFiles`,
+  `dragAndDrop` and `waitForTimeout`.
+- `Page.emulateMedia` (media, colorScheme, reducedMotion, forcedColors,
+  contrast), `viewportSize()`, `bringToFront()`, `requestGC()` on all three
+  engines.
+- `Page.setDefaultTimeout` / `setDefaultNavigationTimeout`, read by every
+  locator, action and navigation of the page.
+- `Page.consoleMessages`, `pageErrors`, `requests` (with `filter:
+  since-navigation|all`) and `clearConsoleMessages`/`clearPageErrors`: the
+  page keeps the last 200/200/100 from the moment it is created.
+- `Page.addLocatorHandler` / `removeLocatorHandler`.
+- `Page.pause()` (returns at once: there is no inspector), `localStorage`,
+  `sessionStorage` (`WebStorage`), `request`, `onDialogClosed`.
+- `ElementHandle`: `querySelector`, `querySelectorAll`, `evalOnSelector`,
+  `evalOnSelectorAll`, `waitForSelector`, `waitForElementState`, `check`,
+  `uncheck`, `setChecked`, `dblclick`, `hover`, `tap`, `press`, `type`,
+  `selectOption`, `selectText`, `setInputFiles`, `dispatchEvent`,
+  `screenshot`. `click`/`fill`/`focus` are now trusted, actionability-checked
+  input instead of DOM calls; a handle whose element left the DOM throws
+  `ElementNotAttachedError`.
+- `JSHandle`: `evaluateHandle`, `jsonValue`, `asElement`, `getProperty`;
+  `evaluate` takes `arg:`. A primitive result is a `PrimitiveJSHandle`.
+- `Dialog.page()`, `Download.page()`, `Download.createReadStream()`,
+  `ConsoleMessage.page()`, `ConsoleMessage.timestamp()`.
+- `Locator.describe()`, `description()`, `allInnerTexts()`,
+  `allTextContents()`; `Locator.evaluate` takes `arg:`.
+- `Locator.locator()` and `FrameLocator.locator()` accept a `Locator` as
+  well as a selector string (upstream's `string | Locator`): under a locator
+  the inner one is resolved inside each match (`internal:chain`).
+
 ## 0.1.0
 
 First release. Milestone 2 of 5 of the port; see the README for what is

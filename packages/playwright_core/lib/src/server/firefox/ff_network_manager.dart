@@ -232,6 +232,7 @@ class FfNetworkManager extends EventEmitter {
       );
     }
 
+    res.setHttpVersion(params['protocolVersion'] as String?);
     req.timing = _timingFrom(params['timing']);
     req.response = res;
     emit('response', res);

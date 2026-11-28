@@ -8,8 +8,10 @@ export 'src/playwright.dart';
 export 'src/browser_type.dart';
 export 'src/browser.dart';
 export 'src/browser_context.dart';
+export 'src/cdp_session.dart' show CDPSession;
+export 'src/selectors.dart' show Selectors;
 export 'src/page.dart';
-export 'src/locator.dart';
+export 'src/locator.dart' hide Selectors;
 export 'src/frame.dart';
 export 'src/frame_locator.dart';
 export 'src/network.dart';
@@ -34,8 +36,10 @@ export 'package:playwright_core/src/accessibility.dart';
 export 'package:playwright_core/src/aria_template.dart';
 export 'src/route.dart';
 export 'src/har.dart';
+export 'src/har_router.dart' show HarRouter;
 export 'src/tracing.dart';
 export 'src/video.dart';
+export 'src/web_storage.dart' show WebStorage;
 
 // Re-export common types from protocol
 export 'package:playwright_protocol/playwright_protocol.dart'

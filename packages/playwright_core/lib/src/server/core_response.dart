@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'core_request.dart';
 
 /// Represents a network response in the core engine.
@@ -31,6 +33,11 @@ abstract class CoreResponse {
 
   /// The raw response body bytes, fetched from the browser cache.
   Future<List<int>> body();
+
+  /// The protocol the engine reported (`http/1.1`, `h2`, ...), or null when
+  /// it reported none. Completes no later than the request finishing:
+  /// WebKit only says it in the final metrics.
+  Future<String?> httpVersion();
 }
 
 /// The parts of a response filled in after the headers arrived.
@@ -39,4 +46,13 @@ mixin CoreResponseState {
   CoreRemoteAddr? remoteAddr;
   CoreSecurityDetails? securityDetails;
   bool fromServiceWorker = false;
+
+  final Completer<String?> _httpVersion = Completer<String?>();
+
+  /// Records the protocol the engine reported. The first call wins.
+  void setHttpVersion(String? version) {
+    if (!_httpVersion.isCompleted) _httpVersion.complete(version);
+  }
+
+  Future<String?> httpVersion() => _httpVersion.future;
 }

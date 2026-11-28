@@ -1,8 +1,17 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:playwright_core/src/server/chromium/cr_browser.dart';
 import 'package:playwright_core/src/server/core_browser.dart';
 import 'package:playwright_core/src/server/launch_options.dart';
+import 'package:playwright_protocol/playwright_protocol.dart'
+    show PlaywrightException;
+import 'api_request.dart' show loadStorageState;
 import 'browser_context.dart';
-import 'browser_type.dart' show ProxySettings;
+import 'browser_type.dart' show BrowserType, ProxySettings;
+import 'cdp_session.dart';
 import 'har.dart';
+import 'page.dart';
 import 'video.dart';
 
 /// A browser instance.
@@ -50,6 +59,19 @@ abstract class Browser {
   /// `geolocation` in [permissions]. The permission names each engine knows
   /// differ a lot — Chromium seventeen, WebKit six, Firefox five — and asking
   /// for one an engine does not have throws rather than passing silently.
+  ///
+  /// [storageState] starts the context with the cookies and per-origin
+  /// storage (`localStorage`, and IndexedDB when it was captured) of a
+  /// [BrowserContext.storageState] snapshot: the map itself, or the path of
+  /// the JSON file it was saved to.
+  ///
+  /// [ignoreHTTPSErrors] accepts invalid TLS certificates (self-signed,
+  /// expired, wrong host) on every page of the context.
+  ///
+  /// [serviceWorkers] is `allow` (the default) or `block`; with `block`
+  /// `navigator.serviceWorker.register` does nothing, so no page of the
+  /// context ever runs a service worker — useful with [BrowserContext.route]
+  /// and `routeFromHAR`, which a service worker would bypass.
   Future<BrowserContext> newContext({
     ({int width, int height})? viewport,
     String? userAgent,
@@ -72,7 +94,70 @@ abstract class Browser {
     String? baseURL,
     RecordVideoOptions? recordVideo,
     RecordHarOptions? recordHar,
+    Object? storageState,
+    bool ignoreHTTPSErrors,
+    String? serviceWorkers,
   });
+
+  /// Creates a page in a new context of its own, which closes with it.
+  ///
+  /// A convenience for scripts that need one page and no context of their
+  /// own; the options are [newContext]'s. Calling `newPage` on the context
+  /// of such a page throws, as upstream does: it belongs to the page.
+  Future<Page> newPage({
+    ({int width, int height})? viewport,
+    String? userAgent,
+    bool acceptDownloads,
+    String? downloadsPath,
+    String? locale,
+    String? timezoneId,
+    String? colorScheme,
+    String? reducedMotion,
+    String? forcedColors,
+    double? deviceScaleFactor,
+    bool isMobile,
+    bool hasTouch,
+    bool offline,
+    Map<String, String>? extraHTTPHeaders,
+    ({String username, String password, String? origin})? httpCredentials,
+    ({double latitude, double longitude, double accuracy})? geolocation,
+    List<String>? permissions,
+    ProxySettings? proxy,
+    String? baseURL,
+    RecordVideoOptions? recordVideo,
+    RecordHarOptions? recordHar,
+    Object? storageState,
+    bool ignoreHTTPSErrors,
+    String? serviceWorkers,
+  });
+
+  /// The [BrowserType] that launched this browser.
+  BrowserType browserType();
+
+  /// Event emitted when a context is created through [newContext] or
+  /// [newPage].
+  Stream<BrowserContext> get onContext;
+
+  /// Starts a Chromium performance trace — the `chrome://tracing` /
+  /// DevTools Performance kind, not a Playwright trace — of [page] alone or
+  /// of the whole browser. [path] is where [stopTracing] writes it.
+  /// [categories] replaces the default trace categories, and [screenshots]
+  /// adds the screenshot one.
+  ///
+  /// **Chromium only**; the other engines throw
+  /// `Tracing is only available in Chromium`, as upstream.
+  Future<void> startTracing(
+      {Page? page,
+      String? path,
+      bool screenshots = false,
+      List<String>? categories});
+
+  /// Stops the trace [startTracing] began and returns its JSON bytes,
+  /// writing them to the `path` given there too.
+  Future<List<int>> stopTracing();
+
+  /// A raw CDP session on the browser target. **Chromium only.**
+  Future<CDPSession> newBrowserCDPSession();
 
   /// Currently open browser contexts.
   List<BrowserContext> contexts();
@@ -90,10 +175,108 @@ abstract class Browser {
   Future<String> version();
 }
 
+/// Public wrappers keyed by the core browser, so the same browser always
+/// yields the same [Browser] object.
+final Expando<BrowserImpl> _browserWrappers =
+    Expando<BrowserImpl>('playwright.browser');
+
 class BrowserImpl implements Browser {
   final CoreBrowser _coreBrowser;
+  BrowserType? _browserType;
+  String? _tracingPath;
+  final _contextCreated =
+      StreamController<BrowserContext>.broadcast(sync: true);
 
-  BrowserImpl(this._coreBrowser);
+  BrowserImpl._(this._coreBrowser, this._browserType);
+
+  /// The single wrapper for [coreBrowser], created on first use.
+  factory BrowserImpl(CoreBrowser coreBrowser, [BrowserType? browserType]) {
+    final existing = _browserWrappers[coreBrowser];
+    if (existing != null) {
+      existing._browserType ??= browserType;
+      return existing;
+    }
+    return _browserWrappers[coreBrowser] =
+        BrowserImpl._(coreBrowser, browserType);
+  }
+
+  /// The engine-level browser this wraps.
+  CoreBrowser get coreBrowser => _coreBrowser;
+
+  @override
+  BrowserType browserType() {
+    final type = _browserType;
+    if (type == null) {
+      throw StateError('This browser was not launched through a BrowserType');
+    }
+    return type;
+  }
+
+  @override
+  Stream<BrowserContext> get onContext => _contextCreated.stream;
+
+  @override
+  Future<Page> newPage({
+    ({int width, int height})? viewport,
+    String? userAgent,
+    bool acceptDownloads = true,
+    String? downloadsPath,
+    String? locale,
+    String? timezoneId,
+    String? colorScheme,
+    String? reducedMotion,
+    String? forcedColors,
+    double? deviceScaleFactor,
+    bool isMobile = false,
+    bool hasTouch = false,
+    bool offline = false,
+    Map<String, String>? extraHTTPHeaders,
+    ({String username, String password, String? origin})? httpCredentials,
+    ({double latitude, double longitude, double accuracy})? geolocation,
+    List<String>? permissions,
+    ProxySettings? proxy,
+    String? baseURL,
+    RecordVideoOptions? recordVideo,
+    RecordHarOptions? recordHar,
+    Object? storageState,
+    bool ignoreHTTPSErrors = false,
+    String? serviceWorkers,
+  }) async {
+    final context = await newContext(
+      viewport: viewport,
+      userAgent: userAgent,
+      acceptDownloads: acceptDownloads,
+      downloadsPath: downloadsPath,
+      locale: locale,
+      timezoneId: timezoneId,
+      colorScheme: colorScheme,
+      reducedMotion: reducedMotion,
+      forcedColors: forcedColors,
+      deviceScaleFactor: deviceScaleFactor,
+      isMobile: isMobile,
+      hasTouch: hasTouch,
+      offline: offline,
+      extraHTTPHeaders: extraHTTPHeaders,
+      httpCredentials: httpCredentials,
+      geolocation: geolocation,
+      permissions: permissions,
+      proxy: proxy,
+      baseURL: baseURL,
+      recordVideo: recordVideo,
+      recordHar: recordHar,
+      storageState: storageState,
+      ignoreHTTPSErrors: ignoreHTTPSErrors,
+      serviceWorkers: serviceWorkers,
+    ) as BrowserContextImpl;
+    try {
+      final page = await context.newPage();
+      context.markOwnedBy(page);
+      return page;
+    } catch (_) {
+      await context.close();
+      rethrow;
+    }
+  }
 
   @override
   Future<BrowserContext> newContext({
@@ -118,10 +301,14 @@ class BrowserImpl implements Browser {
     String? baseURL,
     RecordVideoOptions? recordVideo,
     RecordHarOptions? recordHar,
+    Object? storageState,
+    bool ignoreHTTPSErrors = false,
+    String? serviceWorkers,
   }) async {
     if (isMobile && viewport == null) {
       throw ArgumentError('isMobile needs a viewport');
     }
+    final initialState = await loadStorageState(storageState);
     final coreContext = await _coreBrowser.createBrowserContext(
         options: CoreContextOptions(
       viewport: viewport,
@@ -152,8 +339,58 @@ class BrowserImpl implements Browser {
       baseURL: baseURL,
       recordVideo: recordVideo?.toCore(),
       recordHar: recordHar?.toCore(),
+      storageState: initialState,
+      ignoreHTTPSErrors: ignoreHTTPSErrors,
+      serviceWorkers: serviceWorkers,
     ));
-    return BrowserContextImpl.forCore(coreContext);
+    await applyServiceWorkerPolicy(coreContext);
+    if (initialState != null) {
+      try {
+        await coreContext.setStorageState(initialState, initial: true);
+      } catch (_) {
+        await coreContext.close();
+        rethrow;
+      }
+    }
+    final context = BrowserContextImpl.forCore(coreContext);
+    _contextCreated.add(context);
+    return context;
+  }
+
+  @override
+  Future<void> startTracing(
+      {Page? page,
+      String? path,
+      bool screenshots = false,
+      List<String>? categories}) async {
+    await _coreBrowser.startTracing(
+      page: page == null ? null : corePageOf(page),
+      screenshots: screenshots,
+      categories: categories,
+    );
+    _tracingPath = path;
+  }
+
+  @override
+  Future<List<int>> stopTracing() async {
+    final bytes = await _coreBrowser.stopTracing();
+    final path = _tracingPath;
+    _tracingPath = null;
+    if (path != null) {
+      final file = File(path);
+      await file.parent.create(recursive: true);
+      await file.writeAsBytes(bytes);
+    }
+    return bytes;
+  }
+
+  @override
+  Future<CDPSession> newBrowserCDPSession() async {
+    final browser = _coreBrowser;
+    if (browser is! CrBrowser) {
+      throw PlaywrightException('CDP session is only available in Chromium');
+    }
+    return CDPSessionImpl(browser, await browser.newBrowserCDPSession());
   }
 
   @override
@@ -171,4 +408,18 @@ class BrowserImpl implements Browser {
 
   @override
   Future<String> version() => _coreBrowser.version();
+}
+
+/// Upstream's `serviceWorkers: 'block'`: an init script that turns
+/// `navigator.serviceWorker.register` into a no-op that only warns.
+Future<void> applyServiceWorkerPolicy(CoreBrowserContext context) async {
+  final policy = context.options.serviceWorkers;
+  if (policy == null || policy == 'allow') return;
+  if (policy != 'block') {
+    throw ArgumentError.value(
+        policy, 'serviceWorkers', 'Expected "allow" or "block"');
+  }
+  await context.addInitScript('''
+if (navigator.serviceWorker) navigator.serviceWorker.register = async () => { console.warn('Service Worker registration blocked by Playwright'); };
+''');
 }

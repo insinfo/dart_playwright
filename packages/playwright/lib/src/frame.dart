@@ -1,14 +1,20 @@
+import 'dart:convert';
+import 'dart:io';
+
 import 'package:playwright_core/src/server/evaluation_serializer.dart'
     show evaluateSerialized;
 import 'package:playwright_core/src/server/core_element_handle.dart';
 import 'package:playwright_core/src/server/core_js_handle.dart';
 import 'package:playwright_core/src/server/core_page.dart';
 import 'package:playwright_core/src/server/selectors.dart';
+import 'package:playwright_protocol/playwright_protocol.dart'
+    show PlaywrightException;
 
 import 'element_handle.dart';
 import 'js_handle.dart';
 import 'locator.dart';
 import 'page.dart';
+import 'timeout_settings.dart';
 
 /// A frame within a page.
 ///
@@ -54,13 +60,34 @@ abstract class Frame with LocatorFactory {
   /// cross-origin document, which the page cannot reach.
   Future<ElementHandle?> frameElement();
 
+  /// Add a `<script>` to the document and return its element.
+  ///
+  /// Exactly one of [url], [path] and [content] is used, in that order of
+  /// preference. With [url] the call waits for the script to load and throws
+  /// when it fails to; [path] is read here and inlined, with a `sourceURL`
+  /// comment so devtools names it after the file. [type] is the script's
+  /// `type`, `module` for an ES module.
+  Future<ElementHandle> addScriptTag(
+      {String? url, String? path, String? content, String? type});
+
+  /// Add a stylesheet to the document — a `<link rel=stylesheet>` for [url],
+  /// a `<style>` for [path] or [content] — and return its element once it
+  /// has loaded.
+  Future<ElementHandle> addStyleTag(
+      {String? url, String? path, String? content});
+
   // ------------------------------------------------------------ evaluation
 
   /// Evaluate a JavaScript expression in this frame's context.
-  Future<dynamic> evaluate(String expression);
+  ///
+  /// When [expression] is a function, [arg] is passed to it, encoded as
+  /// JSON.
+  Future<dynamic> evaluate(String expression, {Object? arg});
 
   /// Evaluate a JavaScript expression in this frame, returning a handle.
-  Future<JSHandle> evaluateHandle(String expression);
+  ///
+  /// A primitive result comes back as a handle that carries its value.
+  Future<JSHandle> evaluateHandle(String expression, {Object? arg});
 
   /// The first element matching [selector], or null.
   Future<ElementHandle?> querySelector(String selector);
@@ -69,10 +96,16 @@ abstract class Frame with LocatorFactory {
   Future<List<ElementHandle>> querySelectorAll(String selector);
 
   /// Evaluate [expression] with the first element matching [selector].
-  Future<dynamic> evalOnSelector(String selector, String expression);
+  ///
+  /// Upstream's `$eval`; [arg] is the function's second argument.
+  Future<dynamic> evalOnSelector(String selector, String expression,
+      {Object? arg});
 
   /// Evaluate [expression] with the array of elements matching [selector].
-  Future<dynamic> evalOnSelectorAll(String selector, String expression);
+  ///
+  /// Upstream's `$$eval`; [arg] is the function's second argument.
+  Future<dynamic> evalOnSelectorAll(String selector, String expression,
+      {Object? arg});
 
   /// Dispatch a DOM event on the element matching [selector].
   Future<void> dispatchEvent(String selector, String type,
@@ -106,8 +139,11 @@ abstract class Frame with LocatorFactory {
   /// null for detached/hidden.
   Future<ElementHandle?> waitForSelector(String selector,
       {WaitForSelectorState state = WaitForSelectorState.visible,
-      Duration timeout = kDefaultLocatorTimeout,
+      Duration? timeout,
       bool strict = false});
+
+  /// Wait for [timeout] to elapse. See [Page.waitForTimeout].
+  Future<void> waitForTimeout(Duration timeout);
 
   // --------------------------------------------------------------- actions
 
@@ -137,6 +173,13 @@ abstract class Frame with LocatorFactory {
       bool strict = false,
       bool force = false});
 
+  /// Tap an element in this frame. Needs `hasTouch: true` on the context.
+  Future<void> tap(String selector,
+      {({double x, double y})? position,
+      Duration? timeout,
+      bool strict = false,
+      bool force = false});
+
   /// Fill an input in this frame.
   Future<void> fill(String selector, String text,
       {Duration? timeout, bool strict = false, bool force = false});
@@ -160,9 +203,25 @@ abstract class Frame with LocatorFactory {
   Future<void> uncheck(String selector,
       {Duration? timeout, bool strict = false, bool force = false});
 
+  /// Check or uncheck a checkbox/radio in this frame.
+  Future<void> setChecked(String selector, bool checked,
+      {Duration? timeout, bool strict = false, bool force = false});
+
   /// Select option(s) of a `<select>` in this frame.
   Future<List<String>> selectOption(String selector, dynamic value,
       {Duration? timeout, bool strict = false, bool force = false});
+
+  /// Point the `<input type=file>` matched by [selector] at [paths].
+  Future<void> setInputFiles(String selector, List<String> paths,
+      {Duration? timeout, bool strict = false});
+
+  /// Drag the element matched by [source] onto the one matched by [target].
+  Future<void> dragAndDrop(String source, String target,
+      {({double x, double y})? sourcePosition,
+      ({double x, double y})? targetPosition,
+      Duration? timeout,
+      bool strict = false,
+      bool force = false});
 
   // ----------------------------------------------------------------- state
 
@@ -184,6 +243,13 @@ abstract class Frame with LocatorFactory {
   Future<bool> isChecked(String selector, {Duration? timeout});
 }
 
+/// The call [Frame.evaluate] sends: a function gets [arg], anything else is
+/// evaluated as is.
+String _evaluationWithArg(String expression, Object? arg) {
+  if (arg == null || !isFunctionExpression(expression)) return expression;
+  return '() => ($expression)(${jsonEncode(arg)})';
+}
+
 class FrameImpl extends Frame {
   final CoreFrame _coreFrame;
   final Page _page;
@@ -193,9 +259,21 @@ class FrameImpl extends Frame {
   /// The engine-level frame this wraps.
   CoreFrame get coreFrame => _coreFrame;
 
+  TimeoutSettings get _timeouts => timeoutSettingsForPage(_coreFrame.page);
+
   @override
   Locator byParts(List<Map<String, dynamic>> parts) =>
       LocatorImpl(this, ParsedSelector(parts));
+
+  /// At the frame root an inner locator simply is itself; upstream's
+  /// `frame.locator` takes only strings, so this is a superset.
+  @override
+  List<Map<String, dynamic>> partsForInnerLocator(Locator inner) {
+    if (inner.frame != this) {
+      throw PlaywrightException('Locators must belong to the same frame.');
+    }
+    return inner.selector.parts;
+  }
 
   @override
   bool operator ==(Object other) =>
@@ -234,7 +312,8 @@ class FrameImpl extends Frame {
   @override
   Future<void> goto(String url,
           {WaitUntilState? waitUntil, Duration? timeout}) =>
-      _coreFrame.goto(url, waitUntil: waitUntil, timeout: timeout);
+      _coreFrame.goto(url,
+          waitUntil: waitUntil, timeout: _timeouts.navigationTimeout(timeout));
 
   @override
   Future<String> content() => _coreFrame.content();
@@ -242,7 +321,8 @@ class FrameImpl extends Frame {
   @override
   Future<void> setContent(String html,
           {WaitUntilState? waitUntil, Duration? timeout}) =>
-      _coreFrame.setContent(html, waitUntil: waitUntil, timeout: timeout);
+      _coreFrame.setContent(html,
+          waitUntil: waitUntil, timeout: _timeouts.navigationTimeout(timeout));
 
   @override
   Future<String> title() => _coreFrame.title();
@@ -266,11 +346,116 @@ class FrameImpl extends Frame {
     return wrapped is ElementHandle ? wrapped : null;
   }
 
+  /// Runs [asyncBody] (a JS function body that may `await` and must
+  /// `return` an element) and hands the element back as a handle.
+  ///
+  /// The engines only settle promises when asked for a value, so the element
+  /// is parked in a slot by the first evaluation and taken as a handle by a
+  /// second one, like [JSHandle.evaluateHandle].
+  Future<ElementHandle> _elementFromAsync(String asyncBody) async {
+    final key = newSlotKey();
+    await _coreFrame.evaluateInjected('''
+      async () => {
+        const element = await (async () => { $asyncBody })();
+        (globalThis.__pwDartSlots ||= new Map()).set(${jsonEncode(key)}, element);
+      }
+    ''');
+    final handle = await takeSlotHandle(key);
+    if (handle is! ElementHandle) {
+      throw PlaywrightException('Expected an element');
+    }
+    return handle;
+  }
+
+  @override
+  Future<ElementHandle> addScriptTag(
+      {String? url, String? path, String? content, String? type}) async {
+    if (url == null && path != null) {
+      final source = await File(path).readAsString();
+      content = '$source\n//# sourceURL=${path.replaceAll('\n', '')}';
+    }
+    if (url == null && content == null) {
+      throw ArgumentError(
+          'Provide an object with a `url`, `path` or `content` property');
+    }
+    final typeJs = jsonEncode(type ?? '');
+    if (url != null) {
+      // frames.ts `addScriptUrl`.
+      return _elementFromAsync('''
+        const script = document.createElement('script');
+        script.src = ${jsonEncode(url)};
+        if ($typeJs) script.type = $typeJs;
+        const loaded = new Promise((resolve, reject) => {
+          script.onload = resolve;
+          script.onerror = () =>
+              reject(new Error('Failed to load script at ' + script.src));
+        });
+        document.head.appendChild(script);
+        await loaded;
+        return script;
+      ''');
+    }
+    // frames.ts `addScriptContent`.
+    return _elementFromAsync('''
+      const script = document.createElement('script');
+      script.type = $typeJs || 'text/javascript';
+      script.text = ${jsonEncode(content)};
+      let error = null;
+      script.onerror = e => error = e;
+      document.head.appendChild(script);
+      if (error) throw error;
+      return script;
+    ''');
+  }
+
+  @override
+  Future<ElementHandle> addStyleTag(
+      {String? url, String? path, String? content}) async {
+    if (url == null && path != null) {
+      final source = await File(path).readAsString();
+      content = '$source\n/*# sourceURL=${path.replaceAll('\n', '')}*/';
+    }
+    if (url == null && content == null) {
+      throw ArgumentError(
+          'Provide an object with a `url`, `path` or `content` property');
+    }
+    if (url != null) {
+      // frames.ts `addStyleUrl`.
+      return _elementFromAsync('''
+        const link = document.createElement('link');
+        link.rel = 'stylesheet';
+        link.href = ${jsonEncode(url)};
+        const loaded = new Promise((resolve, reject) => {
+          link.onload = resolve;
+          link.onerror = () =>
+              reject(new Error('Failed to load stylesheet at ' + link.href));
+        });
+        document.head.appendChild(link);
+        await loaded;
+        return link;
+      ''');
+    }
+    // frames.ts `addStyleContent`.
+    return _elementFromAsync('''
+      const style = document.createElement('style');
+      style.type = 'text/css';
+      style.appendChild(document.createTextNode(${jsonEncode(content)}));
+      const loaded = new Promise((resolve, reject) => {
+        style.onload = resolve;
+        style.onerror = reject;
+      });
+      document.head.appendChild(style);
+      await loaded;
+      return style;
+    ''');
+  }
+
   // ------------------------------------------------------------ evaluation
 
   @override
-  Future<dynamic> evaluate(String expression) =>
-      evaluateSerialized(_coreFrame.evaluate, expression);
+  Future<dynamic> evaluate(String expression, {Object? arg}) =>
+      evaluateSerialized(
+          _coreFrame.evaluate, _evaluationWithArg(expression, arg));
 
   @override
   Future<ElementHandle?> querySelector(String selector) async {
@@ -284,12 +469,16 @@ class FrameImpl extends Frame {
       locator(selector).elementHandles();
 
   @override
-  Future<dynamic> evalOnSelector(String selector, String expression) =>
-      locator(selector).evaluate(expression, strict: false);
+  Future<dynamic> evalOnSelector(String selector, String expression,
+          {Object? arg}) =>
+      locator(selector).evaluate(expression, arg: arg, strict: false);
 
   @override
-  Future<dynamic> evalOnSelectorAll(String selector, String expression) =>
-      locator(selector).evaluateAll(expression);
+  Future<dynamic> evalOnSelectorAll(String selector, String expression,
+          {Object? arg}) =>
+      locator(selector).evaluateAll(arg == null
+          ? expression
+          : '(elements) => ($expression)(elements, ${jsonEncode(arg)})');
 
   @override
   Future<void> dispatchEvent(String selector, String type,
@@ -299,13 +488,55 @@ class FrameImpl extends Frame {
       locator(selector).dispatchEvent(type,
           eventInit: eventInit, timeout: timeout, strict: strict);
 
-  @override
-  Future<JSHandle> evaluateHandle(String expression) async {
-    // Goes through the injected variant so that handles always come back from
-    // a context where window.__pwDart exists: ElementHandle's state getters
-    // are implemented on top of it.
-    final handle = await _coreFrame.evaluateHandleInjected(expression);
+  static int _slotSequence = 0;
+
+  /// A fresh key for the page-side slot [takeSlotHandle] reads.
+  static String newSlotKey() => 'pw${++_slotSequence}';
+
+  /// Takes the value parked under [key] in `globalThis.__pwDartSlots` and
+  /// returns it as a handle: a remote-object handle for an object, a
+  /// [PrimitiveJSHandle] for anything else, which no engine can point at.
+  Future<JSHandle> takeSlotHandle(String key) async {
+    final literal = jsonEncode(key);
+    final probe = await _coreFrame.evaluateInjected('''
+      () => {
+        const slots = globalThis.__pwDartSlots;
+        const value = slots ? slots.get($literal) : undefined;
+        const isObject = (typeof value === 'object' && value !== null) ||
+            typeof value === 'function';
+        if (!isObject && slots)
+          slots.delete($literal);
+        return isObject ? { object: true } : { object: false, value };
+      }
+    ''');
+    if (probe is Map && probe['object'] != true) {
+      return PrimitiveJSHandle(probe['value'], this);
+    }
+    final handle = await _coreFrame.evaluateHandleInjected('''
+      () => {
+        const slots = globalThis.__pwDartSlots;
+        const value = slots.get($literal);
+        slots.delete($literal);
+        return value;
+      }
+    ''');
     return wrapHandle(handle);
+  }
+
+  @override
+  Future<JSHandle> evaluateHandle(String expression, {Object? arg}) async {
+    // Goes through the injected context so that handles always come back
+    // from a context where window.__pwDart exists: ElementHandle's state
+    // getters are implemented on top of it. The value is parked first, so a
+    // primitive result still produces a handle.
+    final key = newSlotKey();
+    final value = isFunctionExpression(expression)
+        ? '($expression)(${arg == null ? '' : jsonEncode(arg)})'
+        : '($expression)';
+    await _coreFrame.evaluateInjected('async () => { '
+        '(globalThis.__pwDartSlots ||= new Map())'
+        '.set(${jsonEncode(key)}, await $value); }');
+    return takeSlotHandle(key);
   }
 
   /// Wraps an engine handle in the public API type.
@@ -313,7 +544,7 @@ class FrameImpl extends Frame {
     if (handle is CoreElementHandle) {
       return ElementHandleImpl(handle, frame: this);
     }
-    return JSHandleImpl(handle);
+    return JSHandleImpl(handle, frame: this);
   }
 
   // --------------------------------------------------------------- waiting
@@ -322,26 +553,28 @@ class FrameImpl extends Frame {
   Future<dynamic> waitForFunction(String expression,
           {Duration? timeout, Duration? polling}) =>
       _coreFrame.waitForFunction(expression,
-          timeout: timeout, polling: polling);
+          timeout: _timeouts.timeout(timeout), polling: polling);
 
   @override
   Future<void> waitForLoadState(
           {WaitUntilState state = WaitUntilState.load, Duration? timeout}) =>
-      _coreFrame.waitForLoadState(state, timeout: timeout);
+      _coreFrame.waitForLoadState(state,
+          timeout: _timeouts.navigationTimeout(timeout));
 
   @override
   Future<void> waitForNavigation(
           {WaitUntilState? waitUntil, Duration? timeout}) =>
-      _coreFrame.waitForNavigation(waitUntil: waitUntil, timeout: timeout);
+      _coreFrame.waitForNavigation(
+          waitUntil: waitUntil, timeout: _timeouts.navigationTimeout(timeout));
 
   @override
   Future<void> waitForURL(Object url, {Duration? timeout}) =>
-      _coreFrame.waitForURL(url, timeout: timeout);
+      _coreFrame.waitForURL(url, timeout: _timeouts.navigationTimeout(timeout));
 
   @override
   Future<ElementHandle?> waitForSelector(String selector,
       {WaitForSelectorState state = WaitForSelectorState.visible,
-      Duration timeout = kDefaultLocatorTimeout,
+      Duration? timeout,
       bool strict = false}) async {
     final target = locator(selector);
     await target.waitFor(state: state, timeout: timeout, strict: strict);
@@ -351,6 +584,10 @@ class FrameImpl extends Frame {
     }
     return target.elementHandle(timeout: timeout, strict: strict);
   }
+
+  @override
+  Future<void> waitForTimeout(Duration timeout) =>
+      Future<void>.delayed(timeout);
 
   // --------------------------------------------------------------- actions
 
@@ -398,6 +635,15 @@ class FrameImpl extends Frame {
           position: position, timeout: timeout, strict: strict, force: force);
 
   @override
+  Future<void> tap(String selector,
+          {({double x, double y})? position,
+          Duration? timeout,
+          bool strict = false,
+          bool force = false}) =>
+      locator(selector).tap(
+          position: position, timeout: timeout, strict: strict, force: force);
+
+  @override
   Future<void> fill(String selector, String text,
           {Duration? timeout, bool strict = false, bool force = false}) =>
       locator(selector)
@@ -430,10 +676,35 @@ class FrameImpl extends Frame {
       locator(selector).uncheck(timeout: timeout, strict: strict, force: force);
 
   @override
+  Future<void> setChecked(String selector, bool checked,
+          {Duration? timeout, bool strict = false, bool force = false}) =>
+      locator(selector)
+          .setChecked(checked, timeout: timeout, strict: strict, force: force);
+
+  @override
   Future<List<String>> selectOption(String selector, dynamic value,
           {Duration? timeout, bool strict = false, bool force = false}) =>
       locator(selector)
           .selectOption(value, timeout: timeout, strict: strict, force: force);
+
+  @override
+  Future<void> setInputFiles(String selector, List<String> paths,
+          {Duration? timeout, bool strict = false}) =>
+      locator(selector).setInputFiles(paths, timeout: timeout, strict: strict);
+
+  @override
+  Future<void> dragAndDrop(String source, String target,
+          {({double x, double y})? sourcePosition,
+          ({double x, double y})? targetPosition,
+          Duration? timeout,
+          bool strict = false,
+          bool force = false}) =>
+      locator(source).dragTo(locator(target),
+          sourcePosition: sourcePosition,
+          targetPosition: targetPosition,
+          timeout: timeout,
+          strict: strict,
+          force: force);
 
   // ----------------------------------------------------------------- state
 

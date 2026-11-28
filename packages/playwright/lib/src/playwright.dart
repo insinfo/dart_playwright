@@ -1,6 +1,7 @@
 import 'package:playwright_core/playwright_core.dart';
 import 'api_request.dart';
 import 'browser_type.dart';
+import 'selectors.dart';
 
 /// The entry point for Playwright Dart.
 class Playwright {
@@ -11,6 +12,9 @@ class Playwright {
 
   /// Creates HTTP request contexts that do not need a browser at all.
   final APIRequest request = const APIRequest();
+
+  /// Custom selector engines and the `getByTestId` attribute.
+  final Selectors selectors = const SelectorsImpl();
 
   Playwright._(this._registry) {
     // We instantiate wrappers around the core engine types

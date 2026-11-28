@@ -9,6 +9,7 @@
 @Tags(['analyzer'])
 library;
 
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:playwright/playwright.dart';
@@ -142,6 +143,7 @@ void main() {
       // algum locator gravado nao achar o elemento, `generated.main()` lanca e
       // o processo sai com codigo diferente de zero.
       File('${checkDir.path}/run_generated.dart').writeAsStringSync('''
+import 'dart:convert';
 import 'dart:io';
 
 import 'generated_session.dart' as generated;
@@ -177,12 +179,11 @@ Future<void> main() async {
       // O caminho do comando de linha, sem o parser de argumentos: abre o
       // navegador, grava e devolve o arquivo quando o contexto fecha.
       final code = await runCodegen(
-        browserName: 'chromium',
         url: server.url('/recorder-page'),
         headless: true,
         quiet: true,
         isUnderTest: true,
-        timeout: const Duration(seconds: 60),
+        exitAfter: const Duration(seconds: 60),
         onReady: (page) async {
           await _waitForRecordingMode(page);
           await page.click('#submit-button');
@@ -193,6 +194,173 @@ Future<void> main() async {
       expect(code,
           contains("import 'package:playwright_test/playwright_test.dart'"));
       expect(code, contains("getByRole('button', name: 'Submit').click()"));
+    }, timeout: const Timeout(Duration(minutes: 4)));
+
+    // As opcoes de contexto do `codegen` chegam de verdade ao navegador, e os
+    // arquivos de --save-storage, --save-har e --save-trace saem quando a
+    // ultima pagina fecha -- o gesto de um usuario fechando a janela.
+    for (final browserName in ['chromium', 'firefox']) {
+      test('[$browserName] As opcoes do codegen valem na sessao e nos arquivos',
+          () async {
+        final outDir = Directory.systemTemp.createTempSync('codegen-opcoes');
+        addTearDown(() => outDir.deleteSync(recursive: true));
+        final storagePath = '${outDir.path}/state.json';
+        final harPath = '${outDir.path}/session.har';
+        final tracePath = '${outDir.path}/trace.zip';
+        late Map<String, Object?> seen;
+
+        final code = await runCodegen(
+          options: OpenOptions(
+            browser: browserName == 'firefox' ? 'ff' : 'cr',
+            viewportSize: '800, 600',
+            lang: 'pt-BR',
+            timezone: 'Europe/Rome',
+            colorScheme: 'dark',
+            userAgent: 'codegen-agent/1.0',
+            geolocation: '37.819722,-122.478611',
+            saveStorage: storagePath,
+            saveHar: harPath,
+            saveTrace: tracePath,
+            timeout: '5000',
+          ),
+          target: 'dart',
+          url: server.url('/recorder-page'),
+          headless: true,
+          quiet: true,
+          isUnderTest: true,
+          exitAfter: const Duration(seconds: 60),
+          onReady: (page) async {
+            await _waitForRecordingMode(page);
+            seen = Map<String, Object?>.from(await page.evaluate('''() => ({
+              width: window.innerWidth,
+              height: window.innerHeight,
+              language: navigator.language,
+              timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+              dark: matchMedia('(prefers-color-scheme: dark)').matches,
+              userAgent: navigator.userAgent,
+            })''') as Map);
+            await page.evaluate('''() => {
+              document.cookie = 'sessao=gravada; path=/';
+              localStorage.setItem('chave', 'valor');
+            }''');
+            await page.click('#submit-button');
+            await Future<void>.delayed(const Duration(milliseconds: 800));
+            await page.close();
+          },
+        );
+
+        expect(seen, {
+          'width': 800,
+          'height': 600,
+          'language': 'pt-BR',
+          'timeZone': 'Europe/Rome',
+          'dark': true,
+          'userAgent': 'codegen-agent/1.0',
+        });
+
+        // O cabecalho diz com o que a sessao rodou.
+        expect(
+            code, contains('playwright.$browserName.launch(headless: false)'));
+        expect(
+            code,
+            contains('newContext(viewport: (width: 800, height: 600), '
+                "userAgent: 'codegen-agent/1.0', locale: 'pt-BR', "
+                "timezoneId: 'Europe/Rome', colorScheme: 'dark', "
+                'geolocation: (latitude: 37.819722, longitude: -122.478611, '
+                "accuracy: 0.0), permissions: ['geolocation'])"));
+        expect(code, contains('This port has no routeFromHAR'));
+        expect(
+            code,
+            contains("await File('$storagePath').writeAsString("
+                'jsonEncode(await context.storageState()));'));
+        expect(code, contains("getByRole('button', name: 'Submit').click()"));
+
+        final state = jsonDecode(File(storagePath).readAsStringSync()) as Map;
+        expect(
+            (state['cookies'] as List)
+                .map((c) => '${(c as Map)['name']}=${c['value']}'),
+            contains('sessao=gravada'));
+        expect(jsonEncode(state['origins']), contains('"chave"'));
+
+        final har = jsonDecode(File(harPath).readAsStringSync()) as Map;
+        expect(jsonEncode(har['log']), contains('/recorder-page'));
+
+        expect(File(tracePath).lengthSync(), greaterThan(0));
+      }, timeout: const Timeout(Duration(minutes: 4)));
+    }
+
+    test('[chromium] --device vira devices[...] e o arquivo compila', () async {
+      late int width;
+      late bool touch;
+      final code = await runCodegen(
+        options: const OpenOptions(device: 'Pixel 5', lang: 'en-GB'),
+        target: 'dart',
+        url: server.url('/recorder-page'),
+        headless: true,
+        quiet: true,
+        isUnderTest: true,
+        exitAfter: const Duration(seconds: 60),
+        onReady: (page) async {
+          await _waitForRecordingMode(page);
+          // Sem meta viewport a pagina movel tem largura de layout 980; a
+          // tela emulada e que tem a largura do dispositivo.
+          width = await page.evaluate('() => screen.width') as int;
+          touch =
+              await page.evaluate('() => navigator.maxTouchPoints > 0') as bool;
+          await page.click('#submit-button');
+          await Future<void>.delayed(const Duration(milliseconds: 800));
+          await page.close();
+        },
+      );
+
+      expect(width, devices['Pixel 5']!.viewport.width);
+      expect(touch, isTrue);
+      expect(code, contains("final device = devices['Pixel 5']!;"));
+      expect(
+          code,
+          contains('newContext(viewport: device.viewport, userAgent: '
+              'device.userAgent, deviceScaleFactor: device.deviceScaleFactor, '
+              'isMobile: device.isMobile, hasTouch: device.hasTouch, '
+              "locale: 'en-GB')"));
+      // A pagina que a sessao abriu e o `newPage()` do arquivo.
+      expect(code, contains('final page = await context.newPage();'));
+
+      final dir = Directory('${checkDir.path}/device');
+      dir.createSync(recursive: true);
+      File('${dir.path}/generated_device_session.dart').writeAsStringSync(code);
+      final analyze = await Process.run(
+        Platform.resolvedExecutable,
+        ['analyze', '--no-fatal-warnings', dir.path],
+        workingDirectory: _workspaceRoot().path,
+      );
+      expect(analyze.exitCode, 0,
+          reason: 'dart analyze recusou o codigo gerado:\n'
+              '${analyze.stdout}\n${analyze.stderr}\n\n$code');
+    }, timeout: const Timeout(Duration(minutes: 4)));
+
+    test('[chromium] --user-data-dir grava num perfil persistente', () async {
+      final profile = Directory.systemTemp.createTempSync('codegen-perfil');
+      addTearDown(() => profile.deleteSync(recursive: true));
+      final code = await runCodegen(
+        options: OpenOptions(userDataDir: profile.path),
+        target: 'dart',
+        url: server.url('/recorder-page'),
+        headless: true,
+        quiet: true,
+        isUnderTest: true,
+        exitAfter: const Duration(seconds: 60),
+        onReady: (page) async {
+          await _waitForRecordingMode(page);
+          await page.click('#submit-button');
+          await Future<void>.delayed(const Duration(milliseconds: 800));
+          await page.close();
+        },
+      );
+      // A pagina que o perfil ja abre e reaproveitada, como no `openPage` do
+      // upstream, e o perfil ficou no disco.
+      expect(code, contains('final page = await context.newPage();'));
+      expect(code, contains("getByRole('button', name: 'Submit').click()"));
+      expect(profile.listSync(), isNotEmpty);
     }, timeout: const Timeout(Duration(minutes: 4)));
   });
 }

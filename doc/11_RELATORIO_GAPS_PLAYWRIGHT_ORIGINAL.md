@@ -1425,8 +1425,9 @@ navegador.
   dependem de `Locator.locator(Locator)` e de um `frameLocator()` sem
   argumento na API publica deste porte. Sao dois metodos novos em
   `packages/playwright`, fora do escopo desta frente.
-- **`deviceDescriptors`**: o mapa existe e fica vazio ate `devices` ser
-  implementado.
+- ~~**`deviceDescriptors`**: o mapa existe e fica vazio ate `devices` ser
+  implementado.~~ Fechado em 2026-11-28: `installDeviceDescriptors()` o
+  preenche a partir de `devices` (ver a secao do recorder).
 - **`ariaSnapshot.ts` e `ariaSnapshotRenderer.ts`** do `packages/isomorphic`:
   ja portados noutro lugar (`aria_template.dart` e o script injetado), nao
   foram movidos para ca.
@@ -2118,14 +2119,323 @@ conferido a olho:
   ela ficam a caixa "pick locator" com edicao ao vivo do seletor, a troca de
   linguagem pela interface, o painel de fontes e o `callLog.tsx`.
 - **`browserContext.startRecording`/`stopRecording`** e o `JsonRecordActionTool`
-  que os alimenta.
+  que os alimenta. Nao e pequeno: o `JsonRecordActionTool` sao ~200 linhas do
+  `recorder.ts` injetado mais o modo `recorderMode: 'api'` passado ao script,
+  e a entrada publica e um metodo de `BrowserContext` (`_startRecording`),
+  arquivo que esta frente nao podia tocar. O `RecorderCollection` ja e o
+  `ProgrammaticRecorderApp` que esse caminho usaria.
 - **A precondicao de auto-expect** e o `setAutoExpect`.
-- **O encurtamento por `any-frame`** da cadeia de iframes.
+- **O encurtamento por `any-frame`** da cadeia de iframes. Continua inviavel:
+  precisa (1) do motor de seletores do `playwright_core` resolvendo
+  `internal:control=any-frame` a partir de qualquer frame (o
+  `resolveFramesForSelector` do upstream; hoje so `enter-frame` e entendido),
+  para o recorder conferir que o candidato encurtado acha o mesmo frame, e
+  (2) de `Page.frameLocator()` sem seletor na API publica, para o gerador Dart
+  escreve-lo.
 - **`syncLocalStorageWithSettings`** e o `launchApp` que abre a segunda janela:
   sao a UI.
+- **Opcoes do `codegen` sem parametro na API**: `--ignore-https-errors`
+  (`newContext` sem `ignoreHTTPSErrors`), `--load-storage` (`newContext` sem
+  `storageState`; o `storageState()` de leitura existe) e
+  `--block-service-workers` (`newContext` sem `serviceWorkers`). As tres sao
+  aceitas pelo parser e recusadas com mensagem, em vez de gravar uma sessao
+  diferente da que o codigo gerado descreve. Pelo mesmo motivo o
+  `serviceWorkers: 'block'` que o upstream liga junto com `--save-har` nao e
+  aplicado (mas aparece no cabecalho, como no upstream).
+- **`--timeout` nao vira timeout padrao do contexto**: `BrowserContext` deste
+  porte nao tem `setDefaultTimeout`. O valor vale para o `goto` da URL
+  inicial e para o clique que o dialogo de acoes pede ao driver, que sao as
+  acoes do Playwright numa sessao de gravacao. `0` (o padrao do upstream, "sem
+  timeout") fica com o padrao da biblioteca.
+- **`routeFromHAR` no codigo Dart**: o upstream troca `recordHar` por
+  `routeFromHAR` no codigo gerado; a API deste porte nao tem `routeFromHAR`,
+  entao o gerador Dart escreve um comentario dizendo que o HAR nao e
+  reproduzido.
+
+### Rodada de 2026-11-28: opcoes do codegen
+
+Fechado nesta rodada, saindo da lista acima:
+
+- **As opcoes de linha de comando do upstream** (`commandWithOpenOptions` e o
+  `launchContext` de `browserActions.ts`): `-b/--browser` com os apelidos
+  `cr`/`ff`/`wk`, `--channel`, `--device` (o dispositivo escolhe o motor, como
+  no upstream), `--viewport-size`, `--lang`, `--timezone`, `--color-scheme`,
+  `--geolocation` (com a permissao), `--user-agent`, `--http-credentials`,
+  `--proxy-server`/`--proxy-bypass`, `--user-data-dir`
+  (`launchPersistentContext`, reaproveitando a pagina que o perfil abre),
+  `--save-storage`, `--save-har`/`--save-har-glob` (modo `minimal`, caminho
+  absoluto), `--save-trace` (do `program.ts` antigo: tracing com screenshots e
+  snapshots, salvo no fim) e `--timeout` (veja acima). As mensagens de erro
+  sao as do upstream. A parte que nao toca navegador
+  (`resolveLaunchConfiguration`) foi separada para ser testada sem ele.
+  `--timeout` mudou de sentido: era o prazo da sessao em segundos e agora e o
+  do upstream; o prazo da sessao virou `PWTEST_CLI_EXIT_AFTER_TIMEOUT`, como
+  no upstream.
+- **A sessao termina quando a ultima pagina fecha**, como o `closeBrowser` do
+  upstream, e nao so quando o contexto fecha: e o que faz `--save-storage`
+  funcionar para quem fecha a janela. Como o `storageState()` deste porte so
+  le o localStorage das paginas abertas, o comando abre uma pagina temporaria
+  com todas as requisicoes respondidas localmente para ler as origens
+  visitadas -- o mesmo que o servidor do upstream faz.
+- **`deviceDescriptors`** deixou de ser vazio: `installDeviceDescriptors()`
+  (em `package:playwright/recorder.dart`, chamado pelo `RecorderCollection`)
+  o preenche a partir de `devices`, no formato JSON do upstream. O codigo sai
+  com `...devices['iPhone 13']` (JavaScript), `**playwright.devices[...]`
+  (Python), `playwright.Devices[...]` (C#), as opcoes expandidas (Java) e
+  `final device = devices['iPhone 13']!;` (Dart).
+- **O cabecalho Dart reflete as opcoes do contexto**. Dart nao tem spread de
+  argumento nomeado, entao o dispositivo vai para uma variavel e os campos
+  sao passados um a um; uma opcao dada por cima do dispositivo substitui o
+  campo, como a chave posterior no spread do JavaScript. No sabor de test
+  runner, o que cabe em `PlaywrightTestOptions` (viewport, locale, fuso,
+  esquema de cor, toque, baseURL) vai para la, com `browsers: [...]` quando o
+  motor nao e o chromium; o resto (dispositivo, user agent, geolocalizacao,
+  credenciais, proxy) faz o teste criar o proprio contexto a partir de
+  `t.browser`. Opcoes sem grafia em Dart viram comentario, nao somem.
+- **`internal:chain` e `frameLocator()` sem seletor** continuam lancando no
+  gerador Dart: `Locator.locator` so aceita `String` e `Page.frameLocator`
+  exige seletor. `and`, `or` e `contentFrame()` ja eram gerados.
+
+Testes medidos nesta rodada (chromium e firefox; o firefox voltou a subir no
+macOS com o `MOZ_APP_DATA`):
+
+- `packages/playwright/test/codegen_options_test.dart` (novo, sem navegador):
+  **32 testes**. Transcreve os cabecalhos de `cli-codegen-javascript`,
+  `-test`, `-python`, `-pytest`, `-java` e `-csharp` passando pelas flags
+  reais, mais os casos do gerador Dart e as mensagens de erro.
+  `Pixel 5`/`iPhone 13` substituem `Pixel 2`/`iPhone 11`, que nao estao no
+  subconjunto de `devices`.
+- `packages/playwright/test/integration/codegen_e2e_test.dart`: **6 testes**
+  (eram 2): as opcoes conferidas dentro da pagina (viewport, idioma, fuso,
+  esquema de cor, user agent) e os arquivos de storage, HAR e trace, em
+  chromium e firefox; `--device` com o arquivo gerado passando por
+  `dart analyze`; `--user-data-dir`.
+- `packages/playwright/test/integration/recorder_test.dart`: **27 testes**,
+  sem mudanca, verdes nos tres motores.
+- `packages/playwright_isomorphic`: **114 testes** (eram 111); o
+  `dart_codegen_compiles_test` passou a compilar tambem cabecalhos com
+  dispositivo, proxy, credenciais, HAR e opcoes sem grafia.
+
 - **Opcoes de linha de comando do upstream que dependem de coisas ainda nao
   portadas**: `--device` (sem tabela de dispositivos), `--save-storage`/
   `--load-storage` (sem `storageState` na API publica), `--viewport-size`,
   `--timezone`, `--lang`, `--geolocation`, `--color-scheme`, `--proxy-server`
   e `--save-trace`. Nenhuma delas e do recorder; sao opcoes de contexto que o
   comando repassaria.
+
+## Progresso da rodada de 2026-11-28 (cauda da API de contexto)
+
+Fecha a diferenca sistematica entre `types.d.ts` e as classes `Browser`,
+`BrowserContext`, `BrowserType`, `Request`, `Response`, `Route`, `Worker`,
+`APIRequest`/`APIRequestContext`/`APIResponse` e `Selectors`. `WebSocket`,
+`Tracing` e `Clock` ja estavam completas e nao mudaram.
+
+A suite nova e
+`packages/playwright/test/integration/context_api_tail_test.dart`:
+**97 testes verdes** — 4 sem navegador e 31 por motor, rodados de fato em
+Chromium, Firefox e WebKit nesta maquina (o Firefox ja com o fix de
+`MOZ_APP_DATA`).
+
+### O que foi portado
+
+- **Browser**: `newPage` (contexto dono da pagina, que fecha com ela),
+  `browserType`, evento `context`, `startTracing`/`stopTracing` (trace de
+  performance do Chromium por `Tracing.start` com `ReturnAsStream`) e
+  `newBrowserCDPSession`. **BrowserType**: `executablePath`.
+- **Opcoes de contexto**: `storageState` (mapa ou arquivo), `ignoreHTTPSErrors`
+  (`Security.setIgnoreCertificateErrors` por pagina no Chromium,
+  `Browser.setIgnoreHTTPSErrors` no Juggler,
+  `Playwright.setIgnoreCertificateErrors` no WebKit) e `serviceWorkers:
+  'block'` (o init script do upstream, literal).
+- **BrowserContext**: `browser`, `backgroundPages` (sempre vazia, como o
+  upstream atual), `serviceWorkers` e o evento `serviceworker`,
+  `grantPermissions`/`clearPermissions`, `setOffline`, `setGeolocation`,
+  `setExtraHTTPHeaders`, `setHTTPCredentials`, `setDefaultTimeout`,
+  `setDefaultNavigationTimeout`, `clearCookies` com filtros, `cookies(urls)`
+  filtrando de verdade, `storageState({path, indexedDB})`,
+  `setStorageState`, `routeFromHAR` (inclusive `update: true`),
+  `route(times:)`, `unrouteAll(behavior:)`, `newCDPSession` e os eventos
+  `weberror`, `pageclose`, `pageload`, `frameattached`, `framedetached`,
+  `framenavigated`.
+- **Request/Response/Route**: `Request.frame` (era `UnimplementedError`),
+  `serviceWorker`, `existingResponse`; `Response.frame`, `httpVersion`;
+  `Route.fallback` com sobrescritas (que o proximo handler ve e que valem no
+  `continue_` final), `Route.fetch`, `Route.fulfill(path:, response:)`.
+- **APIRequest**: `failOnStatusCode`, `maxRedirects`, `maxRetries`,
+  `multipart`, `ignoreHTTPSErrors` por chamada, credenciais (`send:
+  unauthorized|always`), `userAgent`, `proxy`, pote de cookies proprio no
+  contexto autonomo, `storageState` de ida e volta, `dispose(reason:)`;
+  `APIResponse.serverAddr`, `securityDetails` e `timing`.
+- **Worker**: evento `console`, para worker dedicado e service worker.
+- **Selectors**: `playwright.selectors.register` (motor customizado; a fonte
+  viaja dentro da parte do seletor e e avaliada uma vez por documento) e
+  `setTestIdAttribute`.
+
+### Como ficou por dentro
+
+- **O estado mutavel do contexto mora no core.** `offline`, `geolocation`,
+  `extraHTTPHeaders`, `httpCredentials` e as permissoes por origem ficam no
+  mixin `BrowserContextStorage`, comecam com o que as opcoes diziam, e os
+  motores passaram a ler dali ao preparar cada pagina nova. Cada motor
+  implementa so os ganchos `doUpdate*`/`doGrantPermissions`: o Juggler aplica
+  tudo no contexto; Chromium e WebKit reaplicam pagina por pagina.
+- **Credenciais HTTP no Chromium** usam o dominio Fetch com
+  `handleAuthRequests`, como o `crNetworkManager` do upstream: o Fetch liga
+  quando ha rota *ou* credenciais. Antes deste trabalho o Chromium ignorava
+  `httpCredentials` silenciosamente.
+- **Cabecalhos extras** de contexto e de pagina agora se somam
+  (`mergeHeaders`), em vez de o da pagina apagar o do contexto.
+- **`storageState`** e o `storageScript.ts` portado
+  (`injected_storage_script_source.dart`), com o serializador do upstream para
+  valores de IndexedDB que nao sao JSON puro (um `Date` sobrevive a ida e
+  volta). As origens visitadas sao lembradas, e uma origem sem pagina aberta e
+  lida numa pagina em branco que responde `<html></html>` a tudo — a mesma
+  estrategia do upstream; essa pagina nao e anunciada no evento `page`.
+- **Timeouts**: `CoreTimeoutSettings` e o `TimeoutSettings` do upstream, com o
+  do contexto como pai do da pagina. A navegacao passou a correr o comando de
+  navegacao contra o prazo (`raceNavigation`): antes, um servidor lento
+  segurava `goto` ate responder, porque o `Page.navigate` do Chromium so
+  volta com os cabecalhos.
+- **Service workers no Chromium**: alvo `service_worker` do auto-attach de
+  nivel de browser, com sessao, contexto de execucao e network manager
+  proprios (`cr_service_worker.dart`); as requisicoes dele saem no contexto
+  com `serviceWorker()` preenchido e sem frame.
+- **`routeFromHAR`**: o `harBackend.ts` foi para o core
+  (`har_backend.dart`, le `.har` e `.zip`) e o `harRouter.ts` para o pacote
+  publico (`HarRouter`), instalavel tanto pelo contexto quanto pela pagina.
+
+### Divergencias que o teste afirma
+
+1. **Redirecionamento de navegacao vindo do HAR.** O upstream aborta e
+   reinicia a navegacao na URL final. Aqui o Chromium recebe um `302`
+   sintetico e muda a URL do documento como o upstream; no Firefox a
+   requisicao seguinte a um redirect sintetico escapa da interceptacao e o
+   WebKit nao segue um redirect sintetico, entao nesses dois o documento final
+   e servido sob a URL pedida.
+2. **`setHTTPCredentials` recebe uma credencial**, nao a lista que o upstream
+   novo aceita.
+3. **Um `goto` abortado por rota no WebKit nao falha: estoura o prazo.** O
+   driver do WebKit nao observa falha de navegacao; e anterior a esta rodada,
+   e o teste de `notFound: 'abort'` usa `fetch` por isso.
+4. **O HAR gravado pelo WebKit sai sem corpo** (`content.size: -1`). E do
+   gravador, nao do `routeFromHAR`; o teste de reproducao usa um HAR escrito
+   a mao para medir um so.
+
+### O que ficou de fora, e por que
+
+- **`browser.bind`/`unbind`, `context.debugger`, `context.credentials`
+  (WebAuthn)**: API nova do upstream que depende do servidor/dispatcher ou de
+  um autenticador virtual que este porte nao tem.
+- **Evento `dialogclosed`**: e do pipeline de dialogo da pagina, de outra
+  frente.
+- **`storageState({opfs})`**: o OPFS tem uma peculiaridade por motor e nada
+  aqui precisa dele ainda.
+- **`clientCertificates`** em contexto e em `APIRequest`, e o `tracing` de um
+  `APIRequestContext` autonomo.
+- **Rotear as requisicoes do service worker** pelo `context.route`: sao
+  sempre continuadas.
+- **Fechar a pagina de `browser.newPage` fecha o contexto pelo evento
+  `close`**, nao dentro do proprio `page.close()` como no upstream: o
+  `close()` volta um instante antes de o contexto terminar de fechar.
+- **BrowserServer/`launchServer`/`connect`, Android, Electron e BiDi**: fora
+  do escopo desta rodada.
+
+### Depois do merge com a frente de Page
+
+A frente de Page deixou tres pontas para esta, que foram fechadas aqui:
+
+- **`page.routeFromHAR`**, pelo mesmo `HarRouter` do contexto (com
+  `update: true` gravando pelo `tracing.startHar` do contexto, porque o
+  gravador deste porte e do contexto).
+- **`page.close({runBeforeUnload, reason})`**: sem `runBeforeUnload` o
+  Chromium fecha o alvo (`Target.closeTarget`, que pula o `beforeunload`,
+  como o `_closePage` do upstream) e os tres motores esperam o fechamento;
+  com ele, `Page.close`/`Playwright.closePage` rodam o `beforeunload` e a
+  chamada volta sem esperar. Como `close()` agora so volta com a pagina
+  fechada, `screencast.start()` numa pagina ja fechada deixou de lancar
+  `Screencast ja parado` e so devolve o stream fechado, que e o que o teste
+  `Deve fechar o stream quando a pagina ja estava fechada` sempre pediu.
+- **`waitForRequest`/`waitForResponse(url:)`**: glob (resolvido contra o
+  `baseURL`) ou `RegExp`, alem do predicado.
+
+E `BrowserContext.setDefaultTimeout`/`setDefaultNavigationTimeout` passaram a
+escrever tambem em `timeoutSettingsForContext(core)`, que e o que as paginas
+leem: locators, esperas e navegacoes de todas as paginas do contexto seguem o
+valor.
+
+## Progresso da rodada de 2026-11-28 (cauda da API de Page, Frame e handles)
+
+Diff sistematico de `types/types.d.ts` contra `packages/playwright/lib/src`
+para `Page`, `Frame`, `ElementHandle`, `JSHandle`, `Keyboard`, `Mouse`,
+`Touchscreen`, `Dialog`, `Download`, `FileChooser` e `ConsoleMessage`.
+`Keyboard`, `Mouse`, `Touchscreen` e `FileChooser` ja estavam completos.
+Cobertura em `packages/playwright/test/integration/page_api_tail_test.dart`,
+nos tres motores.
+
+### O que foi portado
+
+- **Conveniencias por seletor da `Page`**: a lista inteira do upstream
+  (`check`, `uncheck`, `setChecked`, `focus`, `selectOption`, `dispatchEvent`,
+  `dragAndDrop`, `textContent`, `innerText`, `innerHTML`, `inputValue`,
+  `getAttribute`, `is*`, `$`/`$$`/`$eval`/`$$eval` como
+  `querySelector`/`querySelectorAll`/`evalOnSelector`/`evalOnSelectorAll`).
+  Como no upstream, cada uma e o metodo do frame principal; `click`, `fill`,
+  `press` e `type` deixaram de ir direto ao `document.querySelector` do core e
+  passaram a esperar acionabilidade, com `timeout`, `strict` e `force`.
+- **`Frame`**: `addScriptTag`, `addStyleTag` (as funcoes `addScriptUrl`,
+  `addScriptContent`, `addStyleUrl` e `addStyleContent` de `frames.ts`, com o
+  `sourceURL` do cliente para `path`), `setChecked`, `tap`, `setInputFiles`,
+  `dragAndDrop`, `waitForTimeout`; `evaluate`/`evaluateHandle` com `arg`.
+- **`ElementHandle`**: todas as acoes e consultas que faltavam. Em vez de uma
+  segunda implementacao de acionabilidade, o handle registra o elemento na
+  janela dele e vira um `Locator` com a parte `internal:handle`; um elemento
+  fora do DOM falha na hora com `ElementNotAttachedError`, como o
+  "Element is not attached to the DOM" do upstream.
+- **`JSHandle`**: `evaluateHandle`, `jsonValue`, `asElement`, `getProperty`.
+  Os motores so devolvem handle de objeto, entao um resultado primitivo vem
+  como `PrimitiveJSHandle`, que carrega o valor.
+- **Emulacao**: `emulateMedia` (os cinco recursos, mesclados por cima das
+  opcoes do contexto como `page.emulatedMedia()`), `viewportSize`,
+  `bringToFront` e `requestGC`, com os comandos de `crPage.ts`, `ffPage.ts` e
+  `wkPage.ts`.
+- **Timeouts**: `setDefaultTimeout` e `setDefaultNavigationTimeout`, num
+  `TimeoutSettings` com pai no contexto (`timeout_settings.dart`). Locators,
+  acoes e navegacoes leem dali; zero significa sem timeout.
+- **Atividade gravada**: `consoleMessages`, `pageErrors`, `requests`,
+  `clearConsoleMessages`, `clearPageErrors`, com os limites (200/200/100) e a
+  marca de navegacao do `page.ts`. A gravacao fica no `emit` do core
+  (`CorePageRecords`), entao pega o que aconteceu antes de qualquer assinante.
+- **`addLocatorHandler`/`removeLocatorHandler`**: o checkpoint de
+  `_performLocatorHandlersCheckpoint` roda antes de cada tentativa de acao com
+  acionabilidade, com a guarda contra reentrada.
+- **`localStorage`/`sessionStorage`** (`WebStorage`), `request`,
+  `onDialogClosed`, `Dialog.page`, `Download.page`,
+  `Download.createReadStream`, `ConsoleMessage.page`,
+  `ConsoleMessage.timestamp`.
+- **`Locator`**: `describe`, `description`, `allInnerTexts`,
+  `allTextContents`, `evaluate` com `arg`, e `locator(Locator)` em
+  `Locator`/`FrameLocator` (`internal:chain`).
+
+### O que ficou de fora, de proposito
+
+- **`page.pause()` de verdade.** O upstream so pausa com o inspector ativo
+  (headed ou `PWDEBUG`) e retoma pelo botao Resume; nos outros casos retorna
+  na hora. Sem inspector neste porte, o metodo segue o segundo ramo: suspende
+  e restaura os timeouts padrao e retorna.
+- **`ConsoleMessage.args()`.** Exige que cada motor mantenha vivos os
+  objetos remotos dos argumentos do console e crie handles para primitivos;
+  hoje o texto e montado e os objetos sao descartados.
+- **`page.screencast`, `pickLocator`/`cancelPickLocator`/`hideHighlight`,
+  `ariaSnapshotJSON` e `Locator.normalize`/`drop`/`highlight`/
+  `waitForFunction`.** API nova e experimental do upstream (overlays, modo
+  `ai` do aria snapshot, resolucao de seletor no servidor); fica para quando
+  o recorder/inspector tiver a parte de servidor.
+- **`page.routeFromHAR`** (frente de HAR), **`close({runBeforeUnload,
+  reason})`** e a forma `urlOrPredicate` de `waitForRequest`/
+  `waitForResponse` (frente de rede).
+- **`removeAllListeners`** e os metodos de `EventEmitter`: a API Dart usa
+  `Stream`.
+- **`JSHandle.getProperties()`** continua devolvendo valores, nao handles.
+- **`BrowserContext.setDefaultTimeout`** nao foi exposto aqui (arquivo da
+  outra frente); o ponto de ligacao e `timeoutSettingsForContext(core)` em
+  `timeout_settings.dart`, que as paginas ja leem.

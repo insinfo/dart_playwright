@@ -27,7 +27,9 @@ class CrPage extends EventEmitter
         CorePageAccessibility,
         CorePageInputHelpers,
         CorePageDialogs,
-        CorePageContentHelpers
+        CorePageContentHelpers,
+        CorePageRecords,
+        CorePageEmulation
     implements CorePage {
   final dynamic session;
 
@@ -507,23 +509,26 @@ class CrPage extends EventEmitter
   Future<void> gotoFrame(CoreFrame frame, String url,
       {WaitUntilState? waitUntil, Duration? timeout, String? referer}) async {
     final loaded = frame.waitForNavigation(
-        waitUntil: waitUntil, timeout: timeout ?? const Duration(seconds: 30));
+        waitUntil: waitUntil,
+        timeout: timeout ?? timeoutSettings.navigationTimeoutOrNull());
     loaded.catchError((_) {});
-    final result = await session.send('Page.navigate', {
+    // raceNavigation of main, plus: no loaderId is a same-document
+    // navigation (an anchor), which never fires another load; and the
+    // referer goes out as given, also to another origin (crPage.ts).
+    final navigated = session.send('Page.navigate', {
       'url': url,
       'frameId': frame.id,
       if (referer != null) 'referrer': referer,
-      // crPage.ts: the referer is sent as given, also to another origin.
       if (referer != null) 'referrerPolicy': 'unsafeUrl',
+    }).then((dynamic result) async {
+      if (result['errorText'] != null) {
+        throw PlaywrightException(
+            'Navigation to $url failed: ${result['errorText']}');
+      }
+      if (result['loaderId'] == null) return;
+      await loaded;
     });
-    if (result['errorText'] != null) {
-      throw PlaywrightException(
-          'Navigation to $url failed: ${result['errorText']}');
-    }
-    // No loaderId: a same-document navigation (an anchor), which commits
-    // at once and never fires another load.
-    if (result['loaderId'] == null) return;
-    await loaded;
+    await Future.any<void>([navigated, loaded.then((_) => navigated)]);
   }
 
   @override
@@ -554,28 +559,32 @@ class CrPage extends EventEmitter
       {WaitUntilState? waitUntil, Duration? timeout, String? referer}) async {
     final frame = await frameManager.waitForMainFrame();
     final loaded = frame.waitForNavigation(
-        waitUntil: waitUntil, timeout: timeout ?? const Duration(seconds: 30));
+        waitUntil: waitUntil,
+        timeout: timeout ?? timeoutSettings.navigationTimeoutOrNull());
     // Keep the waiter's timeout handled even while Page.navigate stalls on a
     // slow server; the awaited rethrow below still surfaces it.
     loaded.catchError((_) {});
-    final result = await session.send('Page.navigate', {
+    final navigated = session.send('Page.navigate', {
       'url': url,
       if (referer != null) 'referrer': referer,
       if (referer != null) 'referrerPolicy': 'unsafeUrl',
+    }).then((dynamic result) async {
+      if (result['errorText'] != null) {
+        throw PlaywrightException(
+            'Navigation to $url failed: ${result['errorText']}');
+      }
+      if (result['loaderId'] == null) return;
+      await loaded;
     });
-    if (result['errorText'] != null) {
-      throw PlaywrightException(
-          'Navigation to $url failed: ${result['errorText']}');
-    }
-    if (result['loaderId'] == null) return;
-    await loaded;
+    await Future.any<void>([navigated, loaded.then((_) => navigated)]);
   }
 
   @override
   Future<void> reload({WaitUntilState? waitUntil}) async {
     final frame = await frameManager.waitForMainFrame();
     final loaded = frame.waitForNavigation(
-        waitUntil: waitUntil, timeout: const Duration(seconds: 30));
+        waitUntil: waitUntil,
+        timeout: timeoutSettings.navigationTimeoutOrNull());
     await session.send('Page.reload');
     await loaded;
   }
@@ -595,7 +604,8 @@ class CrPage extends EventEmitter
     final entry = entries[targetIndex] as Map<String, dynamic>;
     final frame = await frameManager.waitForMainFrame();
     final loaded = frame.waitForNavigation(
-        waitUntil: waitUntil, timeout: const Duration(seconds: 30));
+        waitUntil: waitUntil,
+        timeout: timeoutSettings.navigationTimeoutOrNull());
     await session.send('Page.navigateToHistoryEntry', {'entryId': entry['id']});
     await loaded;
     return true;
@@ -728,29 +738,46 @@ class CrPage extends EventEmitter
   }
 
   bool _routeListenerInstalled = false;
+  bool _fetchEnabled = false;
+  final _attemptedAuthentications = <String>{};
 
   /// Add a route interception handler.
   @override
   Future<void> route(Object urlPattern, void Function(CoreRoute) handler,
       {bool fromContext = false}) async {
-    if (!_routeListenerInstalled) {
-      _routeListenerInstalled = true;
-      session.on('Fetch.requestPaused', _onRequestPaused);
-    }
-    if (!hasRoutes) {
-      await session.send('Fetch.enable', {
-        'patterns': [
-          {'requestStage': 'Request'}
-        ]
-      });
-    }
     addRouteEntry(urlPattern, handler, fromContext: fromContext);
+    await updateRequestInterception();
   }
 
   @override
   Future<void> unroute(Object urlPattern, {bool fromContext = false}) async {
     removeRouteEntry(urlPattern, fromContext: fromContext);
-    if (!hasRoutes) {
+    await updateRequestInterception();
+  }
+
+  /// Turns the Fetch domain on while anything needs it: a route handler, or
+  /// HTTP credentials to answer `Fetch.authRequired` with. Port of
+  /// `crNetworkManager._updateProtocolRequestInterception`.
+  Future<void> updateRequestInterception() async {
+    if (!_routeListenerInstalled) {
+      _routeListenerInstalled = true;
+      session.on('Fetch.requestPaused', _onRequestPaused);
+      session.on('Fetch.authRequired', (Map<String, dynamic> params) {
+        continueWithAuth(session, params, browserContext?.httpCredentials,
+            _attemptedAuthentications);
+      });
+    }
+    final wanted = hasRoutes || browserContext?.httpCredentials != null;
+    if (wanted == _fetchEnabled) return;
+    _fetchEnabled = wanted;
+    if (wanted) {
+      await session.send('Fetch.enable', {
+        'handleAuthRequests': true,
+        'patterns': [
+          {'requestStage': 'Request'}
+        ]
+      });
+    } else {
       await session.send('Fetch.disable');
     }
   }
@@ -833,6 +860,32 @@ class CrPage extends EventEmitter
   }
 
   @override
+  Future<void> bringToFront() async {
+    await session.send('Page.bringToFront');
+  }
+
+  @override
+  Future<void> requestGC() async {
+    await session.send('HeapProfiler.collectGarbage');
+  }
+
+  /// One command carries every media feature (crPage.ts `_updateEmulateMedia`);
+  /// an empty string removes an override.
+  @override
+  Future<void> applyEmulatedMedia(CoreEmulatedMedia media) async {
+    String value(String v) => v == 'no-override' ? '' : v;
+    await session.send('Emulation.setEmulatedMedia', {
+      'media': value(media.media),
+      'features': [
+        {'name': 'prefers-color-scheme', 'value': value(media.colorScheme)},
+        {'name': 'prefers-reduced-motion', 'value': value(media.reducedMotion)},
+        {'name': 'forced-colors', 'value': value(media.forcedColors)},
+        {'name': 'prefers-contrast', 'value': value(media.contrast)},
+      ],
+    });
+  }
+
+  @override
   Future<void> setViewportSize(int width, int height) async {
     // Upstream keeps screen size equal to the viewport for a plain
     // setViewportSize (page.ts:636) and sends a landscape orientation for
@@ -851,17 +904,42 @@ class CrPage extends EventEmitter
 
   @override
   Future<void> setExtraHTTPHeaders(Map<String, String> headers) async {
+    pageExtraHTTPHeaders = headers;
+    await updateExtraHTTPHeaders();
+  }
+
+  /// Sends the context's extra headers merged with this page's. CDP keeps one
+  /// set per page, so a change on either side resends both.
+  Future<void> updateExtraHTTPHeaders() async {
     // CDP takes a plain object and upstream does not lower-case the names.
-    await session.send('Network.setExtraHTTPHeaders', {'headers': headers});
+    await session.send(
+        'Network.setExtraHTTPHeaders', {'headers': mergedExtraHTTPHeaders()});
   }
 
   @override
   bool get isClosed => _isClosed;
 
   /// Close the page.
-  Future<void> close() async {
+  Future<void> close({bool runBeforeUnload = false}) async {
     if (_isClosed) return;
-    await session.send('Page.close');
+    if (runBeforeUnload) {
+      // `Page.close` runs the beforeunload handlers, which may keep the page
+      // open; upstream does not wait for the closure in this mode.
+      await session.send('Page.close');
+      return;
+    }
+    // Closing the target skips beforeunload, as upstream's `_closePage` does.
+    final id = targetId;
+    if (id == null) {
+      await session.send('Page.close');
+    } else {
+      await (session.connection as dynamic)
+          .send('Target.closeTarget', {'targetId': id});
+    }
+    if (!_isClosed) {
+      await waitForEvent<dynamic>('close', timeout: const Duration(seconds: 10))
+          .catchError((Object _) => null);
+    }
   }
 
   void _onClosed() {

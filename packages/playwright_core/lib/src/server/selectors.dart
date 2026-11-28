@@ -162,6 +162,12 @@ class ParsedSelector {
         return 'internal:or=${ParsedSelector(_nested(part)).description}';
       case 'frame':
         return 'internal:control=enter-frame';
+      case 'describe':
+        return 'internal:describe=${jsonEncode(part['description'])}';
+      case 'handle':
+        return 'internal:handle';
+      case 'chain':
+        return 'internal:chain=${jsonEncode(ParsedSelector(_nested(part)).description)}';
       default:
         return part['engine'].toString();
     }
@@ -199,6 +205,21 @@ class Selectors {
       {'engine': 'visible', 'value': value};
 
   static Map<String, dynamic> frame() => {'engine': 'frame'};
+
+  /// Upstream's `internal:describe`: names the locator, matches what it is
+  /// given.
+  static Map<String, dynamic> describe(String description) =>
+      {'engine': 'describe', 'description': description};
+
+  /// Upstream's `internal:chain`: [inner] resolved inside each element
+  /// matched so far, which is what `locator.locator(otherLocator)` appends.
+  static Map<String, dynamic> chain(ParsedSelector inner) =>
+      {'engine': 'chain', 'parts': inner.parts};
+
+  /// The element registered under [id] by an element handle; only valid as
+  /// the first part. See `ElementHandle` in the public API.
+  static Map<String, dynamic> handle(String id) =>
+      {'engine': 'handle', 'id': id};
 
   static Map<String, dynamic> has(ParsedSelector inner) =>
       {'engine': 'has', 'parts': inner.parts};
@@ -341,9 +362,85 @@ class Selectors {
     return result;
   }
 
+  /// The engines `selectors.register` added, by name, with the JavaScript
+  /// expression that builds each one.
+  ///
+  /// Process-wide, like upstream's: an engine is a property of the code under
+  /// test, not of one page.
+  static final Map<String, String> customEngines = <String, String>{};
+
+  /// The names a custom engine may not take.
+  static const _builtinEngines = {
+    'css',
+    'css:light',
+    'xpath',
+    'xpath:light',
+    'text',
+    'text:light',
+    'id',
+    'id:light',
+    'data-testid',
+    'data-testid:light',
+    'data-test-id',
+    'data-test-id:light',
+    'data-test',
+    'data-test:light',
+    'nth',
+    'visible',
+    'internal:control',
+    'internal:has',
+    'internal:has-not',
+    'internal:has-text',
+    'internal:has-not-text',
+    'internal:and',
+    'internal:or',
+    'internal:chain',
+    'internal:label',
+    'internal:text',
+    'internal:attr',
+    'internal:testid',
+    'internal:role',
+    'internal:describe',
+    'aria-ref',
+    'role',
+  };
+
+  /// Port of upstream's `Selectors.register` validation, then records the
+  /// engine. [source] is a JavaScript expression that evaluates to an object
+  /// with `query(root, selector)` and/or `queryAll(root, selector)`.
+  static void registerEngine(String name, String source) {
+    if (!RegExp(r'^[a-zA-Z_0-9-]+$').hasMatch(name)) {
+      throw ArgumentError(
+          'Selector engine name may only contain [a-zA-Z0-9_] characters');
+    }
+    if (_builtinEngines.contains(name)) {
+      throw ArgumentError('"$name" is a predefined selector engine');
+    }
+    if (customEngines.containsKey(name)) {
+      throw ArgumentError(
+          '"$name" selector engine has been already registered');
+    }
+    customEngines[name] = source;
+  }
+
   static Map<String, dynamic> _parsePart(String body) {
     if (body.isEmpty) {
       throw ArgumentError('Selector part must not be empty');
+    }
+    if (customEngines.isNotEmpty) {
+      final equals = body.indexOf('=');
+      if (equals > 0) {
+        final name = body.substring(0, equals).trim();
+        final source = customEngines[name];
+        if (source != null) {
+          return {
+            'engine': 'custom',
+            'name': name,
+            'body': body.substring(equals + 1),
+            'source': source,
+          };
+        }
+      }
     }
     if (body.startsWith('internal:')) return _parseInternalPart(body);
     if (body.startsWith('css=')) return css(body.substring(4));
@@ -387,6 +484,17 @@ class Selectors {
       case 'internal:control':
         if (value == 'enter-frame') return frame();
         throw ArgumentError('Unsupported selector: $body');
+      case 'internal:chain':
+        final inner = jsonDecode(value);
+        if (inner is! String)
+          throw ArgumentError('Unsupported selector: $body');
+        return chain(parse(inner));
+      case 'internal:describe':
+        final description = jsonDecode(value);
+        if (description is! String) {
+          throw ArgumentError('Unsupported selector: $body');
+        }
+        return describe(description);
       case 'internal:text':
         return {'engine': 'text', 'text': _parseTextSpec(value)};
       case 'internal:label':
