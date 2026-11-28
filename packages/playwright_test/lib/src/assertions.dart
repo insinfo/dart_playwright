@@ -554,7 +554,7 @@ class PageAssertions {
   /// The page URL matches [expected].
   Future<void> toHaveURL(Pattern expected) =>
       _check('have a URL that would ${_describe(expected)}', () async {
-        final url = await _page.url();
+        final url = _page.url();
         return (ok: _matches(expected, url), actual: '"$url"');
       });
 

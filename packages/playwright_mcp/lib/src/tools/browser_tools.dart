@@ -84,7 +84,7 @@ List<McpTool> defaultTools() => [
           await page.goto(requireString(args, 'url', 'browser_navigate'),
               waitUntil: waitUntil);
           return McpResult.text(
-              await _withSnapshot(page, 'Navigated to ${await page.url()}.'));
+              await _withSnapshot(page, 'Navigated to ${page.url()}.'));
         },
       ),
       _Tool(
@@ -294,7 +294,7 @@ List<McpTool> defaultTools() => [
             final page = session.tabs[i];
             final marker = i == session.currentTabIndex ? '*' : ' ';
             lines.add(
-                '$marker [$i] ${await page.url()} - ${await page.title()}');
+                '$marker [$i] ${page.url()} - ${await page.title()}');
           }
           return McpResult.text(lines.join('\n'));
         },

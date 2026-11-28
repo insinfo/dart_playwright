@@ -467,8 +467,12 @@ abstract class Page {
   /// Get the full HTML content of the page.
   Future<String> content();
 
-  /// Get the current URL of the page.
-  Future<String> url();
+  /// The URL of the page's main frame, as last navigated.
+  ///
+  /// Synchronous, as upstream's `page.url()`: it reads the URL the main frame
+  /// already tracks instead of asking the page, so it never races a page
+  /// that is closing.
+  String url();
 
   /// Wait until [selector] reaches [state] in the main frame, or throw on
   /// timeout. Returns a handle for the attached/visible states, null
@@ -1639,10 +1643,7 @@ class PageImpl implements Page {
       _call('Frame', 'content', const {}, () => _corePage.mainFrame.content());
 
   @override
-  Future<String> url() async {
-    final result = await _corePage.evaluate('() => window.location.href');
-    return result.toString();
-  }
+  String url() => _mainFrame.url();
 
   @override
   Future<ElementHandle?> waitForSelector(String selector,
