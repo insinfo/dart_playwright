@@ -2,17 +2,30 @@
 ///
 /// Each engine implements this over its own protocol; [Mouse] adds the state
 /// (position, pressed buttons) that the protocols expect the client to track.
+///
+/// [modifiers] are the keyboard modifiers held at the time (`Shift`,
+/// `Control`, `Alt`, `Meta`): a click with Shift down must report
+/// `shiftKey`, and the protocols only know that if they are told.
 abstract class RawMouse {
   Future<void> move(double x, double y,
-      {required String button, required int buttons});
+      {required String button,
+      required int buttons,
+      Set<String> modifiers = const {}});
 
   Future<void> down(double x, double y,
-      {required String button, required int buttons, required int clickCount});
+      {required String button,
+      required int buttons,
+      required int clickCount,
+      Set<String> modifiers = const {}});
 
   Future<void> up(double x, double y,
-      {required String button, required int buttons, required int clickCount});
+      {required String button,
+      required int buttons,
+      required int clickCount,
+      Set<String> modifiers = const {}});
 
-  Future<void> wheel(double x, double y, double deltaX, double deltaY);
+  Future<void> wheel(double x, double y, double deltaX, double deltaY,
+      {Set<String> modifiers = const {}});
 }
 
 /// The page's mouse, dispatching trusted events through the protocol.
@@ -27,7 +40,12 @@ class Mouse {
   double _y = 0;
   final Set<String> _pressed = <String>{};
 
-  Mouse(this._raw);
+  /// The modifiers the page keyboard is holding, as upstream's Mouse reads
+  /// them from its `_keyboard`.
+  final Set<String> Function() _modifiers;
+
+  Mouse(this._raw, {Set<String> Function()? modifiers})
+      : _modifiers = modifiers ?? (() => const <String>{});
 
   static const Map<String, int> _buttonBits = {
     'left': 1,
@@ -57,7 +75,8 @@ class Mouse {
     for (var i = 1; i <= count; i++) {
       _x = fromX + (x - fromX) * i / count;
       _y = fromY + (y - fromY) * i / count;
-      await _raw.move(_x, _y, button: _heldButton, buttons: _buttons);
+      await _raw.move(_x, _y,
+          button: _heldButton, buttons: _buttons, modifiers: _modifiers());
     }
   }
 
@@ -65,14 +84,20 @@ class Mouse {
   Future<void> down({String button = 'left', int clickCount = 1}) async {
     _pressed.add(button);
     await _raw.down(_x, _y,
-        button: button, buttons: _buttons, clickCount: clickCount);
+        button: button,
+        buttons: _buttons,
+        clickCount: clickCount,
+        modifiers: _modifiers());
   }
 
   /// Releases a mouse button at the current position.
   Future<void> up({String button = 'left', int clickCount = 1}) async {
     _pressed.remove(button);
     await _raw.up(_x, _y,
-        button: button, buttons: _buttons, clickCount: clickCount);
+        button: button,
+        buttons: _buttons,
+        clickCount: clickCount,
+        modifiers: _modifiers());
   }
 
   /// Moves to ([x], [y]) and clicks.
@@ -93,7 +118,7 @@ class Mouse {
 
   /// Scrolls by ([deltaX], [deltaY]) at the current position.
   Future<void> wheel(double deltaX, double deltaY) =>
-      _raw.wheel(_x, _y, deltaX, deltaY);
+      _raw.wheel(_x, _y, deltaX, deltaY, modifiers: _modifiers());
 }
 
 /// Engine-level touch dispatch.

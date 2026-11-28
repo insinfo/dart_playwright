@@ -19,6 +19,16 @@ List<String> _commandsForCode(String code, Set<String> modifiers) {
       .toList();
 }
 
+/// CDP's modifier bitmask (Alt=1, Control=2, Meta=4, Shift=8).
+int _crModifiersMask(Set<String> modifiers) {
+  var mask = 0;
+  if (modifiers.contains('Alt')) mask |= 1;
+  if (modifiers.contains('Control')) mask |= 2;
+  if (modifiers.contains('Meta')) mask |= 4;
+  if (modifiers.contains('Shift')) mask |= 8;
+  return mask;
+}
+
 /// CDP keyboard event sink (Input.dispatchKeyEvent / Input.insertText).
 class CrRawKeyboard implements RawKeyboard {
   final dynamic session;
@@ -69,13 +79,16 @@ class CrRawMouse implements RawMouse {
 
   @override
   Future<void> move(double x, double y,
-      {required String button, required int buttons}) async {
+      {required String button,
+      required int buttons,
+      Set<String> modifiers = const {}}) async {
     await session.send('Input.dispatchMouseEvent', {
       'type': 'mouseMoved',
       'x': x,
       'y': y,
       'button': button,
       'buttons': buttons,
+      'modifiers': _crModifiersMask(modifiers),
     });
   }
 
@@ -83,13 +96,15 @@ class CrRawMouse implements RawMouse {
   Future<void> down(double x, double y,
       {required String button,
       required int buttons,
-      required int clickCount}) async {
+      required int clickCount,
+      Set<String> modifiers = const {}}) async {
     await session.send('Input.dispatchMouseEvent', {
       'type': 'mousePressed',
       'x': x,
       'y': y,
       'button': button,
       'buttons': buttons,
+      'modifiers': _crModifiersMask(modifiers),
       'clickCount': clickCount,
     });
   }
@@ -98,26 +113,29 @@ class CrRawMouse implements RawMouse {
   Future<void> up(double x, double y,
       {required String button,
       required int buttons,
-      required int clickCount}) async {
+      required int clickCount,
+      Set<String> modifiers = const {}}) async {
     await session.send('Input.dispatchMouseEvent', {
       'type': 'mouseReleased',
       'x': x,
       'y': y,
       'button': button,
       'buttons': buttons,
+      'modifiers': _crModifiersMask(modifiers),
       'clickCount': clickCount,
     });
   }
 
   @override
-  Future<void> wheel(double x, double y, double deltaX, double deltaY) async {
+  Future<void> wheel(double x, double y, double deltaX, double deltaY,
+      {Set<String> modifiers = const {}}) async {
     await session.send('Input.dispatchMouseEvent', {
       'type': 'mouseWheel',
       'x': x,
       'y': y,
       'deltaX': deltaX,
       'deltaY': deltaY,
-      'modifiers': 0,
+      'modifiers': _crModifiersMask(modifiers),
     });
   }
 }

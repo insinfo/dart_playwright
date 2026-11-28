@@ -12,6 +12,16 @@ const _firefoxKeyOverrides = <String, ({String code, int keyCode})>{
   'AudioVolumeUp': (code: 'VolumeUp', keyCode: 183),
 };
 
+/// Juggler's modifier bitmask (Alt=1, Control=2, Shift=4, Meta=8).
+int _ffModifiersMask(Set<String> modifiers) {
+  var mask = 0;
+  if (modifiers.contains('Alt')) mask |= 1;
+  if (modifiers.contains('Control')) mask |= 2;
+  if (modifiers.contains('Shift')) mask |= 4;
+  if (modifiers.contains('Meta')) mask |= 8;
+  return mask;
+}
+
 /// Juggler keyboard event sink (Page.dispatchKeyEvent / Page.insertText).
 class FfRawKeyboard implements RawKeyboard {
   final dynamic session;
@@ -72,14 +82,16 @@ class FfRawMouse implements RawMouse {
 
   @override
   Future<void> move(double x, double y,
-      {required String button, required int buttons}) async {
+      {required String button,
+      required int buttons,
+      Set<String> modifiers = const {}}) async {
     await session.send('Page.dispatchMouseEvent', {
       'type': 'mousemove',
       'button': _buttonCode[button] ?? 0,
       'buttons': buttons,
       'x': x.floor(),
       'y': y.floor(),
-      'modifiers': 0,
+      'modifiers': _ffModifiersMask(modifiers),
     });
   }
 
@@ -87,14 +99,15 @@ class FfRawMouse implements RawMouse {
   Future<void> down(double x, double y,
       {required String button,
       required int buttons,
-      required int clickCount}) async {
+      required int clickCount,
+      Set<String> modifiers = const {}}) async {
     await session.send('Page.dispatchMouseEvent', {
       'type': 'mousedown',
       'button': _buttonCode[button] ?? 0,
       'buttons': buttons,
       'x': x.floor(),
       'y': y.floor(),
-      'modifiers': 0,
+      'modifiers': _ffModifiersMask(modifiers),
       'clickCount': clickCount,
     });
   }
@@ -103,27 +116,29 @@ class FfRawMouse implements RawMouse {
   Future<void> up(double x, double y,
       {required String button,
       required int buttons,
-      required int clickCount}) async {
+      required int clickCount,
+      Set<String> modifiers = const {}}) async {
     await session.send('Page.dispatchMouseEvent', {
       'type': 'mouseup',
       'button': _buttonCode[button] ?? 0,
       'buttons': buttons,
       'x': x.floor(),
       'y': y.floor(),
-      'modifiers': 0,
+      'modifiers': _ffModifiersMask(modifiers),
       'clickCount': clickCount,
     });
   }
 
   @override
-  Future<void> wheel(double x, double y, double deltaX, double deltaY) async {
+  Future<void> wheel(double x, double y, double deltaX, double deltaY,
+      {Set<String> modifiers = const {}}) async {
     await session.send('Page.dispatchWheelEvent', {
       'x': x.floor(),
       'y': y.floor(),
       'deltaX': deltaX,
       'deltaY': deltaY,
       'deltaZ': 0,
-      'modifiers': 0,
+      'modifiers': _ffModifiersMask(modifiers),
     });
   }
 }

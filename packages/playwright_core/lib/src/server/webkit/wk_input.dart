@@ -73,14 +73,16 @@ class WkRawMouse implements RawMouse {
 
   @override
   Future<void> move(double x, double y,
-      {required String button, required int buttons}) async {
+      {required String button,
+      required int buttons,
+      Set<String> modifiers = const {}}) async {
     await session.send('Input.dispatchMouseEvent', {
       'type': 'move',
       'button': button,
       'buttons': buttons,
       'x': x,
       'y': y,
-      'modifiers': 0,
+      'modifiers': _wkModifiersMask(modifiers),
     });
   }
 
@@ -88,14 +90,15 @@ class WkRawMouse implements RawMouse {
   Future<void> down(double x, double y,
       {required String button,
       required int buttons,
-      required int clickCount}) async {
+      required int clickCount,
+      Set<String> modifiers = const {}}) async {
     await session.send('Input.dispatchMouseEvent', {
       'type': 'down',
       'button': button,
       'buttons': buttons,
       'x': x,
       'y': y,
-      'modifiers': 0,
+      'modifiers': _wkModifiersMask(modifiers),
       'clickCount': clickCount,
     });
   }
@@ -104,26 +107,28 @@ class WkRawMouse implements RawMouse {
   Future<void> up(double x, double y,
       {required String button,
       required int buttons,
-      required int clickCount}) async {
+      required int clickCount,
+      Set<String> modifiers = const {}}) async {
     await session.send('Input.dispatchMouseEvent', {
       'type': 'up',
       'button': button,
       'buttons': buttons,
       'x': x,
       'y': y,
-      'modifiers': 0,
+      'modifiers': _wkModifiersMask(modifiers),
       'clickCount': clickCount,
     });
   }
 
   @override
-  Future<void> wheel(double x, double y, double deltaX, double deltaY) async {
+  Future<void> wheel(double x, double y, double deltaX, double deltaY,
+      {Set<String> modifiers = const {}}) async {
     await session.send('Input.dispatchWheelEvent', {
       'x': x,
       'y': y,
       'deltaX': deltaX,
       'deltaY': deltaY,
-      'modifiers': 0,
+      'modifiers': _wkModifiersMask(modifiers),
     });
   }
 }

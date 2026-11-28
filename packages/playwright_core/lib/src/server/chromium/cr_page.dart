@@ -49,7 +49,7 @@ class CrPage extends EventEmitter
       : networkManager = CrNetworkManager(session) {
     frameManager = CoreFrameManager(this);
     keyboard = Keyboard(CrRawKeyboard(session));
-    mouse = Mouse(CrRawMouse(session));
+    mouse = Mouse(CrRawMouse(session), modifiers: () => keyboard.modifiers);
     touchscreen = Touchscreen(CrRawTouchscreen(session));
     forwardNetworkEvents(networkManager, this);
 

@@ -44,7 +44,7 @@ class FfPage extends EventEmitter
   FfPage(this.session) {
     frameManager = CoreFrameManager(this);
     keyboard = Keyboard(FfRawKeyboard(session));
-    mouse = Mouse(FfRawMouse(session));
+    mouse = Mouse(FfRawMouse(session), modifiers: () => keyboard.modifiers);
     touchscreen = Touchscreen(FfRawTouchscreen(session));
     networkManager = FfNetworkManager(session);
     forwardNetworkEvents(networkManager, this);
