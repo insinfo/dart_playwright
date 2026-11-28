@@ -15,55 +15,57 @@ Node as its control plane.
 
 ## Read this before you install
 
-**This port is at milestone 5 of 5. It is not at parity with Playwright for
-Node, and installing it expecting parity will disappoint you.**
+**This port covers most of Playwright's library API, on all three engines,
+but it is not at full parity with Playwright for Node.** Read what is missing
+below before you build on it.
 
-What works today is the core automation path, proven end to end on all three
-engines: launching browsers, contexts and pages, navigation and history,
-frames and frame locators, the full `Locator` surface with `getBy*` and
-auto-waiting actionability, real protocol-level mouse and keyboard input,
-network events and request interception, cookies and `storageState`, dialogs,
-console messages, page errors, popups and the events and waiters around them.
-Milestone 3 added the rest of `Request`/`Response`/`Route`, file uploads and
-the file chooser, downloads, screenshot options with per-element capture,
-`page.pdf` on Chromium, and an `APIRequestContext` that shares the browser
-context's cookie jar.
-Milestone 4 added the context emulation options (`locale`, `timezoneId`,
-`colorScheme`, `reducedMotion`, `forcedColors`, `deviceScaleFactor`,
-`isMobile`, `hasTouch`, `offline`, `extraHTTPHeaders`, `httpCredentials`,
-`geolocation`, `permissions`), the touchscreen with `tap`, a `devices`
-catalogue and `setTestIdAttribute`.
+What works, end to end on Chromium, Firefox and WebKit:
 
-What is **missing**, and will stay missing until later milestones:
+- **Browsers and contexts**: `launch`, `launchPersistentContext`,
+  `connectOverCDP` (Chromium), `browser.newPage()`; contexts with the
+  emulation options (locale, timezone, color scheme, geolocation, permissions,
+  proxy, HTTP credentials, `storageState`, `ignoreHTTPSErrors`, `devices`).
+- **Finding elements**: the full `Locator` surface with `getBy*`, Playwright's
+  selector engines and CSS extensions (piercing open shadow roots),
+  `selectors.register`, frames and frame locators, and auto-waiting
+  actionability including the hit-target check.
+- **Acting on them**: the selector-based `Page` and `Frame` methods,
+  `ElementHandle` and `JSHandle`, trusted mouse, keyboard and touch input.
+- **Network**: request and response events, `route` with
+  `fulfill`/`continue`/`fallback`/`fetch`, `routeFromHAR`, HAR recording,
+  WebSockets with `routeWebSocket`, and `APIRequestContext`.
+- **Events**: workers and their console, service workers (Chromium), dialogs,
+  downloads, the file chooser, popups, console messages and page errors.
+- **Scripting the page**: `addInitScript`, `exposeFunction`/`exposeBinding`,
+  `Clock`, and `Coverage` (Chromium).
+- **Artifacts**: screenshots with `mask`, `caret`, `animations` and `style`,
+  `page.pdf` (Chromium), video recording, and tracing in upstream's format,
+  which `npx playwright show-trace` and this repository's own viewer
+  (`playwright_trace_viewer_ui`) open.
+- **Accessibility**: `ariaSnapshot()` and `accessibilitySnapshot()`.
+- **Codegen**: `dart run playwright codegen` records what you do in the browser
+  as Dart code, in the terminal.
 
-| Missing | Milestone |
+The tests include ports of upstream's own specs (`locator-*`, `selectors-*`,
+`page-*` and `elementhandle-*` from `tests/page`), run on the three engines.
+
+What is **missing**:
+
+| Missing | Why |
 | --- | --- |
-| Tracing and video recording | 3 |
-| Screenshot `mask`, `caret`, `animations`, `omitBackground`, `style` | 3 |
-| Multipart uploads and `storageState` on `APIRequestContext` | 3 |
-| Worker console messages, and service workers (`context.serviceWorkers`) | 3 |
-| Context options: proxy, `forcedColors` on Chromium's older builds, `screen`, `videosPath` | 4 |
-| `Clock`, `Coverage`, `Selectors.register` | 4 |
-| `addInitScript`, `exposeFunction`, `exposeBinding` | 4 |
-| `BrowserType.connect`, `connectOverCDP`, `launchPersistentContext`, `launchServer` | 4 |
-| Snapshot and screenshot assertions, `ariaSnapshot` | 5 |
-| Codegen, UI mode, trace viewer, inspector | not planned yet |
-| Android, Electron, WebView | not planned yet |
+| `BrowserType.launchServer`, `connect`, `run-server` | They need upstream's client/server protocol, which this port does not have |
+| The inspector, so `page.pause()` returns at once, and the recorder's window | `codegen` runs in the terminal instead |
+| Android, Electron, WebView and BiDi | Each one is a new engine |
+| WebAuthn (`context.credentials`) and client certificates | They need the same server layer |
+| `evaluate` arguments that are not JSON (`Date`, `RegExp`, `NaN`, handles nested in objects) | Return values come back in full; arguments are still JSON |
+| `ConsoleMessage.args()` | The engines would have to keep each argument's object alive |
 
-One protocol limitation worth knowing: `page.evaluate` of an expression that
-returns a promise resolves it on Chromium and WebKit, but **not on Firefox**
-— Juggler's `Runtime.evaluate` has no `awaitPromise` flag and no equivalent
-command. On Firefox, have the page store the result and poll for it with
-`waitForFunction`.
+Known defects, each covered by a skipped test that names it:
 
-Also deliberately partial: the `css` selector engine uses the browser's native
-`querySelectorAll`, so it does not pierce shadow DOM and does not understand
-Playwright's CSS extensions (`:has-text()`, `:visible`, layout selectors). The
-`text`, `label` and `role` engines do enter open shadow roots, and
-`filter(hasText:)`, `visible()` and the `getBy*` helpers cover the common
-cases. Actionability checks `visible`, `stable`, `enabled` and `editable`, but
-not yet `receivesPointerEvents`, so an element covered by another is still
-clicked.
+- WebKit does not finish a cross-origin navigation that swaps the web process.
+- Chromium does not attach out-of-process (cross-origin) iframes as frames of
+  the page, and clicks inside transformed iframes land in the wrong place.
+- `setContent` does not wait for images to load.
 
 If any of the above is on your critical path, use the Node Playwright for now.
 

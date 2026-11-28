@@ -361,9 +361,10 @@ Use it directly with `translateDartStackTrace(stack)`, or keep your own
 
 Compared to `@playwright/test`:
 
-- **Video on failure** — the port does not record video yet.
-- **Trace on failure** — the recorder exists, the automatic
-  `trace: 'retain-on-failure'` policy does not.
+- **Video and trace on failure** — `package:playwright` records both, but
+  the automatic `video:`/`trace: 'retain-on-failure'` policies are not wired
+  into the fixtures yet.
+- **UI mode** — there is no `--ui`.
 - **Snapshot and screenshot assertions** (`toMatchSnapshot`,
   `toHaveScreenshot`) — they need an image comparator and a baseline story,
   which is a project of its own.
@@ -376,8 +377,8 @@ Compared to `@playwright/test`:
 
 ## Maturity
 
-This sits on `package:playwright`, which is at **milestone 5 of 5** of the
-port but still not at parity with Playwright for Node. Read [that package's
+This sits on `package:playwright`, which covers most of Playwright's library
+API but is still not at full parity with Playwright for Node. Read [that package's
 README](https://pub.dev/packages/playwright) for what is missing before you
 build a test suite on it.
 

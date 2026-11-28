@@ -25,7 +25,7 @@ agree on a handful of types without depending on each other.
 
 ## Stability
 
-This package is at milestone 2 of 5 of the port and its API is internal. It
+This package is an internal layer of the port and its API is internal. It
 will change without a major version bump while the port matures; depend on
 `playwright` and let it pin this one.
 

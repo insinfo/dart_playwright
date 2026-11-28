@@ -155,45 +155,58 @@ official Node driver. This project's strongest point is ownership of the Dart
 runtime path: fewer moving pieces outside Dart, deeper control of browser
 transport, and a foundation for Dart-native automation tooling.
 
-## Status: milestone 5 of 5
+## Status
 
-This port is **not at parity with Playwright for Node**, and it is worth being
-blunt about it before anyone builds on it.
+This port covers most of Playwright's library API, on all three engines, but
+it is **not at full parity with Playwright for Node**.
 
-What works is the core automation path, proven end to end on all three engines:
-launch, contexts and pages, navigation and history, frames with per-frame
-execution contexts, the full `Locator` surface with `getBy*` and auto-waiting
-actionability, trusted mouse and keyboard input, network events and request
-interception, cookies and `storageState`, and the page/context/browser event
-model with its waiters. Milestone 3 added the rest of
-`Request`/`Response`/`Route`, file uploads and the file chooser, downloads,
-screenshot options with per-element capture, `page.pdf` on Chromium, and an
-`APIRequestContext` sharing the browser context's cookie jar. Milestone 4 added the context emulation options (`locale`, `timezoneId`, `colorScheme`, `reducedMotion`, `forcedColors`, `deviceScaleFactor`, `isMobile`, `hasTouch`, `offline`, `extraHTTPHeaders`, `httpCredentials`, `geolocation`, `permissions`), the touchscreen with `tap`, a `devices` catalogue and `setTestIdAttribute`. Milestone 5 added the `playwright_test` package and a real accessibility tree: `page.accessibilitySnapshot()` and `page.ariaSnapshot()` answer on all three engines with the same ARIA roles, accessible names and states, computed in the page by the injected script — the two upstream ports to check it are `injected/ariaSnapshot.ts` and the `normalizePlugins` of `ariaSnapshotDistiller.ts`.
+What works, end to end on Chromium, Firefox and WebKit:
 
-What is missing:
+- **Browsers and contexts**: `launch`, `launchPersistentContext`,
+  `connectOverCDP` (Chromium), `browser.newPage()`; contexts with the
+  emulation options (locale, timezone, color scheme, geolocation, permissions,
+  proxy, HTTP credentials, `storageState`, `ignoreHTTPSErrors`, `devices`).
+- **Finding elements**: the full `Locator` surface with `getBy*`, Playwright's
+  selector engines and CSS extensions (piercing open shadow roots),
+  `selectors.register`, frames and frame locators, and auto-waiting
+  actionability including the hit-target check.
+- **Acting on them**: the selector-based `Page` and `Frame` methods,
+  `ElementHandle` and `JSHandle`, trusted mouse, keyboard and touch input.
+- **Network**: request and response events, `route` with
+  `fulfill`/`continue`/`fallback`/`fetch`, `routeFromHAR`, HAR recording,
+  WebSockets with `routeWebSocket`, and `APIRequestContext`.
+- **Events**: workers and their console, service workers (Chromium), dialogs,
+  downloads, the file chooser, popups, console messages and page errors.
+- **Scripting the page**: `addInitScript`, `exposeFunction`/`exposeBinding`,
+  `Clock`, and `Coverage` (Chromium).
+- **Artifacts**: screenshots with `mask`, `caret`, `animations` and `style`,
+  `page.pdf` (Chromium), video recording, and tracing in upstream's format,
+  which `npx playwright show-trace` and this repository's own viewer
+  (`playwright_trace_viewer_ui`) open.
+- **Accessibility**: `ariaSnapshot()` and `accessibilitySnapshot()`.
+- **Codegen**: `dart run playwright codegen` records what you do in the browser
+  as Dart code, in the terminal.
 
-| Missing | Milestone |
+The tests include ports of upstream's own specs (`locator-*`, `selectors-*`,
+`page-*` and `elementhandle-*` from `tests/page`), run on the three engines.
+
+What is **missing**:
+
+| Missing | Why |
 | --- | --- |
-| Video recording, and the screencast filmstrip of the trace viewer | 3 |
-| Screenshot `mask`, `caret`, `animations`, `omitBackground`, `style` | 3 |
-| Multipart uploads and `storageState` on `APIRequestContext` | 3 |
-| Worker console messages, and service workers (`context.serviceWorkers`) | 3 |
-| Context options: proxy, `forcedColors` on Chromium's older builds, `screen`, `videosPath` | 4 |
-| `Selectors.register` | 4 |
-| `BrowserType.connect`, `connectOverCDP`, `launchPersistentContext`, `launchServer` | 4 |
-| Screenshot assertions (`toHaveScreenshot`) | 5 |
-| Codegen, UI mode, inspector | not planned yet |
-| Android, Electron, WebView | not planned yet |
+| `BrowserType.launchServer`, `connect`, `run-server` | They need upstream's client/server protocol, which this port does not have |
+| The inspector, so `page.pause()` returns at once, and the recorder's window | `codegen` runs in the terminal instead |
+| Android, Electron, WebView and BiDi | Each one is a new engine |
+| WebAuthn (`context.credentials`) and client certificates | They need the same server layer |
+| `evaluate` arguments that are not JSON (`Date`, `RegExp`, `NaN`, handles nested in objects) | Return values come back in full; arguments are still JSON |
+| `ConsoleMessage.args()` | The engines would have to keep each argument's object alive |
 
-Milestone 6 added `addInitScript`, `exposeFunction`/`exposeBinding`, the
-`Clock` and `Coverage`. The first three work identically on the three engines:
-init scripts go through `Page.addScriptToEvaluateOnNewDocument`,
-`Page.setInitScripts` and `Page.setBootstrapScript`, and the binding channel
-through `Runtime.addBinding` (Chromium, WebKit) and `Page.addBinding`
-(Juggler). The `Clock` is the port of upstream's `injected/clock.ts`: it
-replaces `Date`, the timer functions, `performance`, `Intl.DateTimeFormat` and
-`AbortSignal.timeout` at the start of every document, and survives navigation
-by replaying a log of what the driver asked for.
+Known defects, each covered by a skipped test that names it:
+
+- WebKit does not finish a cross-origin navigation that swaps the web process.
+- Chromium does not attach out-of-process (cross-origin) iframes as frames of
+  the page, and clicks inside transformed iframes land in the wrong place.
+- `setContent` does not wait for images to load.
 
 `page.coverage` is **Chromium only**, and that is not a gap of this port:
 the counts come from V8's `Profiler` domain and from Blink's CSS rule-usage
@@ -226,19 +239,13 @@ Playwright's CSS extensions (`:has-text()`, `:text()`, `:text-is()`,
 `:scope`, `:nth-match()`, `:left-of()`, `:right-of()`, `:above()`, `:below()`,
 `:near()` and `:light()`) and pierces open shadow roots, the same as the
 `text`, `label` and `role` engines. Closed shadow roots stay invisible, as
-upstream. Deliberately partial: actionability
-checks `visible`, `stable`, `enabled` and `editable` but not
-`receivesPointerEvents`, so an element covered by another is still clicked.
+upstream. Actionability checks
+`visible`, `stable`, `enabled`, `editable` and that the element receives the
+pointer event, as upstream.
 
 Tracing records into upstream's own format, so `npx playwright show-trace`
-opens what this port writes — there is no viewer here, and there should not be
-one. Two differences are worth knowing before you rely on it: `screenshots:
-true` captures a PNG per action phase rather than upstream's screencast
-filmstrip (that needs `Page.startScreencast`, which is not ported), and the DOM
-snapshot streamer is installed on first capture instead of before the page's
-own scripts, because `addInitScript` is not ported yet — so a stylesheet edited
-through `insertRule`/`replaceSync` before the first capture is not overridden
-in the snapshot. See `doc/07_API_PUBLICA.md`.
+opens what this port writes, and so does `dart run
+playwright_trace_viewer_ui:show_trace trace.zip`. See `doc/07_API_PUBLICA.md`.
 
 `doc/11_RELATORIO_GAPS_PLAYWRIGHT_ORIGINAL.md` tracks the gap in detail.
 

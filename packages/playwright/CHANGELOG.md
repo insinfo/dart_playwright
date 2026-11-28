@@ -1,8 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.1.0
 
-### Page.url() e sincrona
+First release on pub.dev.
+
+### `Page.url()` is synchronous
 
 - **Breaking:** `Page.url()` returns `String`, not `Future<String>`, as
   upstream's `page.url()`. It reads the URL the main frame tracks instead of
@@ -152,10 +154,7 @@
   well as a selector string (upstream's `string | Locator`): under a locator
   the inner one is resolved inside each match (`internal:chain`).
 
-## 0.1.0
-
-First release. Milestone 2 of 5 of the port; see the README for what is
-missing and when it is planned.
+### Foundation
 
 ### Browsers
 

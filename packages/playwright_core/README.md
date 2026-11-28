@@ -26,7 +26,7 @@ sits on, published separately only because `playwright` depends on it.
 
 ## Stability
 
-This package is at milestone 2 of 5 of the port and its API is internal. The
+This package is an internal layer of the port and its API is internal. The
 types under `lib/src/` are not a public contract and will change without a
 major version bump while the port matures; depend on `playwright` and let it
 pin this one.

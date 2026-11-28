@@ -117,7 +117,8 @@ decide. The flip side is that ignoring the message leaves the page blocked.
 The upstream `@playwright/mcp` has roughly twenty-five tools. These are
 missing, and why:
 
-- **Tracing and video** — the port does not have them yet (milestone 3).
+- **Tracing and video tools** — `package:playwright` records both, but no
+  MCP tool exposes them yet.
 - **`browser_drag`** — needs native HTML5 drag interception, which the port
   does not do yet.
 - **`browser_install`** — browser installation is `dart run playwright
@@ -163,8 +164,8 @@ over any transport, not only stdio.
 
 ## Maturity
 
-This sits on `package:playwright`, which is at **milestone 3 of 5** of the
-port and not at parity with Playwright for Node. Read [that package's
+This sits on `package:playwright`, which covers most of Playwright's library
+API but is not at full parity with Playwright for Node. Read [that package's
 README](https://pub.dev/packages/playwright) for what is missing before you
 build on this.
 

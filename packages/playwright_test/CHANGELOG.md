@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.1.0
+
+First release on pub.dev.
 
 ### Fixtures proprias
 
@@ -64,9 +66,7 @@
 - A failing `playwrightTest` gets the page's uncaught errors appended already
   translated. `PlaywrightTestOptions.translateDartStackTraces` turns it off.
 
-## 0.1.0
-
-First release.
+### Foundation
 
 ### Fixtures
 
