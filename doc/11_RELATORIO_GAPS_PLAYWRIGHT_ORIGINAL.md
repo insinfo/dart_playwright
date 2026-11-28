@@ -2129,3 +2129,80 @@ conferido a olho:
   `--timezone`, `--lang`, `--geolocation`, `--color-scheme`, `--proxy-server`
   e `--save-trace`. Nenhuma delas e do recorder; sao opcoes de contexto que o
   comando repassaria.
+
+## Progresso da rodada de 2026-11-28 (cauda da API de Page, Frame e handles)
+
+Diff sistematico de `types/types.d.ts` contra `packages/playwright/lib/src`
+para `Page`, `Frame`, `ElementHandle`, `JSHandle`, `Keyboard`, `Mouse`,
+`Touchscreen`, `Dialog`, `Download`, `FileChooser` e `ConsoleMessage`.
+`Keyboard`, `Mouse`, `Touchscreen` e `FileChooser` ja estavam completos.
+Cobertura em `packages/playwright/test/integration/page_api_tail_test.dart`,
+nos tres motores.
+
+### O que foi portado
+
+- **Conveniencias por seletor da `Page`**: a lista inteira do upstream
+  (`check`, `uncheck`, `setChecked`, `focus`, `selectOption`, `dispatchEvent`,
+  `dragAndDrop`, `textContent`, `innerText`, `innerHTML`, `inputValue`,
+  `getAttribute`, `is*`, `$`/`$$`/`$eval`/`$$eval` como
+  `querySelector`/`querySelectorAll`/`evalOnSelector`/`evalOnSelectorAll`).
+  Como no upstream, cada uma e o metodo do frame principal; `click`, `fill`,
+  `press` e `type` deixaram de ir direto ao `document.querySelector` do core e
+  passaram a esperar acionabilidade, com `timeout`, `strict` e `force`.
+- **`Frame`**: `addScriptTag`, `addStyleTag` (as funcoes `addScriptUrl`,
+  `addScriptContent`, `addStyleUrl` e `addStyleContent` de `frames.ts`, com o
+  `sourceURL` do cliente para `path`), `setChecked`, `tap`, `setInputFiles`,
+  `dragAndDrop`, `waitForTimeout`; `evaluate`/`evaluateHandle` com `arg`.
+- **`ElementHandle`**: todas as acoes e consultas que faltavam. Em vez de uma
+  segunda implementacao de acionabilidade, o handle registra o elemento na
+  janela dele e vira um `Locator` com a parte `internal:handle`; um elemento
+  fora do DOM falha na hora com `ElementNotAttachedError`, como o
+  "Element is not attached to the DOM" do upstream.
+- **`JSHandle`**: `evaluateHandle`, `jsonValue`, `asElement`, `getProperty`.
+  Os motores so devolvem handle de objeto, entao um resultado primitivo vem
+  como `PrimitiveJSHandle`, que carrega o valor.
+- **Emulacao**: `emulateMedia` (os cinco recursos, mesclados por cima das
+  opcoes do contexto como `page.emulatedMedia()`), `viewportSize`,
+  `bringToFront` e `requestGC`, com os comandos de `crPage.ts`, `ffPage.ts` e
+  `wkPage.ts`.
+- **Timeouts**: `setDefaultTimeout` e `setDefaultNavigationTimeout`, num
+  `TimeoutSettings` com pai no contexto (`timeout_settings.dart`). Locators,
+  acoes e navegacoes leem dali; zero significa sem timeout.
+- **Atividade gravada**: `consoleMessages`, `pageErrors`, `requests`,
+  `clearConsoleMessages`, `clearPageErrors`, com os limites (200/200/100) e a
+  marca de navegacao do `page.ts`. A gravacao fica no `emit` do core
+  (`CorePageRecords`), entao pega o que aconteceu antes de qualquer assinante.
+- **`addLocatorHandler`/`removeLocatorHandler`**: o checkpoint de
+  `_performLocatorHandlersCheckpoint` roda antes de cada tentativa de acao com
+  acionabilidade, com a guarda contra reentrada.
+- **`localStorage`/`sessionStorage`** (`WebStorage`), `request`,
+  `onDialogClosed`, `Dialog.page`, `Download.page`,
+  `Download.createReadStream`, `ConsoleMessage.page`,
+  `ConsoleMessage.timestamp`.
+- **`Locator`**: `describe`, `description`, `allInnerTexts`,
+  `allTextContents`, `evaluate` com `arg`, e `locator(Locator)` em
+  `Locator`/`FrameLocator` (`internal:chain`).
+
+### O que ficou de fora, de proposito
+
+- **`page.pause()` de verdade.** O upstream so pausa com o inspector ativo
+  (headed ou `PWDEBUG`) e retoma pelo botao Resume; nos outros casos retorna
+  na hora. Sem inspector neste porte, o metodo segue o segundo ramo: suspende
+  e restaura os timeouts padrao e retorna.
+- **`ConsoleMessage.args()`.** Exige que cada motor mantenha vivos os
+  objetos remotos dos argumentos do console e crie handles para primitivos;
+  hoje o texto e montado e os objetos sao descartados.
+- **`page.screencast`, `pickLocator`/`cancelPickLocator`/`hideHighlight`,
+  `ariaSnapshotJSON` e `Locator.normalize`/`drop`/`highlight`/
+  `waitForFunction`.** API nova e experimental do upstream (overlays, modo
+  `ai` do aria snapshot, resolucao de seletor no servidor); fica para quando
+  o recorder/inspector tiver a parte de servidor.
+- **`page.routeFromHAR`** (frente de HAR), **`close({runBeforeUnload,
+  reason})`** e a forma `urlOrPredicate` de `waitForRequest`/
+  `waitForResponse` (frente de rede).
+- **`removeAllListeners`** e os metodos de `EventEmitter`: a API Dart usa
+  `Stream`.
+- **`JSHandle.getProperties()`** continua devolvendo valores, nao handles.
+- **`BrowserContext.setDefaultTimeout`** nao foi exposto aqui (arquivo da
+  outra frente); o ponto de ligacao e `timeoutSettingsForContext(core)` em
+  `timeout_settings.dart`, que as paginas ja leem.
