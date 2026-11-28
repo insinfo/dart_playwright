@@ -42,25 +42,44 @@ class PageFixture {
           [Object? arg]) =>
       frameEvalOnSelectorAll(page.mainFrame(), selector, fn, arg);
 
+  /// The names upstream's specs use: `page.$eval` and friends.
+  Future<dynamic> $eval(String selector, String fn, [Object? arg]) =>
+      evalOnSelector(selector, fn, arg);
+  Future<dynamic> $$eval(String selector, String fn, [Object? arg]) =>
+      evalOnSelectorAll(selector, fn, arg);
+  Future<ElementHandle?> $(String selector) =>
+      page.mainFrame().querySelector(selector);
+  Future<List<ElementHandle>> $$(String selector) =>
+      page.mainFrame().querySelectorAll(selector);
+
   /// Upstream's `page.evaluate(fn, arg)`.
   Future<dynamic> evaluate(String fn, [Object? arg]) =>
       page.evaluate(withArg(fn, arg));
 }
 
-/// `frame.$eval(selector, fn, arg)` on top of [Frame.evalOnSelector], which
-/// takes no argument: the argument is inlined as JSON.
+/// Upstream's `frame.$eval(selector, fn, arg)`: the first match, without
+/// waiting, failing when there is none.
+///
+/// Built on [Locator.evaluateAll] rather than [Frame.evalOnSelector], which
+/// in this port waits for the element the way a locator does.
 Future<dynamic> frameEvalOnSelector(Frame frame, String selector, String fn,
     [Object? arg]) {
-  if (arg == null) return frame.evalOnSelector(selector, fn);
-  return frame.evalOnSelector(selector, '(e) => ($fn)(e, ${jsonEncode(arg)})');
+  final message = jsonEncode(
+      'Failed to find element matching selector "$selector"');
+  return frame.locator(selector).evaluateAll(
+      '(els, arg) => { if (!els.length) throw new Error($message); '
+      'return ($fn)(els[0], arg); }',
+      arg: arg);
 }
 
+/// Upstream's `frame.$$eval(selector, fn, arg)`.
 Future<dynamic> frameEvalOnSelectorAll(Frame frame, String selector, String fn,
-    [Object? arg]) {
-  if (arg == null) return frame.evalOnSelectorAll(selector, fn);
-  return frame.evalOnSelectorAll(
-      selector, '(e) => ($fn)(e, ${jsonEncode(arg)})');
-}
+        [Object? arg]) =>
+    frame.locator(selector).evaluateAll(fn, arg: arg);
+
+/// Upstream's `frame.$(selector)`: null when nothing matches.
+Future<ElementHandle?> frameQuerySelector(Frame frame, String selector) =>
+    frame.querySelector(selector);
 
 /// `fn` called with [arg] inlined, for evaluate calls that take no argument.
 String withArg(String fn, Object? arg) =>
@@ -248,6 +267,12 @@ class LocatorExpect {
         final ok = value == null ||
             (value is RegExp ? value.hasMatch(actual) : actual == '$value');
         return (ok, '"$actual"');
+      });
+
+  Future<void> toHaveId(String id) => _poll('toHaveId($id)', () async {
+        final actual = await _locator.evaluate('e => e.id',
+            timeout: const Duration(milliseconds: 500));
+        return (actual == id, '"$actual"');
       });
 
   /// `toHaveClass(string | RegExp)`: a string matches the whole attribute.

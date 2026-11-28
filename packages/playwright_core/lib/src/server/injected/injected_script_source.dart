@@ -229,7 +229,8 @@ function queryText(cache, root, part) {
   };
   if (root.nodeType === 1)
     appendElement(root);
-  for (const element of allElementsPiercing(root))
+  // `text:light=` (upstream's non-piercing variant) stays out of shadow roots.
+  for (const element of (part.light ? root.querySelectorAll("*") : allElementsPiercing(root)))
     appendElement(element);
   return result;
 }

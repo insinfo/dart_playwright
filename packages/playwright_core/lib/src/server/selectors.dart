@@ -145,8 +145,10 @@ class ParsedSelector {
         return 'xpath=${part['body']}';
       case 'text':
         if (part['body'] != null) {
-          return '${part['internal'] == true ? 'internal:text' : 'text'}'
-              '=${part['body']}';
+          final engine = part['internal'] == true
+              ? 'internal:text'
+              : (part['light'] == true ? 'text:light' : 'text');
+          return '$engine=${part['body']}';
         }
         return 'internal:text=${_describeText(part['text'])}';
       case 'label':
@@ -431,6 +433,13 @@ class Selectors {
         return xpath(text);
       case 'text':
         return {'engine': 'text', 'body': text, 'internal': false};
+      case 'text:light':
+        return {
+          'engine': 'text',
+          'body': text,
+          'internal': false,
+          'light': true
+        };
       case 'nth':
         if (text == 'first') return nth(0);
         if (text == 'last') return nth(-1);
