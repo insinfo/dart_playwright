@@ -26,11 +26,10 @@ void main() {
       expect(await page.getByText('ye', exact: true).first.evaluate(outer),
           contains('> ye </div>'));
 
-      await page.setContent(
-          '<div>yo</div><div>"ya</div><div> hello world! </div>');
+      await page
+          .setContent('<div>yo</div><div>"ya</div><div> hello world! </div>');
       expect(await t.$eval(r'text="\"ya"', outer), '<div>"ya</div>');
-      expect(await t.$eval('text=/hello/', outer),
-          '<div> hello world! </div>');
+      expect(await t.$eval('text=/hello/', outer), '<div> hello world! </div>');
       expect(await t.$eval(r'text=/^\s*heLLo/i', outer),
           '<div> hello world! </div>');
 
@@ -46,11 +45,12 @@ void main() {
       await page.setContent(
           '<div>yo<span id="s1"></span></div><div>yo<span id="s2"></span><span id="s3"></span></div>');
       expect(
-          await t.$$eval('text=yo', r"es => es.map(e => e.outerHTML).join('\n')"),
+          await t.$$eval(
+              'text=yo', r"es => es.map(e => e.outerHTML).join('\n')"),
           '<div>yo<span id="s1"></span></div>\n<div>yo<span id="s2"></span><span id="s3"></span></div>');
 
-      await page.setContent(
-          r'''<div>'</div><div>"</div><div>\</div><div>x</div>''');
+      await page
+          .setContent(r'''<div>'</div><div>"</div><div>\</div><div>x</div>''');
       expect(await t.$eval(r"text='\''", outer), "<div>'</div>");
       expect(await t.$eval("text='\"'", outer), '<div>"</div>');
       expect(await t.$eval(r'text="\""', outer), '<div>"</div>');
@@ -106,8 +106,8 @@ void main() {
               'text=lowo', "els => els.map(e => e.outerHTML).join('')"),
           '<div>helloworld</div><span>helloworld</span>');
 
-      await page.setContent(
-          '<span>Sign&nbsp;in</span><span>Hello\n \nworld</span>');
+      await page
+          .setContent('<span>Sign&nbsp;in</span><span>Hello\n \nworld</span>');
       expect(await t.$eval('text=Sign in', outer), '<span>Sign&nbsp;in</span>');
       expect((await t.$$('text=Sign \tin')).length, 1);
       expect((await t.$$('text="Sign in"')).length, 1);
@@ -120,8 +120,8 @@ void main() {
       expect((await t.$$('text="lo \nwo"')).length, 0);
 
       await page.setContent("<div>let's<span>hello</span></div>");
-      expect(await t.$eval("text=/let's/i >> span", outer),
-          '<span>hello</span>');
+      expect(
+          await t.$eval("text=/let's/i >> span", outer), '<span>hello</span>');
       expect(await t.$eval(r"text=/let\'s/i >> span", outer),
           '<span>hello</span>');
     });
@@ -141,15 +141,18 @@ void main() {
       expect(await t.$eval(':text("lo wo")', outer),
           '<div>\nHELLO   \n world  </div>');
       expect(await t.$(':text-is("lo wo")'), isNull);
-      expect(await t.$eval(r':text-matches("^[ay]+$")', outer), '<div>ya</div>');
+      expect(
+          await t.$eval(r':text-matches("^[ay]+$")', outer), '<div>ya</div>');
       expect(await t.$eval(':text-matches("y", "g")', outer), '<div>yo</div>');
       expect(await t.$eval(':text-matches("Y", "i")', outer), '<div>yo</div>');
       expect(await t.$(r':text-matches("^y$")'), isNull);
 
       final error1 = await catchError(() => t.$(':text("foo", "bar")'));
-      expect(messageOf(error1), contains('"text" engine expects a single string'));
+      expect(
+          messageOf(error1), contains('"text" engine expects a single string'));
       final error2 = await catchError(() => t.$(':text(foo > bar)'));
-      expect(messageOf(error2), contains('"text" engine expects a single string'));
+      expect(
+          messageOf(error2), contains('"text" engine expects a single string'));
     });
 
     test('should support empty string', () async {
@@ -236,8 +239,8 @@ void main() {
     });
 
     test('should clear caches', () async {
-      await t.page.setContent(
-          '<div id=target1>text</div><div id=target2>text</div>');
+      await t.page
+          .setContent('<div id=target1>text</div><div id=target2>text</div>');
       final div = (await t.$('#target1'))!;
       const id = 'e => e.id';
       const length = 'els => els.length';
@@ -288,11 +291,12 @@ void main() {
               "els => els.map(e => e.id).join(';')"),
           'div1;span2');
       expect(
-          await t.$eval(
-              'div:has-text("find me") :has-text("maybe me")', 'e => e.tagName'),
+          await t.$eval('div:has-text("find me") :has-text("maybe me")',
+              'e => e.tagName'),
           'WRAP');
       expect(
-          await t.$eval('div:has-text("find me") span:has-text("maybe me")', id),
+          await t.$eval(
+              'div:has-text("find me") span:has-text("maybe me")', id),
           'span2');
 
       await page.setContent('''<div id=me>hello
@@ -365,8 +369,7 @@ void main() {
 
     test('should search for a substring without quotes', () async {
       await t.page.setContent('<div>textwithsubstring</div>');
-      expect(await t.$eval('text=with', outer),
-          '<div>textwithsubstring</div>');
+      expect(await t.$eval('text=with', outer), '<div>textwithsubstring</div>');
       expect(await t.$('text="with"'), isNull);
     });
 
@@ -390,8 +393,8 @@ void main() {
       expect(await t.$eval('text=root1', text), 'Hello from root1');
       expect(await t.$eval('text=root2', text), 'Hello from root2');
       expect(await t.$eval('text=root3', text), 'Hello from root3');
-      expect(await t.$eval('#root1 >> text=from root3', text),
-          'Hello from root3');
+      expect(
+          await t.$eval('#root1 >> text=from root3', text), 'Hello from root3');
       expect(await t.$eval('#target >> text=from root2', text),
           'Hello from root2');
       expect(await t.$('text:light=root1'), isNull);
@@ -479,11 +482,9 @@ void main() {
       expect(await t.$eval("text=o' >> span", outer), '<span>nay</span>');
 
       expect(await t.$eval('text=ello`wor >> span', outer), '<span>oh</span>');
-      await expectLocator(
-              page.locator('text=ello`wor').locator('span').first)
+      await expectLocator(page.locator('text=ello`wor').locator('span').first)
           .toHaveText('oh');
-      await expectLocator(
-              page.locator('text=ello`wor').locator('span').nth(1))
+      await expectLocator(page.locator('text=ello`wor').locator('span').nth(1))
           .toHaveText('oh2');
 
       expect(await t.$("text='wor >> span"), isNull);
@@ -494,22 +495,20 @@ void main() {
     test('should work with paired quotes in the middle of selector', () async {
       final page = t.page;
       await page.setContent(r'<div>pattern "^-?\d+$"</div>');
-      expect(
-          await page.locator(r'div >> text=pattern "^-?\d+$').isVisible(), true);
+      expect(await page.locator(r'div >> text=pattern "^-?\d+$').isVisible(),
+          true);
       expect(await page.locator(r'div >> text=pattern "^-?\d+$"').isVisible(),
           true);
       // Should double escape inside quoted text.
       expect(
           await page
-              .locator(r"""div >> text='pattern "^-?\\d+$"'""")
-              .isVisible(),
+              .locator(r"""div >> text='pattern "^-?\\d+$"'""").isVisible(),
           true);
       await expectLocator(page.locator(r'div >> text=pattern "^-?\d+$'))
           .toBeVisible();
       await expectLocator(page.locator(r'div >> text=pattern "^-?\d+$"'))
           .toBeVisible();
-      await expectLocator(
-              page.locator(r"""div >> text='pattern "^-?\\d+$"'"""))
+      await expectLocator(page.locator(r"""div >> text='pattern "^-?\\d+$"'"""))
           .toBeVisible();
     });
 

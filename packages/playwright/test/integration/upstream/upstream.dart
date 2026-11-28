@@ -65,7 +65,7 @@ class PageFixture {
 Future<dynamic> frameEvalOnSelector(Frame frame, String selector, String fn,
     [Object? arg]) {
   final message = jsonEncode(
-      'Failed to find element matching selector "$selector"');
+      'page.\$eval: Failed to find element matching selector "$selector"');
   return frame.locator(selector).evaluateAll(
       '(els, arg) => { if (!els.length) throw new Error($message); '
       'return ($fn)(els[0], arg); }',
@@ -90,8 +90,9 @@ Future<dynamic> handleEvalAll(ElementHandle handle, String selector, String fn,
 /// matches (upstream throws, and `elementHandle.$` returns null).
 Future<dynamic> handleEval(ElementHandle handle, String selector, String fn,
         {String root = 'h => h'}) =>
-    handleEvalAll(handle, selector,
-        '(els) => els.length ? ($fn)(els[0]) : null', root: root);
+    handleEvalAll(
+        handle, selector, '(els) => els.length ? ($fn)(els[0]) : null',
+        root: root);
 
 /// Upstream's `frame.$$eval(selector, fn, arg)`.
 Future<dynamic> frameEvalOnSelectorAll(Frame frame, String selector, String fn,

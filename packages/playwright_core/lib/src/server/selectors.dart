@@ -187,6 +187,8 @@ class ParsedSelector {
         return 'internal:describe=${part['description']}';
       case 'frame':
         return 'internal:control=enter-frame';
+      case 'anyFrame':
+        return 'internal:control=any-frame';
       case 'invalid':
         return '${part['message']}';
       default:
@@ -628,6 +630,7 @@ class Selectors {
     switch (name) {
       case 'internal:control':
         if (value == 'enter-frame') return frame();
+        if (value == 'any-frame') return {'engine': 'anyFrame'};
         throw ArgumentError('Unsupported selector: $body');
       case 'internal:text':
         return {'engine': 'text', 'text': _parseTextSpec(value)};

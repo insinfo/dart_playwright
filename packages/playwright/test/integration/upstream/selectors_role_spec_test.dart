@@ -24,10 +24,9 @@ void main() {
           ['<button>Hello</button>']);
       expect(await _outer(page.locator('role=listbox')),
           ['<select multiple="" size="2"></select>']);
-      expect(await _outer(page.locator('role=combobox')),
-          ['<select></select>']);
       expect(
-          await _outer(page.locator('role=heading')), ['<h3>Heading</h3>']);
+          await _outer(page.locator('role=combobox')), ['<select></select>']);
+      expect(await _outer(page.locator('role=heading')), ['<h3>Heading</h3>']);
       expect(await _outer(page.locator('role=group')),
           ['<details><summary>Hello</summary></details>']);
       expect(await _outer(page.locator('role=dialog')),
@@ -62,8 +61,8 @@ void main() {
       expect(await _outer(page.getByRole('option', selected: true)), selected);
       expect(await _outer(page.locator('role=option[selected=false]')),
           notSelected);
-      expect(await _outer(page.getByRole('option', selected: false)),
-          notSelected);
+      expect(
+          await _outer(page.getByRole('option', selected: false)), notSelected);
     });
 
     test('should support checked', () async {
@@ -122,8 +121,8 @@ void main() {
       expect(await _outer(page.locator('role=button[pressed]')), pressed);
       expect(await _outer(page.locator('role=button[pressed=true]')), pressed);
       expect(await _outer(page.getByRole('button', pressed: true)), pressed);
-      expect(await _outer(page.locator('role=button[pressed=false]')),
-          notPressed);
+      expect(
+          await _outer(page.locator('role=button[pressed=false]')), notPressed);
       expect(
           await _outer(page.getByRole('button', pressed: false)), notPressed);
       expect(await _outer(page.locator('role=button[pressed="mixed"]')),
@@ -150,19 +149,22 @@ void main() {
       ];
       expect(await _outer(page.locator('role=treeitem')), all);
       expect(await _outer(page.getByRole('treeitem')), all);
-      const expanded = ['<div role="treeitem" aria-expanded="true">Hello</div>'];
+      const expanded = [
+        '<div role="treeitem" aria-expanded="true">Hello</div>'
+      ];
       expect(await _outer(page.locator('role=treeitem[expanded]')), expanded);
       expect(
           await _outer(page.locator('role=treeitem[expanded=true]')), expanded);
       expect(
           await _outer(page.getByRole('treeitem', expanded: true)), expanded);
-      const collapsed = ['<div role="treeitem" aria-expanded="false">Bye</div>'];
+      const collapsed = [
+        '<div role="treeitem" aria-expanded="false">Bye</div>'
+      ];
       expect(await _outer(page.locator('role=treeitem[expanded=false]')),
           collapsed);
       expect(
           await _outer(page.getByRole('treeitem', expanded: false)), collapsed);
-      expect(
-          await _outer(page.locator('[role=treeitem]:not([aria-expanded])')),
+      expect(await _outer(page.locator('[role=treeitem]:not([aria-expanded])')),
           ['<div role="treeitem">Hi</div>']);
     });
 
@@ -360,8 +362,8 @@ void main() {
           await _outer(page.locator('role=button[include-hidden=true]')), all);
       expect(await _outer(page.locator('role=button[include-hidden=false]')),
           visible);
-      expect(await _outer(page.locator('role=textbox')),
-          ['<input name="one">']);
+      expect(
+          await _outer(page.locator('role=textbox')), ['<input name="one">']);
       expect(await _outer(page.locator('role=option')), [
         '<option style="visibility:hidden">One</option>',
         '<option>Three</option>',
@@ -445,8 +447,10 @@ void main() {
           contains('"level" attribute must be compared to a number'));
       expect(await error('role=checkbox[checked="bar"]'),
           contains('"checked" must be one of true, false, "mixed"'));
-      expect(await error('role=checkbox[checked~=true]'),
-          contains('cannot use ~= in attribute with non-string matching value'));
+      expect(
+          await error('role=checkbox[checked~=true]'),
+          contains(
+              'cannot use ~= in attribute with non-string matching value'));
       expect(
           await error('role=button[level=3]'),
           contains(

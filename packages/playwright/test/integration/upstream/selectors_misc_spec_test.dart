@@ -18,8 +18,8 @@ void main() {
 
     test('should work for open shadow roots', () async {
       await t.page.goto('${t.server.PREFIX}/deep-shadow.html');
-      expect(await t.$eval('id=target', 'e => e.textContent'),
-          'Hello from root2');
+      expect(
+          await t.$eval('id=target', 'e => e.textContent'), 'Hello from root2');
       expect(await t.$eval('data-testid=foo', 'e => e.textContent'),
           'Hello from root1');
       expect(await t.$$eval('data-testid=foo', length), 3);
@@ -54,8 +54,8 @@ void main() {
             timeout: const Duration(seconds: 1)));
         expect(messageOf(error), contains('1000ms'));
 
-        final promise =
-            page.waitForSelector(selector, state: WaitForSelectorState.attached);
+        final promise = page.waitForSelector(selector,
+            state: WaitForSelectorState.attached);
         await t.$eval('#target2', "div => div.textContent = 'Now visible'");
         final element = await promise;
         expect(await element!.evaluate(id), 'target2');
@@ -94,8 +94,7 @@ void main() {
       expect(await t.$eval(':nth-match(section, div, 2)', id), 'target1');
       expect(await t.$eval(':nth-match(div, section, 3)', id), 'target2');
       expect(
-          await t.$$eval(
-              ':is(:nth-match(div, 1), :nth-match(div, 2))', length),
+          await t.$$eval(':is(:nth-match(div, 1), :nth-match(div, 2))', length),
           2);
 
       var error = await catchError(() => t.$(':nth-match(div, bar, 0)'));
@@ -160,8 +159,7 @@ void main() {
       </div>
     </div>
   ''');
-      expect(
-          await page.locator('div >> div >> span >> nth=1').textContent(),
+      expect(await page.locator('div >> div >> span >> nth=1').textContent(),
           'hello');
     });
 
@@ -194,7 +192,9 @@ void main() {
       ];
       await page.setContent(
           '<container style="width: 500px; height: 500px; position: relative;"></container>');
-      await t.$eval('container', '''(container, boxes) => {
+      await t.$eval(
+          'container',
+          '''(container, boxes) => {
     for (let i = 0; i < boxes.length; i++) {
       const div = document.createElement('div');
       div.style.position = 'absolute';
@@ -213,7 +213,8 @@ void main() {
       span.textContent = '' + i;
       div.appendChild(span);
     }
-  }''', boxes);
+  }''',
+          boxes);
 
       expect(await t.$eval('div:right-of(#id6)', id), 'id7');
       expect(await t.$eval('div:right-of(#id1)', id), 'id2');
@@ -251,8 +252,7 @@ void main() {
       expect(await t.$eval('div:below(#id7)', id), 'id8');
       expect(await t.$eval('div:below(#id8)', id), 'id9');
       expect(await t.$('div:below(#id9)'), isNull);
-      expect(
-          await t.$$eval('div:below(#id3)', ids), 'id0,id5,id6,id7,id8,id9');
+      expect(await t.$$eval('div:below(#id3)', ids), 'id0,id5,id6,id7,id8,id9');
       expect(await t.$$eval('div:below(#id3, 105)', ids), 'id0,id5,id6,id7');
 
       expect(await t.$eval('div:near(#id0)', id), 'id3');
@@ -277,8 +277,8 @@ void main() {
     });
 
     test('should escape the scope with >>', () async {
-      await t.page.setContent(
-          "<div><label>Test</label><input id='myinput'></div>");
+      await t.page
+          .setContent("<div><label>Test</label><input id='myinput'></div>");
       expect(await t.$eval('label >> xpath=.. >> input', id), 'myinput');
     });
 
@@ -292,21 +292,20 @@ void main() {
       expect(await t.$eval('//*[@class="find-me"]', id), 'target1');
 
       final div = (await t.$('div'))!;
-      expect(await handleEval(div, 'xpath=./*[@class="find-me"]', id),
-          'target2');
-      expect(await handleEval(div, 'xpath=.//*[@class="find-me"]', id),
-          'target2');
+      expect(
+          await handleEval(div, 'xpath=./*[@class="find-me"]', id), 'target2');
+      expect(
+          await handleEval(div, 'xpath=.//*[@class="find-me"]', id), 'target2');
       expect(await handleEval(div, '//*[@class="find-me"]', id), 'target2');
       expect(
           await handleEval(div, 'xpath=/*[@class="find-me"]', id), 'target2');
 
-      expect(await t.$eval('div >> xpath=./*[@class="find-me"]', id),
-          'target2');
-      expect(await t.$eval('div >> xpath=.//*[@class="find-me"]', id),
-          'target2');
-      expect(await t.$eval('div >> //*[@class="find-me"]', id), 'target2');
       expect(
-          await t.$eval('div >> xpath=/*[@class="find-me"]', id), 'target2');
+          await t.$eval('div >> xpath=./*[@class="find-me"]', id), 'target2');
+      expect(
+          await t.$eval('div >> xpath=.//*[@class="find-me"]', id), 'target2');
+      expect(await t.$eval('div >> //*[@class="find-me"]', id), 'target2');
+      expect(await t.$eval('div >> xpath=/*[@class="find-me"]', id), 'target2');
     });
 
     test('should work with pipe in xpath', () async {
@@ -324,8 +323,7 @@ void main() {
       expect(e1, isNotNull);
       expect(await e1!.evaluate(id), 't1');
 
-      final e2 =
-          await page.waitForSelector('//*[@id="unknown"]|//*[@id="t2"]');
+      final e2 = await page.waitForSelector('//*[@id="unknown"]|//*[@id="t2"]');
       expect(e2, isNotNull);
       expect(await e2!.evaluate(id), 't2');
 
@@ -336,8 +334,7 @@ void main() {
       final error = await catchError(
           () => t.page.locator("//*[contains(@Class, 'foo']").isVisible());
       expect(messageOf(error), contains(r"//*[contains(@Class, \'foo\']"));
-      expect(messageOf(error),
-          isNot(contains(".//*[contains(@Class, 'foo']")));
+      expect(messageOf(error), isNot(contains(".//*[contains(@Class, 'foo']")));
     });
 
     test('data-testid on the handle should be relative', () async {
@@ -420,18 +417,20 @@ void main() {
       expect(await t.$eval('div >> internal:has="span >> text=wor"', outer),
           '<div><span>world</span></div>');
       expect(
-          await t.$eval('div >> internal:has="span >> text=wor" >> span', outer),
+          await t.$eval(
+              'div >> internal:has="span >> text=wor" >> span', outer),
           '<span>world</span>');
 
       final error1 = await catchError(() => t.$('div >> internal:has=abc'));
-      expect(messageOf(error1), contains('Malformed selector: internal:has=abc'));
+      expect(
+          messageOf(error1), contains('Malformed selector: internal:has=abc'));
       final error2 = await catchError(() => t.$('internal:has="div"'));
       expect(messageOf(error2),
           contains('"internal:has" selector cannot be first'));
       final error3 = await catchError(() => t.$('div >> internal:has=33'));
-      expect(messageOf(error3), contains('Malformed selector: internal:has=33'));
-      final error4 =
-          await catchError(() => t.$('div >> internal:has="span!"'));
+      expect(
+          messageOf(error3), contains('Malformed selector: internal:has=33'));
+      final error4 = await catchError(() => t.$('div >> internal:has="span!"'));
       expect(messageOf(error4),
           contains('Unexpected token "!" while parsing css selector "span!"'));
     });
@@ -491,7 +490,8 @@ void main() {
     <span>four</span>
     <button>five</button>
   ''');
-      expect(await t.$$eval('div >> internal:chain="button"', texts), ['three']);
+      expect(
+          await t.$$eval('div >> internal:chain="button"', texts), ['three']);
       expect(
           await t.$$eval(
               r'div >> internal:chain="span >> internal:or=\"button\""', texts),

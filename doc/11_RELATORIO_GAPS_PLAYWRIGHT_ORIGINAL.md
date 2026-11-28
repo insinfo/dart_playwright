@@ -2129,3 +2129,116 @@ conferido a olho:
   `--timezone`, `--lang`, `--geolocation`, `--color-scheme`, `--proxy-server`
   e `--save-trace`. Nenhuma delas e do recorder; sao opcoes de contexto que o
   comando repassaria.
+
+## Progresso da rodada de 2026-11-28 (specs de locator e seletores do upstream)
+
+Os specs de `tests/page` sobre locators e seletores foram portados um para um,
+com os titulos do upstream, para `packages/playwright/test/integration/upstream/`
+(um arquivo `*_spec_test.dart` por spec). O harness `upstream.dart` roda cada
+spec nos tres motores com contexto e pagina novos por teste, viewport
+1280x720 como as fixtures do upstream, e um servidor (`upstream_server.dart`)
+que serve uma copia dos assets necessarios de `tests/assets` em
+`packages/playwright/test/assets/` (`frames/`, `input/`, `deep-shadow.html`,
+`dom.html`, `grid.html`, `playground.html`, `shadow-dom-link.html`,
+`offscreenbuttons.html`, `empty.html`, `file-to-upload.txt`), com
+`PREFIX`/`CROSS_PROCESS_PREFIX`/`EMPTY_PAGE`.
+
+Specs portados (15): `locator-query`, `locator-convenience`, `locator-misc-1`,
+`locator-misc-2`, `locator-element-handle`, `locator-list`, `locator-frame`,
+`locator-is-visible`, `locator-click`, `selectors-get-by`, `selectors-text`,
+`selectors-css`, `selectors-role`, `selectors-misc`, `selectors-frame`. Os de
+framework (`selectors-react`, `selectors-vue`) ficaram de fora.
+
+265 testes por motor (os `it` do upstream; os laços viram um teste cada).
+Resultado final, um motor por vez:
+
+| motor | passa | skip | falha |
+|---|---|---|---|
+| chromium | 253 | 12 | 0 |
+| webkit | 254 | 11 | 0 |
+| firefox | 252 | 13 | 0 |
+
+Por spec (passa/total, igual nos tres motores salvo onde indicado):
+`locator-query` 24/25, `locator-convenience` 22/22, `locator-misc-1` 13/13,
+`locator-misc-2` 16/17 (firefox 15/17), `locator-element-handle` 5/5,
+`locator-list` 1/1, `locator-frame` 21/22 (webkit 22/22), `locator-is-visible`
+8/8, `locator-click` 5/5, `selectors-get-by` 25/26, `selectors-text` 21/22,
+`selectors-css` 27/27, `selectors-role` 16/16, `selectors-misc` 21/21,
+`selectors-frame` 28/35.
+
+Fora dos specs: `browser_parity_test` passou a esperar que `isEditable` num
+`<button>` lance, como o upstream. `worker_console_test` ("Nao deve reportar a
+mesma mensagem duas vezes") ja falhava no commit de partida, sem relacao com
+esta rodada.
+
+### Bugs do porte corrigidos
+
+- **Parser de seletor** (`playwright_core/.../selectors.dart`): a string passa
+  pelo `parseSelector` portado do upstream (`playwright_isomorphic`) em vez do
+  parser simplificado; com isso vieram a captura `*`, `internal:chain`,
+  `internal:has/has-not/and/or` aninhados e escapados, os motores de atributo
+  `id=`, `data-testid=`, `data-test-id=`, `data-test=` (e `:light`),
+  `text:light=`, `internal:describe`, `internal:control=any-frame` e os
+  layout `left-of=`/`near=`/... Seletor invalido vira uma parte `invalid` e
+  falha na primeira consulta, como no upstream.
+- **`text=`** (injetado): usava a semantica interna; agora e a do
+  `createTextMatcher(selector, false)` do upstream (aspas casam por no de
+  texto, `cssUnquote`, `selfAndChildren` em modo estrito).
+- **Motor `role=`** publico: nao existia. Atributos lidos pelo
+  `parseAttributeSelector`, validados com as mensagens do
+  `roleSelectorEngine.ts`, `name`/`description` com os operadores de atributo.
+- **xpath** abaixo do documento: caminho absoluto virava global; agora e
+  relativo ao escopo (`div >> //span`).
+- **Captura com `nth`**: erro `Can't query n-th element in a request with the
+  capture.`; captura antes de `enter-frame` da erro.
+- **Frames**: frame dentro de composto (`or`/`and`/`has`) da o erro do
+  upstream (com a grafia de locator); prefixo de frame comum e removido do
+  seletor aninhado; `enter-frame` no inicio/fim e `any-frame` fora do inicio
+  sao rejeitados; `frameLocator` sobre algo que nao e iframe falha na hora
+  (`<iframe> was expected`); estrito ao resolver o iframe nao e mais retentado
+  ate o timeout.
+- **Locator** (`locator.dart`): `locator(Locator)`/`frameLocator.locator(Locator)`
+  (`internal:chain`), `filter(visible:)`, `describe`/`description`,
+  `allTextContents`/`allInnerTexts`, `type` (alias), `evaluate`/`evaluateAll`
+  com `arg`, `toString` no formato do upstream, checagem de mesmo frame para
+  `has`/`hasNot`/`and`/`or`.
+- **`isVisible`** passou a ser estrito, devolve false para frame ausente e
+  durante navegacao; `count`/`evaluateAll` em frame ausente dao 0/`[]`.
+- **Erros sobre o elemento** (`inputValue` fora de input, `innerText` em svg,
+  `isEditable`/`isChecked` no elemento errado, funcao da pagina que lanca)
+  falham na hora em vez de esperar o timeout (`ElementError`); o timeout traz o
+  call log `waiting for locator(...)`; seletor invalido tambem.
+- **Mensagem de strict mode** no formato do upstream: grafia de locator e
+  preview de cada elemento.
+- **`page.click/dblclick/hover/fill/press/type`** usavam `document.querySelector`
+  nativo, sem espera nem motor de seletores; agora delegam ao `mainFrame`.
+- **Clique em iframe de outra origem**: o deslocamento do dono e achado do
+  lado do pai (dentro do filho `window.frameElement` e null).
+- **Builtins sobrescritos**: o script injetado roda no mundo principal; quando a
+  pagina troca `Map`/`Set`, ele pega os de um realm limpo.
+- **`JSHandle.toString`** com o preview do upstream (`JSHandle@<div ...>`).
+
+### Skips e por que
+
+- `API ausente: playwright.selectors.register` (`count() should not throw during
+  navigation`).
+- `API ausente: ElementHandle.$/$$/$eval/$$eval/waitForSelector`: 7 testes
+  "(handle)" de `selectors-frame` e `should skip head, script and style`. Nos
+  outros specs as consultas a partir de um handle passam por um shim de teste
+  (`handleEval`) que roda o motor do porte com o handle como raiz.
+- `sem comparador de snapshot`: `should take screenshot` (`toMatchSnapshot`).
+- `sem equivalente em Dart`: RegExp com flag `v`.
+- `locator-frame` COEP/COOP: `fixme` do upstream no Firefox; no Chromium o
+  iframe de outro processo (OOPIF) nao e modelado pelo porte.
+- `should scroll into view` no Firefox: o Firefox deste ambiente reverte
+  `window.scrollTo(0, 0)` de forma assincrona, reproduzido com JS puro.
+
+### Divergencias que ficaram
+
+- `page.$eval`/`$$eval`/`$`/`$$` sao helpers do harness (o `Frame.evalOnSelector`
+  do porte espera o elemento como um locator, o upstream nao); o `page.isVisible`
+  e afins com seletor sao chamados no `mainFrame()` (a Page do porte nao os
+  tem).
+- `boundingBox`/screenshot de elemento em iframe de outra origem ainda usam o
+  `window.frameElement`, que e null ali.
+- `Frame.evalOnSelector` espera o elemento; o upstream falha na hora.

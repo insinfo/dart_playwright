@@ -692,8 +692,14 @@ class LocatorImpl extends Locator {
   /// inside a composite (`and`, `or`, `has`, ...) and no `*` capture before
   /// the last boundary.
   void _checkFrameParts() {
+    final description = _selector.description;
     void visit(List<Map<String, dynamic>> parts, bool nested) {
       for (final part in parts) {
+        if (nested && part['engine'] == 'anyFrame') {
+          throw InvalidSelectorError(
+              'frameLocator() is not allowed inside composite locators, '
+              'while querying "${asLocator(Languages.javascript, description)}"');
+        }
         if (nested && part['engine'] == 'frame') {
           throw InvalidSelectorError(
               'Frame locators are not allowed inside composite locators, '
@@ -706,6 +712,26 @@ class LocatorImpl extends Locator {
 
     visit(_selector.parts, false);
     final parts = _selector.parts;
+    // splitSelectorByFrame's rules, with upstream's messages.
+    for (var i = 0; i < parts.length; i++) {
+      if (parts[i]['engine'] == 'anyFrame' && i != 0) {
+        throw InvalidSelectorError(
+            '"any-frame" is only allowed as the first selector token, while '
+            'parsing selector $description');
+      }
+      if (parts[i]['engine'] == 'frame' &&
+          (i == 0 ||
+              parts[i - 1]['engine'] == 'frame' ||
+              parts[i - 1]['engine'] == 'anyFrame')) {
+        throw InvalidSelectorError(
+            'Selector cannot start with entering frame, select the iframe '
+            'first');
+      }
+    }
+    if (parts.isNotEmpty && parts.last['engine'] == 'frame') {
+      throw InvalidSelectorError('Selector cannot end with entering frame, '
+          'while parsing selector $description');
+    }
     final lastFrame = parts.lastIndexWhere((p) => p['engine'] == 'frame');
     if (lastFrame != -1 &&
         parts.take(lastFrame).any((p) => p['capture'] == true)) {
@@ -720,8 +746,67 @@ class LocatorImpl extends Locator {
   Future<({CoreFrame frame, List<Map<String, dynamic>> parts})> _resolveFrames(
       bool strict) async {
     _checkFrameParts();
-    final groups = _selector.splitOnFrames();
-    var frame = _frame.coreFrame;
+    if (_isAnyFrame) {
+      final matches = await _resolveAnyFrame(strict);
+      if (matches.isEmpty) {
+        throw _NotResolved('no frame has an element matching $this');
+      }
+      if (matches.length > 1) {
+        throw ElementError(
+            'frameLocator() matched elements in multiple frames, while '
+            'querying "$this"');
+      }
+      return matches.single;
+    }
+    return _resolveFramesFrom(_frame.coreFrame, _selector.parts, strict);
+  }
+
+  /// Whether the selector starts with `internal:control=any-frame`.
+  bool get _isAnyFrame =>
+      _selector.parts.isNotEmpty &&
+      _selector.parts.first['engine'] == 'anyFrame';
+
+  /// Upstream's `any-frame`: the rest of the selector is resolved starting in
+  /// every frame of the subtree, and each frame where it matches is kept.
+  Future<List<({CoreFrame frame, List<Map<String, dynamic>> parts})>>
+      _resolveAnyFrame(bool strict) async {
+    final rest = _selector.parts.sublist(1);
+    final candidates = <CoreFrame>[];
+    void collect(CoreFrame frame) {
+      candidates.add(frame);
+      for (final child in frame.childFrames) {
+        collect(child);
+      }
+    }
+
+    collect(_frame.coreFrame);
+    final result = <({CoreFrame frame, List<Map<String, dynamic>> parts})>[];
+    final seen = <CoreFrame>{};
+    for (final start in candidates) {
+      final ({CoreFrame frame, List<Map<String, dynamic>> parts}) resolved;
+      try {
+        resolved = await _resolveFramesFrom(start, rest, strict);
+      } on _NotResolved {
+        continue;
+      } on ElementError {
+        continue;
+      }
+      if (!seen.add(resolved.frame)) continue;
+      final count = await resolved.frame
+          .evaluateInjected('() => window.__pwDart.guard('
+              '() => window.__pwDart.count(${jsonEncode(resolved.parts)}))')
+          .catchError((Object _) => null);
+      final value = count is Map ? _unwrapGuard(count) : null;
+      if (value is num && value > 0) result.add(resolved);
+    }
+    return result;
+  }
+
+  Future<({CoreFrame frame, List<Map<String, dynamic>> parts})>
+      _resolveFramesFrom(CoreFrame start, List<Map<String, dynamic>> parts,
+          bool strict) async {
+    final groups = ParsedSelector(parts).splitOnFrames();
+    var frame = start;
     for (var i = 0; i < groups.length - 1; i++) {
       final group = groups[i];
       final probe = _unwrapGuard(
@@ -853,10 +938,10 @@ class LocatorImpl extends Locator {
   /// Upstream's shape for a selector the page rejected: the engine's message,
   /// then the call log naming the locator, so the selector the caller wrote
   /// is in the error even when the browser's own message leaves it out.
-  InvalidSelectorError _invalidSelector(Map map) => InvalidSelectorError(
-      '${map['message'] ?? 'invalid selector'}\n'
-      'Call log:\n'
-      '  - waiting for $this');
+  InvalidSelectorError _invalidSelector(Map map) =>
+      InvalidSelectorError('${map['message'] ?? 'invalid selector'}\n'
+          'Call log:\n'
+          '  - waiting for $this');
 
   /// The locator spelling of [parts], as upstream's messages print it.
   static String _describeParts(List<Map<String, dynamic>> parts) =>
@@ -1432,6 +1517,17 @@ class LocatorImpl extends Locator {
   @override
   Future<int> count() =>
       _call('queryCount', {'selector': _selector.description}, () async {
+        if (_isAnyFrame) {
+          _checkFrameParts();
+          var total = 0;
+          for (final match in await _resolveAnyFrame(false)) {
+            final result = await match.frame
+                .evaluateInjected('() => window.__pwDart.guard('
+                    '() => window.__pwDart.count(${jsonEncode(match.parts)}))');
+            total += (_unwrapGuard(result) as num).toInt();
+          }
+          return total;
+        }
         final ({CoreFrame frame, List<Map<String, dynamic>> parts}) resolved;
         try {
           resolved = await _resolveFrames(false);

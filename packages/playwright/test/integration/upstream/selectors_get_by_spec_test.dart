@@ -56,8 +56,7 @@ void main() {
       await expectLocator(page.getByTestId('Hello')).toHaveCount(2);
       await expectLocator(page.getByTestId('Hello'))
           .toHaveText(['first', 'second']);
-      await expectLocator(page.mainFrame().getByTestId('Hello'))
-          .toHaveCount(2);
+      await expectLocator(page.mainFrame().getByTestId('Hello')).toHaveCount(2);
       await expectLocator(page.locator('section').getByTestId('Hello'))
           .toHaveCount(2);
     });
@@ -115,10 +114,7 @@ void main() {
       expect(
           await page.getByLabel('Name').evaluate('e => e.nodeName'), 'INPUT');
       expect(
-          await page
-              .mainFrame()
-              .getByLabel('Name')
-              .evaluate('e => e.nodeName'),
+          await page.mainFrame().getByLabel('Name').evaluate('e => e.nodeName'),
           'INPUT');
       expect(
           await page
@@ -145,15 +141,15 @@ void main() {
               page.getByLabel(RegExp(r'Last\s+name', caseSensitive: false)))
           .toHaveAttribute('id', 'target');
 
-      expect(await page.getByLabel('Last', exact: true).elementHandles(),
-          isEmpty);
+      expect(
+          await page.getByLabel('Last', exact: true).elementHandles(), isEmpty);
       expect(await page.getByLabel('last name', exact: true).elementHandles(),
           isEmpty);
-      expect(await page.getByLabel('Name', exact: true).elementHandles(),
-          isEmpty);
+      expect(
+          await page.getByLabel('Name', exact: true).elementHandles(), isEmpty);
       expect(await page.getByLabel('what?').elementHandles(), isEmpty);
-      expect(await page.getByLabel(RegExp('last name')).elementHandles(),
-          isEmpty);
+      expect(
+          await page.getByLabel(RegExp('last name')).elementHandles(), isEmpty);
     });
 
     test('getByLabel should work with multiply-labelled input', () async {
@@ -205,8 +201,8 @@ void main() {
     test('getByLabel should ignore empty aria-label', () async {
       await t.page.setContent(
           '<label for=target>Last Name</label><input id=target type=text aria-label>');
-      expect(await t.page.getByLabel('Last Name').evaluate('e => e.id'),
-          'target');
+      expect(
+          await t.page.getByLabel('Last Name').evaluate('e => e.id'), 'target');
     });
 
     test('getByLabel should prioritize aria-labelledby over aria-label',
@@ -351,8 +347,7 @@ world</label><input id=control />''');
           ['<a href="https://playwright.dev">he llo 56</a>']);
       expect(await _outer(page.getByRole('button', name: 'issues')), isEmpty);
 
-      expect(
-          await _outer(page.getByRole('link', name: 'sues', exact: true)),
+      expect(await _outer(page.getByRole('link', name: 'sues', exact: true)),
           isEmpty);
       expect(
           await _outer(
@@ -365,7 +360,8 @@ world</label><input id=control />''');
       // JS 'Click \me' is 'Click me'; 'Click \\me' and 'Click \\\me' are
       // 'Click \me'; 'Click \\\\me' is 'Click \\me'.
       expect(
-          await _outer(page.getByRole('button', name: r'Click \me', exact: true)),
+          await _outer(
+              page.getByRole('button', name: r'Click \me', exact: true)),
           isEmpty);
       expect(
           await _outer(

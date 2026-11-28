@@ -92,8 +92,8 @@ void main() {
       expect(await handleEval(root3, 'text=root3', text), 'Hello from root3');
       expect(await handleEval(root3, 'css=[attr*="value"]', text),
           'Hello from root3 #2');
-      expect(await handleEval(root3, 'css:light=[attr*="value"]', text),
-          isNull);
+      expect(
+          await handleEval(root3, 'css:light=[attr*="value"]', text), isNull);
     });
 
     test('should work with > combinator and spaces', () async {
@@ -141,13 +141,14 @@ void main() {
     });
 
     test('should keep dom order with comma separated list', () async {
-      await t.page
-          .setContent('<section><span><div><x></x><y></y></div></span></section>');
+      await t.page.setContent(
+          '<section><span><div><x></x><y></y></div></span></section>');
       expect(await t.$$eval('css=span,div', names), 'SPAN,DIV');
       expect(await t.$$eval('css=div,span', names), 'SPAN,DIV');
       expect(await t.$$eval('css=span div, div', names), 'DIV');
       expect(await t.$$eval('*css=section >> css=div,span', names), 'SECTION');
-      expect(await t.$$eval('css=section >> *css=div >> css=x,y', names), 'DIV');
+      expect(
+          await t.$$eval('css=section >> *css=div >> css=x,y', names), 'DIV');
       expect(await t.$$eval('css=section >> *css=div,span >> css=x,y', names),
           'SPAN,DIV');
       expect(await t.$$eval('css=section >> *css=div,span >> css=y', names),
@@ -155,8 +156,7 @@ void main() {
     });
 
     test('should return multiple captures for the same node', () async {
-      await t.page
-          .setContent('<div><div><div><span></span></div></div></div>');
+      await t.page.setContent('<div><div><div><span></span></div></div></div>');
       expect(await t.$$eval('*css=div >> span', names), 'DIV,DIV,DIV');
     });
 
@@ -169,8 +169,8 @@ void main() {
 
     test('should work with comma separated list in various positions',
         () async {
-      await t.page
-          .setContent('<section><span><div><x></x><y></y></div></span></section>');
+      await t.page.setContent(
+          '<section><span><div><x></x><y></y></div></span></section>');
       expect(await t.$$eval('css=span,div >> css=x,y', names), 'X,Y');
       expect(await t.$$eval('css=span,div >> css=x', names), 'X');
       expect(await t.$$eval('css=div >> css=x,y', names), 'X,Y');
@@ -188,8 +188,7 @@ void main() {
     });
 
     test('should work with comma inside text', () async {
-      await t.page
-          .setContent('<span></span><div attr="hello,world!"></div>');
+      await t.page.setContent('<span></span><div attr="hello,world!"></div>');
       const div = '<div attr="hello,world!"></div>';
       expect(await t.$eval('css=div[attr="hello,world!"]', outer), div);
       expect(await t.$eval('css=[attr="hello,world!"]', outer), div);
@@ -203,8 +202,8 @@ void main() {
       final page = t.page;
       await page.setContent(
           '<div attr="hello world" attr2="hello-\'\'>>foo=bar[]" attr3="] span"><span></span></div>');
-      await page.evaluate(
-          "() => window['div'] = document.querySelector('div')");
+      await page
+          .evaluate("() => window['div'] = document.querySelector('div')");
       for (final selector in [
         '[attr="hello world"]',
         '[attr = "hello world"]',
@@ -231,8 +230,8 @@ void main() {
               '[attr*=hello] >> span', "e => e.parentNode === window['div']"),
           true);
       expect(
-          await t.$eval(
-              '[attr3="] span"] >> span', "e => e.parentNode === window['div']"),
+          await t.$eval('[attr3="] span"] >> span',
+              "e => e.parentNode === window['div']"),
           true);
     });
 
@@ -330,7 +329,8 @@ void main() {
           ['span4']);
       expect(await t.$$eval('css=span:nth-last-child(1 of .foo)', texts),
           ['span5']);
-      expect(await t.$$eval('css=span:nth-last-child(  1  )', texts), ['span6']);
+      expect(
+          await t.$$eval('css=span:nth-last-child(  1  )', texts), ['span6']);
       expect(
           await t.$$eval('css=span:nth-child(1 of .foo:nth-child(3))', texts),
           ['span3']);
@@ -491,7 +491,8 @@ void main() {
           '<section><span id=span1><span id=inner></span></span><span id=span2></span></section>');
       expect(await t.$$eval('#span1 >> span:not(:has(:scope > div))', ids),
           ['inner']);
-      expect(await t.$$eval('#span1 >> #inner,:scope', ids), ['span1', 'inner']);
+      expect(
+          await t.$$eval('#span1 >> #inner,:scope', ids), ['span1', 'inner']);
       expect(await t.$$eval('#span1 >> span,:scope', ids), ['span1', 'inner']);
       expect(await t.$$eval('#span1 >> span:not(:scope)', ids), ['inner']);
     });
