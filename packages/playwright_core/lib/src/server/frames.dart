@@ -43,12 +43,30 @@ class CoreFrame {
 
   void markDetached() {
     _detached = true;
+    if (!_detachedSignal.isCompleted) _detachedSignal.complete();
     _emitter.emit('detached');
+  }
+
+  final Completer<void> _detachedSignal = Completer<void>();
+
+  /// Runs [operation], failing it with upstream's `Frame was detached` as
+  /// soon as the frame goes away: an evaluation waiting on a promise, or on
+  /// an execution context the frame will never get, would otherwise hang.
+  Future<T> raceWithDetach<T>(Future<T> operation) {
+    if (_detached) {
+      operation.ignore();
+      return Future<T>.error(PlaywrightException('Frame was detached'));
+    }
+    return Future.any<T>([
+      operation,
+      _detachedSignal.future.then<T>(
+          (_) => throw PlaywrightException('Frame was detached')),
+    ]);
   }
 
   /// Evaluates [expression] in this frame's own execution context.
   Future<dynamic> evaluate(String expression) =>
-      page.evaluateInFrame(this, expression);
+      raceWithDetach(page.evaluateInFrame(this, expression));
 
   /// Evaluates [expression] in this frame, returning a handle.
   Future<CoreJSHandle> evaluateHandle(String expression) =>
@@ -56,12 +74,12 @@ class CoreFrame {
 
   /// Evaluates [expression] with the selector engine installed in this frame.
   Future<dynamic> evaluateInjected(String expression) =>
-      page.evaluateInjected(this, expression);
+      raceWithDetach(page.evaluateInjected(this, expression));
 
   /// Evaluates [expression] with the selector engine installed, returning a
   /// handle.
   Future<CoreJSHandle> evaluateHandleInjected(String expression) =>
-      page.evaluateHandleInjected(this, expression);
+      raceWithDetach(page.evaluateHandleInjected(this, expression));
 
   /// Navigates this frame to [url].
   Future<void> goto(String url,
@@ -76,7 +94,16 @@ class CoreFrame {
 
   /// The frame's full HTML.
   Future<String> content() async {
-    final result = await evaluate('document.documentElement.outerHTML');
+    final dynamic result;
+    try {
+      result = await evaluate(kContentExpression);
+    } catch (error) {
+      if (isExecutionContextGone(error)) {
+        throw PlaywrightException('Unable to retrieve content because the '
+            'page is navigating and changing the content.');
+      }
+      rethrow;
+    }
     return result?.toString() ?? '';
   }
 

@@ -389,7 +389,9 @@ bool isFunctionExpression(String expression) {
   final trimmed = expression.trim();
   return trimmed.startsWith('function') ||
       trimmed.startsWith('async function') ||
-      RegExp(r'^(?:async\s+)?(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*=>')
+      // The parameter list holds no parenthesis: `(() => 1)()` is a call of
+      // an arrow, not an arrow itself.
+      RegExp(r'^(?:async\s+)?(?:\([^()]*\)|[A-Za-z_$][\w$]*)\s*=>')
           .hasMatch(trimmed);
 }
 
@@ -1092,20 +1094,65 @@ mixin CorePageContentHelpers {
   }
 }
 
+/// frames.ts#content: the doctype, when there is one, and the root element.
+const String kContentExpression = '''(() => {
+  let retVal = '';
+  if (document.doctype)
+    retVal = new XMLSerializer().serializeToString(document.doctype);
+  if (document.documentElement)
+    retVal += document.documentElement.outerHTML;
+  return retVal;
+})()''';
+
+/// Whether [error] is the engine telling us the document the evaluation ran
+/// in went away (a navigation, a reload): upstream re-runs the poll in the
+/// new document instead of failing.
+bool isExecutionContextGone(Object error) {
+  final message = '$error';
+  return message.contains('Execution context was destroyed') ||
+      message.contains('Cannot find context with specified id') ||
+      message.contains('Failed to find execution context') ||
+      message.contains('Inspected target navigated or closed') ||
+      message.contains('Cannot find default execution context') ||
+      message.contains('Execution context is not available') ||
+      message.contains('context was destroyed') ||
+      // WebKit, for an object that belonged to the document that went away.
+      message.contains('Missing injected script for given objectId');
+}
+
 /// Polls [expression] through [evaluate] until it yields a truthy value.
+///
+/// As upstream's `waitForFunction`: a [timeout] of zero waits forever, a
+/// non-positive [polling] interval is refused, an exception thrown by the
+/// predicate fails the wait at once, and a navigation that destroys the
+/// document only restarts the poll in the new one.
 Future<dynamic> pollForTruthy(
     Future<dynamic> Function(String) evaluate, String expression,
     {Duration? timeout, Duration? polling}) async {
   final effectiveTimeout = timeout ?? const Duration(seconds: 30);
   final interval = polling ?? const Duration(milliseconds: 100);
-  final deadline = DateTime.now().add(effectiveTimeout);
+  if (polling != null && interval <= Duration.zero) {
+    throw ArgumentError('Cannot poll with non-positive interval: '
+        '${interval.inMilliseconds}');
+  }
+  final deadline = effectiveTimeout == Duration.zero
+      ? null
+      : DateTime.now().add(effectiveTimeout);
   while (true) {
-    final value = await evaluate(expression);
+    dynamic value;
+    try {
+      value = await evaluate(expression);
+    } catch (error) {
+      if (!isExecutionContextGone(error)) rethrow;
+      value = null;
+    }
     final isTruthy =
         value != null && value != false && value != 0 && value != '';
     if (isTruthy) return value;
-    if (DateTime.now().isAfter(deadline)) {
-      throw TimeoutException('waitForFunction: condition not met',
+    if (deadline != null && DateTime.now().isAfter(deadline)) {
+      throw TimeoutException(
+          'Timeout ${effectiveTimeout.inMilliseconds}ms exceeded while '
+          'waiting for function',
           timeout: effectiveTimeout);
     }
     await Future.delayed(interval);
@@ -1158,10 +1205,12 @@ mixin CorePageInputHelpers {
 
   /// Taps the element [resolverJs] resolves to inside [frame].
   Future<void> tapTarget(CoreFrame frame, String resolverJs,
-      {({double x, double y})? position}) async {
-    final point =
-        await clickPointForTarget(frame, resolverJs, position: position);
-    await touchscreen.tap(point.x, point.y);
+      {({double x, double y})? position}) {
+    return mouse.exclusive(() async {
+      final point =
+          await clickPointForTarget(frame, resolverJs, position: position);
+      await touchscreen.tap(point.x, point.y);
+    });
   }
 
   /// Clicks the element [resolverJs] resolves to inside [frame].
@@ -1169,11 +1218,13 @@ mixin CorePageInputHelpers {
       {String button = 'left',
       int clickCount = 1,
       Duration? delay,
-      ({double x, double y})? position}) async {
-    final point =
-        await clickPointForTarget(frame, resolverJs, position: position);
-    await mouse.click(point.x, point.y,
-        button: button, clickCount: clickCount, delay: delay);
+      ({double x, double y})? position}) {
+    return mouse.exclusive(() async {
+      final point =
+          await clickPointForTarget(frame, resolverJs, position: position);
+      await mouse.click(point.x, point.y,
+          button: button, clickCount: clickCount, delay: delay);
+    });
   }
 
   /// Double-clicks the element [resolverJs] resolves to inside [frame].
@@ -1186,10 +1237,12 @@ mixin CorePageInputHelpers {
 
   /// Hovers the element [resolverJs] resolves to inside [frame].
   Future<void> hoverTarget(CoreFrame frame, String resolverJs,
-      {({double x, double y})? position}) async {
-    final point =
-        await clickPointForTarget(frame, resolverJs, position: position);
-    await mouse.move(point.x, point.y);
+      {({double x, double y})? position}) {
+    return mouse.exclusive(() async {
+      final point =
+          await clickPointForTarget(frame, resolverJs, position: position);
+      await mouse.move(point.x, point.y);
+    });
   }
 
   /// Clicks [selector] in the main frame.
@@ -1265,12 +1318,11 @@ mixin CorePageInputHelpers {
     final result = await evaluateInjected(frame, '''
       () => {
         const el = $resolverJs;
-        if (!el) throw new Error('Element not found');
-        el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
-        const rect = el.getBoundingClientRect();
-        const offset = $offset;
-        let x = offset ? rect.x + offset.x : rect.x + rect.width / 2;
-        let y = offset ? rect.y + offset.y : rect.y + rect.height / 2;
+        if (!el || !el.isConnected) throw new Error('Element is not attached to the DOM');
+        const point = window.__pwDart.clickablePoint(el, $offset);
+        if (point.error) throw new Error(point.error);
+        let x = point.x;
+        let y = point.y;
         let win = el.ownerDocument.defaultView;
         while (win && win !== win.parent) {
           let owner = null;
@@ -1381,7 +1433,12 @@ mixin CorePageInputHelpers {
           if (!el) throw new Error('Element not found');
           el.focus();
           $afterFocusJs
-          return el.ownerDocument.activeElement === el;
+          if (el.ownerDocument.activeElement === el) return true;
+          // An element that cannot take focus never will: as upstream's
+          // focusNode, the focus stays where it was and there is no retry.
+          const focusable = el.tabIndex >= 0 || el.hasAttribute('tabindex') ||
+              el.isContentEditable;
+          return !focusable;
         }
       ''');
       if (focused == true) return;

@@ -506,9 +506,11 @@ function hitTargetAt(element, point) {
       break;
   }
 
+  // The composed tree first, as the browser hit-tests: an element slotted
+  // into a shadow button belongs to that button.
   let cursor = hitElement;
   while (cursor && cursor !== element)
-    cursor = parentElementOrShadowHost(cursor);
+    cursor = cursor.assignedSlot || parentElementOrShadowHost(cursor);
   if (cursor === element)
     return null;
 
@@ -537,16 +539,125 @@ function describeNodeBriefly(node) {
   return text ? '<' + description + '> "' + text + '"' : '<' + description + '>';
 }
 
-// The viewport point an action on this element would aim at: the centre of
-// its box, or `position` measured from its top-left corner. Mirrors what the
-// Dart side computes in clickPointForTarget, before the walk up through any
-// owning iframes.
+// The size of the viewport the element lives in. `innerWidth` can be
+// redefined by the page, so the layout viewport of the document wins.
+function viewportSize(doc) {
+  const win = doc.defaultView;
+  const root = doc.documentElement;
+  const vv = win.visualViewport;
+  const width = Math.max(root ? root.clientWidth : 0, vv ? vv.width : 0);
+  const height = Math.max(root ? root.clientHeight : 0, vv ? vv.height : 0);
+  return { width, height };
+}
+
+// Brings `point` (in the element's border-box coordinates) into view: the
+// element is centred first, then every scrolling ancestor and the window are
+// nudged until the point itself is visible. Upstream asks the engine to
+// scroll a 1x1 rect at the offset (DOM.scrollIntoViewIfNeeded with a rect).
+const scrollAttempts = new WeakMap();
+const kScrollAlignments = [null, 'end', 'center', 'start'];
+
+// A text node has no boxes of its own API; a range over it does.
+function nodeRects(node) {
+  if (node.nodeType === 1)
+    return Array.from(node.getClientRects());
+  const range = (node.ownerDocument || document).createRange();
+  range.selectNodeContents(node);
+  return Array.from(range.getClientRects());
+}
+
+function nodeBox(node) {
+  if (node.nodeType === 1)
+    return node.getBoundingClientRect();
+  const range = (node.ownerDocument || document).createRange();
+  range.selectNodeContents(node);
+  return range.getBoundingClientRect();
+}
+
+function scrollPointIntoView(node, offset) {
+  const element = node.nodeType === 1 ? node : node.parentElement;
+  const alignment = kScrollAlignments[(scrollAttempts.get(element) || 0) % kScrollAlignments.length];
+  if (alignment) {
+    element.scrollIntoView({ block: alignment, inline: alignment, behavior: 'instant' });
+  } else {
+    // Only when needed, as DOM.scrollIntoViewIfNeeded: an element already in
+    // view stays where it is.
+    const r = element.getBoundingClientRect();
+    const viewport = viewportSize(element.ownerDocument);
+    if (r.top < 0 || r.left < 0 || r.bottom > viewport.height || r.right > viewport.width)
+      element.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+  }
+  if (!offset)
+    return;
+  const pointNow = () => {
+    const r = nodeBox(node);
+    return { x: r.left + offset.x, y: r.top + offset.y };
+  };
+  for (let a = element.parentElement; a; a = a.parentElement) {
+    if (a === element.ownerDocument.body || a === element.ownerDocument.documentElement)
+      break;
+    if (a.scrollHeight <= a.clientHeight && a.scrollWidth <= a.clientWidth)
+      continue;
+    const style = a.ownerDocument.defaultView.getComputedStyle(a);
+    if (!/(auto|scroll|overlay)/.test(style.overflow + style.overflowX + style.overflowY))
+      continue;
+    const ar = a.getBoundingClientRect();
+    const left = ar.left + a.clientLeft, top = ar.top + a.clientTop;
+    const p = pointNow();
+    if (p.x < left || p.x >= left + a.clientWidth || p.y < top || p.y >= top + a.clientHeight)
+      a.scrollBy({ left: p.x - (left + a.clientWidth / 2), top: p.y - (top + a.clientHeight / 2), behavior: 'instant' });
+  }
+  const win = element.ownerDocument.defaultView;
+  const viewport = viewportSize(element.ownerDocument);
+  const p = pointNow();
+  if (p.x < 0 || p.x >= viewport.width || p.y < 0 || p.y >= viewport.height)
+    win.scrollBy({ left: p.x - viewport.width / 2, top: p.y - viewport.height / 2, behavior: 'instant' });
+}
+
+// Ports dom.ts#_clickablePoint/_offsetPoint: the point an action on this
+// element aims at, in its own frame's viewport.
+//
+// With `position` it is that offset from the padding box (upstream adds the
+// border to the border-box origin). Without it, it is the centre of the first
+// of the element's boxes that is still visible once clipped to the viewport:
+// a link that wraps over two lines is clicked on its first line, not in the
+// gap between the two. Returns `{ error }` when there is no such point.
+function clickablePoint(element, position) {
+  scrollPointIntoView(element, position || null);
+  if (position) {
+    const rect = nodeBox(element);
+    let borderLeft = 0, borderTop = 0;
+    if (element.nodeType === 1) {
+      const style = element.ownerDocument.defaultView.getComputedStyle(element);
+      borderLeft = parseFloat(style.borderLeftWidth) || 0;
+      borderTop = parseFloat(style.borderTopWidth) || 0;
+    }
+    return { x: rect.left + borderLeft + position.x, y: rect.top + borderTop + position.y };
+  }
+  const rects = nodeRects(element);
+  if (!rects.length)
+    return { error: 'Element is not visible' };
+  const viewport = viewportSize(element.ownerDocument);
+  for (const r of rects) {
+    const left = Math.max(r.left, 0);
+    const top = Math.max(r.top, 0);
+    const right = Math.min(r.right, viewport.width);
+    const bottom = Math.min(r.bottom, viewport.height);
+    if ((right - left) * (bottom - top) > 0.99)
+      return { x: (left + right) / 2, y: (top + bottom) / 2 };
+  }
+  // A box with no area that still sits inside the viewport (a zero-sized
+  // input) is aimed at directly; one outside of it is not reachable.
+  const r = rects[0];
+  if (r.width * r.height <= 0.99 && r.left >= 0 && r.top >= 0 && r.left <= viewport.width && r.top <= viewport.height)
+    return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+  return { error: 'Element is outside of the viewport' };
+}
+
+// The point the hit-target check tests; null when there is none yet.
 function actionPointFor(element, position) {
-  element.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
-  const rect = element.getBoundingClientRect();
-  if (position)
-    return { x: rect.left + position.x, y: rect.top + position.y };
-  return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+  const point = clickablePoint(element, position);
+  return point.error ? null : point;
 }
 
 // Returns the name of the first state the element does not satisfy, or null.
@@ -561,13 +672,23 @@ function checkStates(node, states, options) {
       continue;
     }
     if (state === 'receivesEvents') {
-      const element = retarget(node, 'no-follow-label');
-      if (!element || !element.isConnected)
+      // As dom.ts: the point is computed on the node itself, and the hit
+      // must land on it or on the button/link it belongs to.
+      const target = node;
+      const element = retarget(node, 'button-link');
+      if (!target || !element || !element.isConnected)
         return 'attached';
-      const point = actionPointFor(element, options && options.position);
+      const point = actionPointFor(target, options && options.position);
+      if (!point)
+        return 'inviewport';
       const blocker = hitTargetAt(element, point);
-      if (blocker)
+      if (blocker) {
+        // dom.ts#_retryPointerAction: a sticky header can sit right where the
+        // default scroll puts the element, so each retry scrolls it to a
+        // different edge.
+        scrollAttempts.set(target, (scrollAttempts.get(target) || 0) + 1);
         return 'receivesEvents:' + blocker;
+      }
       continue;
     }
     const result = elementState(node, state);
@@ -685,6 +806,67 @@ function selectOptions(node, optionsToSelect) {
   select.dispatchEvent(newEvent(select.ownerDocument, 'input', { bubbles: true, composed: true }));
   select.dispatchEvent(newEvent(select.ownerDocument, 'change', { bubbles: true }));
   return selectedOptions.map(option => option.value);
+}
+
+// Ports injectedScript.ts#_eventTypes and #dispatchEvent: the event gets
+// the interface its type has in the browser (a click is a MouseEvent, a drop
+// a DragEvent), so the listener sees clientX, dataTransfer, deltaY...
+const kEventTypes = new Map([
+  ['auxclick', 'mouse'], ['click', 'mouse'], ['dblclick', 'mouse'], ['mousedown', 'mouse'],
+  ['mouseeenter', 'mouse'], ['mouseleave', 'mouse'], ['mousemove', 'mouse'], ['mouseout', 'mouse'],
+  ['mouseover', 'mouse'], ['mouseup', 'mouse'], ['mousewheel', 'mouse'],
+  ['keydown', 'keyboard'], ['keyup', 'keyboard'], ['keypress', 'keyboard'], ['textInput', 'keyboard'],
+  ['touchstart', 'touch'], ['touchmove', 'touch'], ['touchend', 'touch'], ['touchcancel', 'touch'],
+  ['pointerover', 'pointer'], ['pointerout', 'pointer'], ['pointerenter', 'pointer'], ['pointerleave', 'pointer'],
+  ['pointerdown', 'pointer'], ['pointerup', 'pointer'], ['pointermove', 'pointer'], ['pointercancel', 'pointer'],
+  ['gotpointercapture', 'pointer'], ['lostpointercapture', 'pointer'],
+  ['focus', 'focus'], ['blur', 'focus'],
+  ['drag', 'drag'], ['dragstart', 'drag'], ['dragend', 'drag'], ['dragover', 'drag'],
+  ['dragenter', 'drag'], ['dragleave', 'drag'], ['dragexit', 'drag'], ['drop', 'drag'],
+  ['wheel', 'wheel'],
+  ['deviceorientation', 'deviceorientation'], ['deviceorientationabsolute', 'deviceorientation'],
+  ['devicemotion', 'devicemotion'],
+]);
+
+function dispatchEventOn(node, type, eventInitObj) {
+  let event;
+  const eventInit = Object.assign({ bubbles: true, cancelable: true, composed: true }, eventInitObj);
+  const doc = node.ownerDocument || document;
+  const win = doc.defaultView || window;
+  switch (kEventTypes.get(type)) {
+    case 'mouse': event = new win.MouseEvent(type, eventInit); break;
+    case 'keyboard': event = new win.KeyboardEvent(type, eventInit); break;
+    case 'touch': {
+      const toTouch = t => t instanceof win.Touch ? t : new win.Touch(Object.assign({}, t, { target: t.target || node }));
+      if (eventInit.touches) eventInit.touches = eventInit.touches.map(toTouch);
+      if (eventInit.targetTouches) eventInit.targetTouches = eventInit.targetTouches.map(toTouch);
+      if (eventInit.changedTouches) eventInit.changedTouches = eventInit.changedTouches.map(toTouch);
+      event = new win.TouchEvent(type, eventInit);
+      break;
+    }
+    case 'pointer': event = new win.PointerEvent(type, eventInit); break;
+    case 'focus': event = new win.FocusEvent(type, eventInit); break;
+    case 'drag': event = new win.DragEvent(type, eventInit); break;
+    case 'wheel': event = new win.WheelEvent(type, eventInit); break;
+    case 'deviceorientation':
+      try {
+        event = new win.DeviceOrientationEvent(type, eventInit);
+      } catch (e) {
+        event = doc.createEvent('DeviceOrientationEvent');
+        event.initDeviceOrientationEvent(type, eventInit.bubbles, eventInit.cancelable, eventInit.alpha, eventInit.beta, eventInit.gamma, eventInit.absolute);
+      }
+      break;
+    case 'devicemotion':
+      try {
+        event = new win.DeviceMotionEvent(type, eventInit);
+      } catch (e) {
+        event = doc.createEvent('DeviceMotionEvent');
+        event.initDeviceMotionEvent(type, eventInit.bubbles, eventInit.cancelable, eventInit.acceleration, eventInit.accelerationIncludingGravity, eventInit.rotationRate, eventInit.interval);
+      }
+      break;
+    default: event = newEvent(doc, type, eventInit); break;
+  }
+  node.dispatchEvent(event);
 }
 
 // Ports injectedScript.ts#selectText.
@@ -1336,9 +1518,11 @@ window.__pwDart = {
   retarget,
   elementState,
   checkStates,
+  clickablePoint,
   fill,
   selectText,
   selectOptions,
+  dispatchEvent: dispatchEventOn,
   fatalError,
   hitTargetAt,
 

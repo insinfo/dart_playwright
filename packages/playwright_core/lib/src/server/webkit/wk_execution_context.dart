@@ -34,6 +34,8 @@ class WkExecutionContext implements CoreExecutionContext {
     final result = await session.sendToTarget('Runtime.evaluate', {
       'expression': expression,
       'returnByValue': false,
+      // wkExecutionContext.ts: as a user gesture, like the other engines.
+      'emulateUserGesture': true,
       if (executionContextId != null) 'contextId': executionContextId,
     });
     _checkThrown(result);
@@ -55,10 +57,24 @@ class WkExecutionContext implements CoreExecutionContext {
     final result = await session.sendToTarget('Runtime.evaluate', {
       'expression': expression,
       'returnByValue': false,
+      'emulateUserGesture': true,
       if (executionContextId != null) 'contextId': executionContextId,
     });
     _checkThrown(result);
-    return createHandle(result['result'] as Map<String, dynamic>);
+    final remote = result['result'] as Map<String, dynamic>;
+    final objectId = remote['objectId'] as String?;
+    if (objectId == null) return createHandle(remote);
+    // Same trick as [rawEvaluate]: Runtime.evaluate does not settle a
+    // promise, so an async function would hand back the promise itself
+    // instead of the element it resolves to.
+    final settled = await session.sendToTarget('Runtime.callFunctionOn', {
+      'functionDeclaration': '(function() { return this; })',
+      'objectId': objectId,
+      'returnByValue': false,
+      'awaitPromise': true,
+    });
+    _checkThrown(settled);
+    return createHandle(settled['result'] as Map<String, dynamic>);
   }
 
   CoreJSHandle createHandle(Map<String, dynamic> remoteObject) {

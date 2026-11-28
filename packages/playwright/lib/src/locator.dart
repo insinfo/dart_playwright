@@ -533,6 +533,11 @@ class LocatorImpl extends Locator {
     final deadline = DateTime.now().add(timeout);
     Object? lastReason;
     while (true) {
+      // A detached frame will never resolve anything; upstream rejects the
+      // wait with this message instead of running out the clock.
+      if (_frame.coreFrame.isDetached) {
+        throw PlaywrightException('Frame was detached');
+      }
       try {
         return await attempt();
       } on StrictModeViolation {
@@ -597,6 +602,9 @@ class LocatorImpl extends Locator {
         final state = '${map['state']}';
         // The hit-target check reports what is in the way, so the timeout can
         // name the overlay instead of just saying "not actionable".
+        if (state == 'inviewport') {
+          throw _NotResolved('element is outside of the viewport');
+        }
         if (state.startsWith('receivesEvents:')) {
           throw _NotResolved('element does not receive pointer events: '
               '${state.substring('receivesEvents:'.length)} intercepts them');
@@ -1179,8 +1187,7 @@ class LocatorImpl extends Locator {
           () async {
         final init = jsonEncode(eventInit ?? const <String, dynamic>{});
         await _run('''
-        const init = Object.assign({ bubbles: true, cancelable: true, composed: true }, $init);
-        el.dispatchEvent(new (window.Event)(${jsonEncode(type)}, init));
+        window.__pwDart.dispatchEvent(el, ${jsonEncode(type)}, $init);
       ''', timeout: timeout, strict: strict);
       });
 
@@ -1197,8 +1204,10 @@ class LocatorImpl extends Locator {
   @override
   Future<String> innerText({Duration? timeout, bool strict = true}) =>
       _call('innerText', {'selector': _selector.description}, () async {
-        final result = await _run('return el.innerText;',
-            timeout: timeout, strict: strict);
+        final result = await _run('''
+          if (el.namespaceURI !== 'http://www.w3.org/1999/xhtml')
+            throw window.__pwDart.fatalError('Node is not an HTMLElement');
+          return el.innerText;''', timeout: timeout, strict: strict);
         return result?.toString() ?? '';
       });
 
@@ -1214,7 +1223,11 @@ class LocatorImpl extends Locator {
   Future<String> inputValue({Duration? timeout, bool strict = true}) =>
       _call('inputValue', {'selector': _selector.description}, () async {
         final result = await _run(
-            "const t = window.__pwDart.retarget(el, 'follow-label'); return t.value;",
+            "const t = window.__pwDart.retarget(el, 'follow-label'); "
+            "if (!t || !['INPUT', 'TEXTAREA', 'SELECT'].includes(t.nodeName)) "
+            "throw window.__pwDart.fatalError("
+            "'Node is not an <input>, <textarea> or <select> element'); "
+            'return t.value;',
             timeout: timeout,
             strict: strict);
         return result?.toString() ?? '';

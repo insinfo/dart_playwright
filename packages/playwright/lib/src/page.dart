@@ -32,6 +32,8 @@ import 'package:playwright_isomorphic/playwright_isomorphic.dart'
     show constructURLBasedOnBaseURL, urlMatchesEqual;
 import 'instrumented.dart';
 import 'package:playwright_core/src/accessibility.dart';
+import 'package:playwright_core/src/server/evaluation_serializer.dart'
+    show evaluateSerialized;
 
 export 'package:playwright_core/src/server/core_page.dart' show WaitUntilState;
 
@@ -896,7 +898,7 @@ class PageImpl implements Page {
       'Frame',
       'evaluateExpression',
       {'expression': expression},
-      () => _corePage.evaluate(expression));
+      () => evaluateSerialized(_corePage.evaluate, expression));
 
   @override
   Future<JSHandle> evaluateHandle(String expression) =>
@@ -1055,11 +1057,8 @@ class PageImpl implements Page {
       _mainFrame.fill(selector, text);
 
   @override
-  Future<String> content() => _call('Frame', 'content', const {}, () async {
-        final result = await _corePage
-            .evaluate('() => document.documentElement.outerHTML');
-        return result.toString();
-      });
+  Future<String> content() => _call(
+      'Frame', 'content', const {}, () => _corePage.mainFrame.content());
 
   @override
   Future<String> url() async {

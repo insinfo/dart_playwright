@@ -379,6 +379,11 @@ class CrPage extends EventEmitter
       session.send('Network.enable') as Future<dynamic>,
       session.send('Log.enable') as Future<dynamic>,
       session.send('Accessibility.enable') as Future<dynamic>,
+      // crPage.ts:553: every page behaves as the focused one. Without it a
+      // page left behind a popup is a background tab, and Chromium delays
+      // its input until the tab would paint again (seconds per click).
+      session.send('Emulation.setFocusEmulationEnabled', {'enabled': true})
+          as Future<dynamic>,
     ]);
     // Chromium only emits Page.frameAttached/frameNavigated for frames
     // created after Page.enable. The main frame predates it, so seed the

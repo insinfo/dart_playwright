@@ -26,6 +26,9 @@ class CrExecutionContext implements CoreExecutionContext {
       'expression': expression,
       'returnByValue': true,
       'awaitPromise': true,
+      // crExecutionContext.ts: evaluations run as a user gesture, so that
+      // execCommand('copy'), fullscreen or popups behave as from a click.
+      'userGesture': true,
     };
     if (executionContextId != null) params['contextId'] = executionContextId;
 

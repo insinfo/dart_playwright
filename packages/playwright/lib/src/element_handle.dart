@@ -1,5 +1,7 @@
 import 'dart:convert';
 
+import 'package:playwright_protocol/playwright_protocol.dart'
+    show PlaywrightException, TimeoutException;
 import 'package:playwright_core/src/server/core_element_handle.dart';
 
 import 'frame.dart';
@@ -69,16 +71,22 @@ class ElementHandleImpl extends JSHandleImpl implements ElementHandle {
   Future<String> textContent() => _coreElementHandle.textContent();
 
   @override
-  Future<String> innerText() async =>
-      (await evaluate('(el) => el.innerText'))?.toString() ?? '';
+  Future<String> innerText() async => (await evaluate('''(el) => {
+        if (el.namespaceURI !== 'http://www.w3.org/1999/xhtml')
+          throw new Error('Node is not an HTMLElement');
+        return el.innerText;
+      }'''))?.toString() ?? '';
 
   @override
   Future<String> innerHTML() async =>
       (await evaluate('(el) => el.innerHTML'))?.toString() ?? '';
 
   @override
-  Future<String> inputValue() async =>
-      (await evaluate('(el) => el.value'))?.toString() ?? '';
+  Future<String> inputValue() async => (await evaluate('''(el) => {
+        if (!['INPUT', 'TEXTAREA', 'SELECT'].includes(el.nodeName))
+          throw new Error('Node is not an <input>, <textarea> or <select> element');
+        return el.value;
+      }'''))?.toString() ?? '';
 
   @override
   Future<String?> getAttribute(String name) async {
@@ -87,14 +95,112 @@ class ElementHandleImpl extends JSHandleImpl implements ElementHandle {
     return result as String?;
   }
 
-  @override
-  Future<void> click() => _coreElementHandle.click();
+  static int _nextToken = 0;
+
+  /// Runs [body] with a JS expression that evaluates to this element inside
+  /// its frame.
+  ///
+  /// The engine-level input helpers take a resolver expression, as a locator
+  /// hands them; a handle has no selector, so the element is parked in a
+  /// page-side map for the duration of the action and the expression reads it
+  /// back from there.
+  Future<T> _withResolver<T>(Future<T> Function(String resolver) body) async {
+    final token = ++_nextToken;
+    await evaluate('(el) => { (window.__pwHandles = window.__pwHandles || '
+        'new Map()).set($token, el); }');
+    try {
+      return await body(
+          '(window.__pwHandles && window.__pwHandles.get($token))');
+    } finally {
+      await evaluate('(el) => { window.__pwHandles && '
+              'window.__pwHandles.delete($token); }')
+          .catchError((Object _) => null);
+    }
+  }
+
+  /// Upstream's ElementHandle._retryAction for a handle: waits for [states],
+  /// failing at once when the element is gone, since a handle cannot be
+  /// re-resolved the way a selector can.
+  Future<void> _waitForStates(String resolver, List<String> states,
+      {Duration timeout = const Duration(seconds: 30)}) async {
+    final frame = _frame!.coreFrame;
+    final deadline = DateTime.now().add(timeout);
+    Object? last;
+    while (true) {
+      final result = await frame.evaluateInjected('''
+        () => {
+          const el = $resolver;
+          if (!el || !el.isConnected) return 'error:notconnected';
+          return window.__pwDart.checkStates(el, ${jsonEncode(states)});
+        }
+      ''');
+      if (result == null) return;
+      if (result == 'error:notconnected' || result == 'attached') {
+        throw PlaywrightException('Element is not attached to the DOM');
+      }
+      last = result;
+      if (!DateTime.now().isBefore(deadline)) {
+        throw TimeoutException(
+            'Timeout ${timeout.inMilliseconds}ms exceeded: element is not '
+            '$last',
+            timeout: timeout);
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
+  }
 
   @override
-  Future<void> fill(String value) => _coreElementHandle.fill(value);
+  Future<void> click() async {
+    final frame = _frame;
+    if (frame == null) return _coreElementHandle.click();
+    await _withResolver((resolver) async {
+      await _waitForStates(
+          resolver, const ['visible', 'stable', 'enabled', 'receivesEvents']);
+      await frame.coreFrame.page.clickTarget(frame.coreFrame, resolver);
+    });
+  }
 
   @override
-  Future<void> focus() => _coreElementHandle.focus();
+  Future<void> fill(String value) async {
+    final frame = _frame;
+    if (frame == null) return _coreElementHandle.fill(value);
+    await _withResolver((resolver) async {
+      await _waitForStates(resolver, const ['visible', 'enabled', 'editable']);
+      final result = await frame.coreFrame.evaluateInjected('''
+        () => {
+          try {
+            return { value: window.__pwDart.fill($resolver, ${jsonEncode(value)}) };
+          } catch (e) {
+            return { error: e.message };
+          }
+        }
+      ''') as Map;
+      if (result['error'] != null) {
+        throw PlaywrightException('${result['error']}');
+      }
+      if (result['value'] != 'needsinput') return;
+      final page = frame.coreFrame.page;
+      if (value.isNotEmpty) {
+        await page.keyboard.insertText(value);
+      } else {
+        await page.keyboard.press('Delete');
+      }
+    });
+  }
+
+  @override
+  Future<void> focus() async {
+    final frame = _frame;
+    if (frame == null) return _coreElementHandle.focus();
+    await _withResolver((resolver) async {
+      final connected = await frame.coreFrame.evaluateInjected(
+          '() => { const el = $resolver; return !!el && el.isConnected; }');
+      if (connected != true) {
+        throw PlaywrightException('Element is not attached to the DOM');
+      }
+      await frame.coreFrame.page.focusTarget(frame.coreFrame, resolver);
+    });
+  }
 
   @override
   Future<void> scrollIntoViewIfNeeded() async {
@@ -104,10 +210,27 @@ class ElementHandleImpl extends JSHandleImpl implements ElementHandle {
 
   @override
   Future<BoundingBox?> boundingBox() async {
+    // Upstream answers from the protocol: null for an element with no
+    // boxes (display: none), and the top-level viewport as the origin, so a
+    // box inside an iframe is shifted by every owning iframe's content box.
     final result = await evaluate('''
       (el) => {
+        if (!el.isConnected || el.getClientRects().length === 0)
+          return null;
         const rect = el.getBoundingClientRect();
-        return { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
+        let x = rect.x, y = rect.y;
+        let win = el.ownerDocument.defaultView;
+        while (win && win !== win.parent) {
+          let owner = null;
+          try { owner = win.frameElement; } catch (e) { break; }
+          if (!owner) break;
+          const ownerRect = owner.getBoundingClientRect();
+          const style = owner.ownerDocument.defaultView.getComputedStyle(owner);
+          x += ownerRect.x + (parseFloat(style.borderLeftWidth) || 0) + (parseFloat(style.paddingLeft) || 0);
+          y += ownerRect.y + (parseFloat(style.borderTopWidth) || 0) + (parseFloat(style.paddingTop) || 0);
+          win = win.parent;
+        }
+        return { x, y, width: rect.width, height: rect.height };
       }
     ''');
     if (result is! Map) return null;

@@ -89,6 +89,8 @@ class CrRawMouse implements RawMouse {
       'button': button,
       'buttons': buttons,
       'modifiers': _crModifiersMask(modifiers),
+      // crInput.ts: a pressed button is a pressure of 0.5.
+      'force': buttons != 0 ? 0.5 : 0,
     });
   }
 
@@ -105,6 +107,8 @@ class CrRawMouse implements RawMouse {
       'button': button,
       'buttons': buttons,
       'modifiers': _crModifiersMask(modifiers),
+      // crInput.ts: a pressed button is a pressure of 0.5.
+      'force': buttons != 0 ? 0.5 : 0,
       'clickCount': clickCount,
     });
   }

@@ -1,3 +1,5 @@
+import 'package:playwright_core/src/server/evaluation_serializer.dart'
+    show evaluateSerialized;
 import 'package:playwright_core/src/server/core_element_handle.dart';
 import 'package:playwright_core/src/server/core_js_handle.dart';
 import 'package:playwright_core/src/server/core_page.dart';
@@ -268,7 +270,7 @@ class FrameImpl extends Frame {
 
   @override
   Future<dynamic> evaluate(String expression) =>
-      _coreFrame.evaluate(expression);
+      evaluateSerialized(_coreFrame.evaluate, expression);
 
   @override
   Future<ElementHandle?> querySelector(String selector) async {

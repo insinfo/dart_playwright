@@ -1,3 +1,5 @@
+import 'dart:async';
+
 /// Engine-level mouse event dispatch.
 ///
 /// Each engine implements this over its own protocol; [Mouse] adds the state
@@ -52,6 +54,20 @@ class Mouse {
     'right': 2,
     'middle': 4,
   };
+
+  Future<void> _lock = Future<void>.value();
+
+  /// Runs [body] with the mouse to itself.
+  ///
+  /// A click is a move, a press and a release; two clicks issued at the same
+  /// time on one page would interleave them and neither would land. Element
+  /// actions take the mouse for the whole sequence, scroll included.
+  Future<T> exclusive<T>(Future<T> Function() body) {
+    final previous = _lock;
+    final done = Completer<void>();
+    _lock = done.future;
+    return previous.then((_) => body()).whenComplete(done.complete);
+  }
 
   /// The last known x coordinate, in the top-level viewport.
   double get x => _x;
