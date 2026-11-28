@@ -39,6 +39,14 @@ const _sourceInTarget =
 
 void main() {
   pageSpecs('page-drag.spec.ts', (t) {
+    // The coordinates below are the ones upstream's `page` fixture gives, and
+    // that page lives in a 1280x720 viewport (the default of upstream's
+    // newContext). This port's newContext has no default viewport, so the
+    // page took the window's own size: 1280x720 for WebKit on macOS and
+    // Linux, but 752x480 on the Windows runner, where #target (y 200..500)
+    // no longer fits and the hover lands at y 330.
+    t.contextFactory =
+        (browser) => browser.newContext(viewport: (width: 1280, height: 720));
     Page page() => t.page;
     Frame main() => t.page.mainFrame();
     // `target.evaluateHandle(fn)` do upstream; o ElementHandle do porte nao
