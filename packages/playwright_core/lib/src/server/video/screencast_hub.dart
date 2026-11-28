@@ -59,6 +59,17 @@ class ScreencastHub {
   final List<VideoFrame> _pending = [];
   bool _everListened = false;
 
+  /// The newest frame, handed to a consumer that starts listening after the
+  /// first one did.
+  ///
+  /// [_pending] only covers the first listener. A second consumer of a page
+  /// that has stopped painting -- the video recorder of a page whose filmstrip
+  /// subscribed first, say -- would otherwise wait for a repaint that never
+  /// comes, and end up with no frame and so no video file. Upstream's
+  /// `Screencast.addClient` delivers its `_lastFrame` to a new client for the
+  /// same reason.
+  VideoFrame? _lastFrame;
+
   /// Ceiling on [_pending], so a screencast nobody ever listens to cannot
   /// grow without bound. Two seconds of a busy page at 30 fps.
   static const int _maxPending = 60;
@@ -138,6 +149,7 @@ class ScreencastHub {
       // would stall the first frames behind an ack nobody had asked for yet.
       _source = screencast.frames.listen(
         (frame) {
+          _lastFrame = frame;
           if (_everListened) {
             fanout.add(frame);
           } else if (_pending.length < _maxPending) {
@@ -168,6 +180,7 @@ class ScreencastHub {
     _size = null;
     _pending.clear();
     _everListened = false;
+    _lastFrame = null;
     if (screencast == null) return null;
     final file = await screencast.stop();
     // After the backend has stopped, not before: cancelling the source first
@@ -195,8 +208,23 @@ class ScreencastSubscription {
   ///
   /// This is the hub's broadcast copy, so several consumers can take it; see
   /// [ScreencastHub] for why it is not the engine's own stream.
-  Stream<VideoFrame> get frames =>
-      _hub._fanout?.stream ?? const Stream<VideoFrame>.empty();
+  Stream<VideoFrame> get frames {
+    final fanout = _hub._fanout;
+    if (fanout == null) return const Stream<VideoFrame>.empty();
+    return Stream<VideoFrame>.multi((controller) {
+      // Decided when the consumer listens, not when it asked for the stream:
+      // the first listener gets the frames the hub buffered (see
+      // [ScreencastHub._pending]), a later one the newest frame.
+      final replay = _hub._everListened ? _hub._lastFrame : null;
+      final subscription = fanout.stream.listen(controller.add,
+          onError: controller.addError, onDone: controller.close);
+      if (replay != null) controller.add(replay);
+      controller
+        ..onPause = subscription.pause
+        ..onResume = subscription.resume
+        ..onCancel = subscription.cancel;
+    });
+  }
 
   /// Drops this consumer. Returns the file the backend produced when this was
   /// the last consumer of a [ScreencastKind.directFile] screencast, and null
