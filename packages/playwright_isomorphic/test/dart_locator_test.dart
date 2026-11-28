@@ -93,11 +93,16 @@ void main() {
   });
 
   test('what this port has no spelling for falls back to the raw selector', () {
-    // No selectorless frameLocator(), and no locator(Locator).
+    // No selectorless frameLocator().
     expect(dart('internal:control=any-frame >> span'),
         'internal:control=any-frame >> span');
-    expect(
-        dart('div >> internal:chain="span"'), 'div >> internal:chain="span"');
+  });
+
+  test('internal:chain is locator(Locator)', () {
+    expect(dart('div >> internal:chain="span"'),
+        "locator('div').locator(page.locator('span'))");
+    expect(dart('div >> internal:chain="internal:role=button >> nth=1"'),
+        "locator('div').locator(page.getByRole('button').nth(1))");
   });
 
   test('locator with hasText offers both spellings', () {

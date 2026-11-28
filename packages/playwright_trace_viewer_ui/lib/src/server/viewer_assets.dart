@@ -150,7 +150,14 @@ Future<Directory> buildViewer(String packageRoot, {String? outputRoot}) async {
 /// rebuilt after a change fails the suite instead of shipping.
 Future<String> viewerSourceStamp(String packageRoot) async {
   final inputs = <String, String>{};
-  for (final directory in const ['web', 'lib/src/ui', 'lib/src/server']) {
+  // `lib/src/third_party` is compiled in too: the cURL and fetch generators
+  // live there.
+  for (final directory in const [
+    'web',
+    'lib/src/ui',
+    'lib/src/server',
+    'lib/src/third_party',
+  ]) {
     final dir = Directory('$packageRoot/$directory');
     if (!await dir.exists()) continue;
     await for (final entity in dir.list(recursive: true)) {

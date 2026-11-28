@@ -26,6 +26,13 @@ the metadata view, and the panels for snapshot, call, log, errors, console,
 network, source, attachments and annotations. The snapshot URL, each call
 parameter and the source file name have copy buttons.
 
+Selecting a request in the network panel opens its details beside the grid:
+headers, payload (query string and body) and response, with JSON, XML and form
+bodies pretty printed, and a WebSocket's messages. Its "Copy request" menu
+copies the request as `curl`, as a `fetch()` call, or as a Playwright API
+request call in the trace's language (JavaScript, Python, C#, Java, or this
+port's Dart API).
+
 The source panel carries the stack trace, and the stack is a **Dart** stack:
 its frames come from `StackTrace.current` at the moment the call was made, not
 from JavaScript. The shape is the same as upstream's -- file, line, column,
@@ -35,9 +42,9 @@ file is a `.dart` path and the function is a Dart member.
 ## What is not here yet
 
 UI mode: the test list, the filters and the live trace view. Also the settings
-view, the inspector tab and the aria mode view. Copying a request as `curl` or
-`fetch`: the generators are ported (`lib/src/third_party/devtools.dart`), but
-the network panel does not offer them yet.
+view, the inspector tab and the aria mode view. In the request details, bodies
+are plain text rather than CodeMirror, a WebSocket message has no detail pane
+of its own, and a font response is not previewed.
 
 ## Layout
 
@@ -49,7 +56,10 @@ the network panel does not offer them yet.
   bridges the transport-agnostic `SnapshotServer` of `playwright_trace_viewer`.
 - `lib/src/third_party/` -- the DevTools request generators, with their BSD
   license header.
-- `tool/build_ui.dart` -- compiles `web/` into `lib/assets/`.
+- `tool/build_ui.dart` -- compiles `web/` into `lib/assets/`; run it with
+  `dart run tool/build_ui.dart` from this directory after changing `web/` or
+  `lib/src/`. `test/bundle_freshness_test.dart` fails when the checked-in
+  bundle is older than its sources.
 
 ## License
 

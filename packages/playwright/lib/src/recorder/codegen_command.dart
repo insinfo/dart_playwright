@@ -104,12 +104,6 @@ class CodegenCommand extends Command<void> {
 
 /// Adds the options upstream's `commandWithOpenOptions` gives `open`,
 /// `codegen`, `screenshot` and `pdf`.
-///
-/// `--ignore-https-errors`, `--load-storage` and `--block-service-workers` are
-/// accepted and then refused with a message, instead of being unknown: this
-/// port's `newContext` has no `ignoreHTTPSErrors`, `storageState` or
-/// `serviceWorkers` to hand them to, and silently recording without them
-/// would produce code that behaves differently from the session.
 void addOpenOptions(ArgParser parser) {
   parser
     ..addOption('browser',
@@ -118,8 +112,7 @@ void addOpenOptions(ArgParser parser) {
         allowed: _browserAliases.keys,
         defaultsTo: 'chromium')
     ..addFlag('block-service-workers',
-        help: 'block service workers (not supported by this port yet)',
-        negatable: false)
+        help: 'block service workers', negatable: false)
     ..addOption('channel',
         help: 'Chromium distribution channel, "chrome", "chrome-beta", '
             '"msedge-dev", etc')
@@ -133,11 +126,10 @@ void addOpenOptions(ArgParser parser) {
         help: 'specify HTTP authentication credentials as '
             '"username:password", for example --http-credentials="admin:secret"')
     ..addFlag('ignore-https-errors',
-        help: 'ignore https errors (not supported by this port yet)',
-        negatable: false)
+        help: 'ignore https errors', negatable: false)
     ..addOption('load-storage',
         help: 'load context storage state from the file, previously saved '
-            'with --save-storage (not supported by this port yet)')
+            'with --save-storage')
     ..addOption('lang', help: 'specify language / locale, for example "en-GB"')
     ..addOption('proxy-server',
         help: 'specify proxy server, for example "http://myproxy:3128" or '
@@ -273,7 +265,9 @@ class LaunchConfiguration {
   /// `BrowserContextOptions` as a map.
   final Map<String, Object?> contextOptions;
 
-  /// The action and navigation timeout, null for the library's default.
+  /// The default action and navigation timeout of the session's context,
+  /// null for upstream's "no timeout", which is what codegen runs with when
+  /// `--timeout` is absent or 0.
   final Duration? timeout;
 
   final String? deviceName;
@@ -365,6 +359,8 @@ LaunchConfiguration resolveLaunchConfiguration(
       ..remove('isMobile');
   }
 
+  if (options.blockServiceWorkers) contextOptions['serviceWorkers'] = 'block';
+
   ProxySettings? proxy;
   if (options.proxyServer != null) {
     proxy = (
@@ -424,15 +420,22 @@ LaunchConfiguration resolveLaunchConfiguration(
   }
   if (options.timezone != null) contextOptions['timezoneId'] = options.timezone;
 
+  // Storage. Kept as the path, as upstream does: `newContext` reads the file
+  // itself, and the generated code names the same file.
+  if (options.loadStorage != null) {
+    contextOptions['storageState'] = options.loadStorage;
+  }
+
+  if (options.ignoreHttpsErrors) contextOptions['ignoreHTTPSErrors'] = true;
+
   if (options.saveHar != null) {
     contextOptions['recordHar'] = {
       'path': p.absolute(options.saveHar!),
       'mode': 'minimal',
       if (options.saveHarGlob != null) 'urlFilter': options.saveHarGlob,
     };
-    // Upstream blocks service workers so their requests land in the HAR.
-    // This port's `newContext` cannot block them yet; the option is kept so
-    // the generated code says what upstream's would.
+    // Upstream blocks service workers so their requests land in the HAR
+    // rather than being answered by a worker the HAR never sees.
     contextOptions['serviceWorkers'] = 'block';
   }
 
@@ -476,20 +479,6 @@ void _validateOptions(OpenOptions options) {
       !const ['light', 'dark'].contains(options.colorScheme)) {
     throw const FormatException(
         'Invalid color scheme, should be one of "light", "dark"');
-  }
-  // The three below are upstream options this port's `newContext` has no
-  // parameter for yet.
-  if (options.ignoreHttpsErrors) {
-    throw const FormatException('--ignore-https-errors is not supported yet: '
-        'Browser.newContext has no ignoreHTTPSErrors option in this port');
-  }
-  if (options.loadStorage != null) {
-    throw const FormatException('--load-storage is not supported yet: '
-        'Browser.newContext has no storageState option in this port');
-  }
-  if (options.blockServiceWorkers) {
-    throw const FormatException('--block-service-workers is not supported '
-        'yet: Browser.newContext has no serviceWorkers option in this port');
   }
 }
 
@@ -644,7 +633,12 @@ Future<_LaunchedContext> _launchContext(
       geolocation: contextGeolocation,
       permissions: permissions?.cast<String>(),
       recordHar: contextHar,
+      ignoreHTTPSErrors: options['ignoreHTTPSErrors'] as bool? ?? false,
+      serviceWorkers: options['serviceWorkers'] as String?,
     );
+    // `launchPersistentContext` takes no storage state, upstream's included:
+    // a persistent profile already is one. Upstream hands `--load-storage`
+    // over anyway and the server ignores it; so does this.
   } else {
     browser = await browserType.launch(
       headless: headless,
@@ -665,8 +659,19 @@ Future<_LaunchedContext> _launchContext(
       geolocation: contextGeolocation,
       permissions: permissions?.cast<String>(),
       recordHar: contextHar,
+      storageState: options['storageState'],
+      ignoreHTTPSErrors: options['ignoreHTTPSErrors'] as bool? ?? false,
+      serviceWorkers: options['serviceWorkers'] as String?,
     );
   }
+  // Upstream's `launchContext`: `--timeout` is the context's default for
+  // actions and navigations alike, and without it there is no timeout at all
+  // — a recording session waits on the person at the keyboard, not on a
+  // test budget.
+  final timeout = configuration.timeout ?? Duration.zero;
+  context
+    ..setDefaultTimeout(timeout)
+    ..setDefaultNavigationTimeout(timeout);
   if (configuration.saveTrace != null) {
     await context.tracing.start(screenshots: true, snapshots: true);
   }
@@ -715,7 +720,6 @@ Future<String> runCodegen({
     language: generatorById(target).highlighter,
     testIdAttributeName: testIdAttributeName,
     isUnderTest: isUnderTest,
-    actionTimeout: configuration.timeout,
   );
   final collection = RecorderCollection(
     recorder: recorder,
@@ -779,7 +783,7 @@ Future<String> runCodegen({
       ? context.pages().first
       : await context.newPage();
   if (url != null) {
-    await page.goto(normalizeCodegenUrl(url), timeout: configuration.timeout);
+    await page.goto(normalizeCodegenUrl(url));
   }
   await onReady?.call(page);
 

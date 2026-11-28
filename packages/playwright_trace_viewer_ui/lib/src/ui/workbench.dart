@@ -65,7 +65,7 @@ class Workbench {
     logTab = LogTab();
     errorsTab = ErrorsTab()..sdkLanguage = sdkLanguage;
     consoleTab = ConsoleTab()..startTimeOffset = model.startTime;
-    networkTab = NetworkTab();
+    networkTab = NetworkTab()..sdkLanguage = sdkLanguage;
     sourceTab = SourceTab()..model = model;
     attachmentsTab = AttachmentsTab();
     annotationsTab = AnnotationsTab();

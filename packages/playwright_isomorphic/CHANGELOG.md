@@ -4,10 +4,11 @@
 
 First release: the isomorphic layer of Playwright, in pure Dart.
 
-Port of `packages/isomorphic` from upstream. It holds the code that has to run
-in two places at once -- the trace viewer compiled to the web, and the recorder
-on the command line -- so it imports only `dart:convert`, and never `dart:io`,
-`dart:html` or `package:web`.
+Port of `packages/isomorphic` from upstream. It holds code that has to be able
+to run in two places at once -- compiled to the web and in the VM -- so it
+imports only `dart:convert`, and never `dart:io`, `dart:html` or
+`package:web`. Today its users are the recorder (`playwright codegen`) and the
+engine layer; the trace viewer packages do not depend on it.
 
 ### What is in it
 
@@ -24,7 +25,12 @@ on the command line -- so it imports only `dart:convert`, and never `dart:io`,
   Dart binding. It emits code for `package:playwright` and
   `package:playwright_test`, with a header carrying the context options the
   session ran with (in `newContext`, or in `PlaywrightTestOptions` where they
-  fit).
+  fit) -- `ignoreHTTPSErrors`, `storageState` and `serviceWorkers` included --
+  and `routeFromHAR` replaying a HAR the session recorded.
+- The Dart locator factory renders `internal:chain` as
+  `locator(page.<inner locator>)`, since `Locator.locator` takes a `Locator`.
+  A selectorless `frameLocator()` (`any-frame`) still has no Dart spelling and
+  falls back to the raw selector.
 - A device table the generators read for `--device`, filled by the caller
   (`package:playwright` fills it from its `devices`).
 - `urlMatches`, `globToRegexPattern` and `constructURLBasedOnBaseURL`:

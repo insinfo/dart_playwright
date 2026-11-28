@@ -361,27 +361,50 @@ var context = await browser.NewContextAsync();
           unsupportedDartContextOptions({
             'locale': 'es',
             'ignoreHTTPSErrors': true,
-            'storageState': 'auth.json',
+            'clientCertificates': ['cert.pem'],
             'viewport': null,
           }),
           [
-            'ignoreHTTPSErrors: true',
-            "storageState: 'auth.json'",
+            'clientCertificates: ["cert.pem"]',
             'viewport: null',
           ]);
       final header = DartLanguageGenerator(DartLanguageMode.test)
           .generateHeader(const LanguageGeneratorOptions(
         browserName: 'chromium',
-        contextOptions: {'ignoreHTTPSErrors': true, 'colorScheme': 'dark'},
+        contextOptions: {'clientCertificates': [], 'colorScheme': 'dark'},
       ));
       expect(header, '''import 'package:playwright_test/playwright_test.dart';
 
 void main() {
   playwrightTest('test', (t) async {
-    // Not supported by this port's newContext: ignoreHTTPSErrors: true
+    // Not supported by this port's newContext: clientCertificates: []
     final page = t.page;''');
       expect(DartLanguageGenerator(DartLanguageMode.test).generateFooter(null),
           '\n  });\n}');
+    });
+
+    test('--ignore-https-errors, --load-storage and --block-service-workers',
+        () {
+      expect(
+          formatDartContextOptions({
+            'serviceWorkers': 'block',
+            'storageState': 'auth.json',
+            'ignoreHTTPSErrors': true,
+            'locale': 'es',
+          }),
+          "locale: 'es', ignoreHTTPSErrors: true, storageState: 'auth.json', "
+          "serviceWorkers: 'block'");
+      // PlaywrightTestOptions has none of the three, so the test makes a
+      // context of its own rather than dropping them.
+      final header = DartLanguageGenerator(DartLanguageMode.test)
+          .generateHeader(const LanguageGeneratorOptions(
+        browserName: 'chromium',
+        contextOptions: {'ignoreHTTPSErrors': true},
+      ));
+      expect(
+          header,
+          contains('final context = await t.browser.newContext('
+              'ignoreHTTPSErrors: true);'));
     });
 
     test('proxy, credentials and headers', () {

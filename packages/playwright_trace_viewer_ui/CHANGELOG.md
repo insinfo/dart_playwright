@@ -17,13 +17,17 @@ strip, the playback control (transport buttons, 0.5x/1x/2x speed and a
 scrubber over the timeline), the metadata view, and the panels for snapshot,
 call, log, errors, console, network, source, attachments and annotations. The
 snapshot URL, each call parameter and the source file name have copy buttons.
-The `curl` and `fetch` generators of the DevTools are ported, but the network
-panel does not offer them yet. The source panel carries the stack, and the
-stack here is a **Dart** stack: the frames come from `StackTrace.current` at
-the moment of the call.
+Selecting a request opens upstream's request details -- headers, payload,
+response, and a WebSocket's messages -- with the "Copy request" menu: copy as
+`curl` and as `fetch()` (the DevTools generators, ported with their escaping)
+and as a Playwright API request call in the trace's language. The source
+panel carries the stack, and the stack here is a **Dart** stack: the frames
+come from `StackTrace.current` at the moment of the call.
 
 ### What is not here yet
 
 UI mode -- the test list, the filters and the live trace view -- and the
 smaller pieces around it: the settings view, the inspector tab and the aria
-mode view.
+mode view. In the request details, bodies are plain text rather than
+CodeMirror, a WebSocket message has no detail pane, and fonts are not
+previewed.

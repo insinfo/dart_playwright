@@ -2723,3 +2723,30 @@ avaliacao no mundo utilitario (`toImpl`).
   aparece; o iframe removido continua vivo depois do `requestGC`; o webp do
   screenshot nao decodifica; `content()` durante a navegacao fica pendente;
   o goto nao termina com um `ElementHandle.waitForSelector` pendente.
+
+## Progresso da rodada de 2026-11-28 (sobras do codegen e do trace viewer)
+
+Itens das rodadas anteriores que a API nova ja permitia fechar:
+
+- **`--ignore-https-errors`, `--load-storage` e `--block-service-workers`**
+  no `codegen`: deixaram de ser recusados. Viram `ignoreHTTPSErrors`,
+  `storageState` (o caminho do arquivo) e `serviceWorkers: 'block'` no
+  `newContext` da sessao, como no `launchContext` do upstream, e o
+  `--save-har` tambem bloqueia os service workers. O cabecalho gerado leva
+  os tres em todas as linguagens.
+- **`--timeout`** e o timeout padrao do contexto
+  (`setDefaultTimeout`/`setDefaultNavigationTimeout`), e sem ele nao ha
+  timeout -- antes so chegava ao primeiro `goto` e ao clique do recorder.
+- **`routeFromHAR` no codigo Dart**: o gerador escreve a chamada de verdade
+  (`page.` no sabor de teste, `context.` no de biblioteca, com o `url` do
+  `--save-har-glob`) no lugar do comentario.
+- **`internal:chain` no gerador Dart**: vira `locator(page.<locator>)`, ja
+  que `Locator.locator` aceita um `Locator`. O `frameLocator()` sem seletor
+  (`any-frame`) continua sem grafia.
+- **Trace viewer, "Copy request"**: o painel de detalhes da requisicao
+  (`networkResourceDetails.tsx`) foi portado -- cabecalhos, payload,
+  resposta e mensagens de WebSocket -- com o menu que copia como cURL, como
+  `fetch()` e como chamada da API de request do Playwright
+  (`codegen.ts`, mais uma saida para a API Dart deste porte). Ficam de fora o
+  CodeMirror, o painel de detalhe de uma mensagem de WebSocket e a previa de
+  fonte.

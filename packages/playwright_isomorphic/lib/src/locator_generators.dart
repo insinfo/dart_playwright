@@ -1021,11 +1021,12 @@ class JsonlLocatorFactory implements LocatorFactory {
 /// calls differ from the other languages on purpose:
 ///
 /// * `first` and `last` are getters, so they render without parentheses.
-/// * A nested locator argument — `has`, `hasNot`, `and` — is prefixed with
-///   `page.`, because Dart has no bare `locator()` function the way the other
+/// * A nested locator argument — `has`, `hasNot`, `and`, `or` and the
+///   `locator(Locator)` of `internal:chain` — is prefixed with `page.`,
+///   because Dart has no bare `locator()` function the way the other
 ///   bindings' fluent chains imply one. Generated code has a `page` in scope.
-/// * `any-frame` and `chain` have no equivalent in this port and throw, which
-///   makes `asLocator` fall back to the raw selector.
+/// * `any-frame` has no equivalent in this port and throws, which makes
+///   `asLocator` fall back to the raw selector.
 class DartLocatorFactory implements LocatorFactory {
   DartLocatorFactory([Quote? preferredQuote]);
 
@@ -1093,6 +1094,9 @@ class DartLocatorFactory implements LocatorFactory {
         return 'and(page.$body)';
       case 'or':
         return 'or(page.$body)';
+      case 'chain':
+        // `Locator.locator` takes a Locator as well as a selector.
+        return 'locator(page.$body)';
       case 'test-id':
         return 'getByTestId(${_toTestIdValue(body)})';
       case 'text':
@@ -1106,8 +1110,8 @@ class DartLocatorFactory implements LocatorFactory {
       case 'title':
         return _toCallWithExact('getByTitle', body, opts.exact == true);
       default:
-        // 'any-frame' and 'chain' land here: this port has neither a
-        // selectorless frameLocator() nor locator(Locator).
+        // 'any-frame' lands here: this port has no selectorless
+        // frameLocator().
         throw ArgumentError('Unknown selector kind $kind');
     }
   }
