@@ -75,6 +75,29 @@ const String _prologue = r'''
 if (window.__pwDart)
   return;
 
+// Upstream runs its injected script in a utility world, out of reach of the
+// page's globals. This port evaluates in the main world, so a page that
+// overwrote `Map` (or another builtin the engine relies on) would break every
+// query. When that happened, take pristine builtins from a fresh realm.
+const __pwBuiltins = (() => {
+  const kinds = { Map: 'function', Set: 'function', WeakMap: 'function', WeakSet: 'function', Array: 'function', Object: 'function', RegExp: 'function', Error: 'function', JSON: 'object' };
+  const tampered = Object.keys(kinds).some(name => typeof globalThis[name] !== kinds[name]);
+  if (!tampered || typeof document === 'undefined')
+    return globalThis;
+  const iframe = document.createElement('iframe');
+  iframe.style.display = 'none';
+  (document.body || document.documentElement).appendChild(iframe);
+  const pristine = {};
+  for (const name of Object.keys(kinds))
+    pristine[name] = iframe.contentWindow[name];
+  iframe.remove();
+  return pristine;
+})();
+const Map = __pwBuiltins.Map;
+const Set = __pwBuiltins.Set;
+const WeakMap = __pwBuiltins.WeakMap;
+const WeakSet = __pwBuiltins.WeakSet;
+
 ''';
 
 /// The selector engines, the selector evaluation loop, the actionability

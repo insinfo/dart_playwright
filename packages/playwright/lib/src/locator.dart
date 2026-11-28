@@ -281,8 +281,14 @@ abstract class Locator with LocatorFactory {
   Locator nth(int index);
 
   /// Narrows this locator, as upstream's `locator.filter()` does.
+  ///
+  /// [visible] keeps only the visible (true) or hidden (false) matches.
   Locator filter(
-      {Pattern? hasText, Pattern? hasNotText, Locator? has, Locator? hasNot});
+      {Pattern? hasText,
+      Pattern? hasNotText,
+      Locator? has,
+      Locator? hasNot,
+      bool? visible});
 
   /// Matches elements matched by both this locator and [other].
   Locator and(Locator other);
@@ -401,6 +407,12 @@ abstract class Locator with LocatorFactory {
   /// real keyboard events for each character.
   Future<void> pressSequentially(String text,
       {Duration? timeout, bool strict = true, bool force = false});
+
+  /// Upstream's deprecated alias of [pressSequentially].
+  @Deprecated('Use pressSequentially')
+  Future<void> type(String text,
+          {Duration? timeout, bool strict = true, bool force = false}) =>
+      pressSequentially(text, timeout: timeout, strict: strict, force: force);
 
   /// Check a checkbox/radio element.
   Future<void> check(
@@ -580,11 +592,18 @@ class LocatorImpl extends Locator {
 
   @override
   Locator filter(
-      {Pattern? hasText, Pattern? hasNotText, Locator? has, Locator? hasNot}) {
+      {Pattern? hasText,
+      Pattern? hasNotText,
+      Locator? has,
+      Locator? hasNot,
+      bool? visible}) {
     _checkInnerFrame(this, has, 'has');
     _checkInnerFrame(this, hasNot, 'hasNot');
-    return byParts(filterParts(selector.parts,
-        hasText: hasText, hasNotText: hasNotText, has: has, hasNot: hasNot));
+    return byParts([
+      ...filterParts(selector.parts,
+          hasText: hasText, hasNotText: hasNotText, has: has, hasNot: hasNot),
+      if (visible != null) Selectors.visible(visible),
+    ]);
   }
 
   @override

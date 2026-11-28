@@ -60,8 +60,8 @@ void main() {
       final page = t.page;
       await page.goto('${t.server.PREFIX}/dom.html');
       final locator = page.locator('#outer');
-      expect(await locator.innerHTML(),
-          '<div id="inner">Text,\nmore text</div>');
+      expect(
+          await locator.innerHTML(), '<div id="inner">Text,\nmore text</div>');
       expect(await page.mainFrame().innerHTML('#outer'),
           '<div id="inner">Text,\nmore text</div>');
     });
@@ -151,8 +151,7 @@ void main() {
       expect(await page.locator('div').isEditable(), true);
       expect(await page.locator('#span1').isEditable(), false);
       expect(await page.locator('#span2').isEditable(), true);
-      final error =
-          await catchError(() => page.locator('button').isEditable());
+      final error = await catchError(() => page.locator('button').isEditable());
       expect(
           messageOf(error),
           contains(
@@ -260,9 +259,8 @@ void main() {
     });
 
     test('toString() prefers description', () async {
-      final locator = t.page
-          .getByRole('button', name: 'Submit')
-          .describe('Submit button');
+      final locator =
+          t.page.getByRole('button', name: 'Submit').describe('Submit button');
       expect(locator.toString(), 'Submit button');
       expect(locator.toString(), locator.description());
     });
