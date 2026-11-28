@@ -29,14 +29,42 @@ Future<void> garantirAppCompilado() async {
     if (!bundleEm.isBefore(fonteEm)) return;
   }
 
-  final resultado = await Process.run(
-    Platform.resolvedExecutable,
-    ['compile', 'js', '-o', 'main.dart.js', 'main.dart'],
-    workingDirectory: appDir,
-  );
-  if (resultado.exitCode != 0) {
-    throw StateError('dart compile js falhou:\n'
-        '${resultado.stdout}\n${resultado.stderr}');
+  // Varios arquivos de teste chamam isto, e o `dart test` roda arquivos ao
+  // mesmo tempo: compilar direto em `appDir` deixaria um servidor de outro
+  // teste servindo um bundle pela metade. Compila-se numa pasta temporaria,
+  // com uma copia do fonte (o `.map` aponta para `main.dart` relativo a ele,
+  // entao continua certo depois de movido), e cada arquivo entra no lugar por
+  // um rename, que e atomico na mesma pasta.
+  final temp = await Directory.systemTemp.createTemp('web_app_build');
+  try {
+    await fonte.copy(p.join(temp.path, 'main.dart'));
+    final resultado = await Process.run(
+      Platform.resolvedExecutable,
+      ['compile', 'js', '-o', 'main.dart.js', 'main.dart'],
+      workingDirectory: temp.path,
+    );
+    if (resultado.exitCode != 0) {
+      throw StateError('dart compile js falhou:\n'
+          '${resultado.stdout}\n${resultado.stderr}');
+    }
+    // O mapa antes do bundle: quem ve o bundle novo ja encontra o mapa dele.
+    for (final nome in ['main.dart.js.map', 'main.dart.js']) {
+      // Isolates do mesmo processo dividem o pid; o nome da pasta temporaria
+      // nao se repete.
+      final provisorio = p.join(appDir, '$nome.${p.basename(temp.path)}');
+      await File(p.join(temp.path, nome)).copy(provisorio);
+      try {
+        await File(provisorio).rename(p.join(appDir, nome));
+      } on FileSystemException {
+        // No Windows o rename nao substitui um arquivo que outro teste esta
+        // servindo. Se ele existe, outra compilacao do mesmo fonte chegou
+        // antes, e serve igual.
+        await File(provisorio).delete();
+        if (!await File(p.join(appDir, nome)).exists()) rethrow;
+      }
+    }
+  } finally {
+    await temp.delete(recursive: true);
   }
 }
 

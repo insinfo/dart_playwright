@@ -4,12 +4,19 @@ import 'dart:io';
 import 'package:playwright_test/playwright_test.dart';
 
 import 'package_dir.dart';
+import 'web_app_fixture.dart';
 
 /// Exercita [PlaywrightWebServer] sem navegador nenhum: o que esta em jogo
 /// aqui e processo, porta e prontidao.
 void main() {
   final dart = Platform.resolvedExecutable;
   final servidores = <PlaywrightWebServer>[];
+
+  // O servidor de fixture serve `main.dart.js`, que nao vem no repositorio:
+  // e compilado pelos testes. Sem isto este arquivo so passava quando outro
+  // (source_maps_test) tinha rodado antes e deixado o bundle la -- a ordem do
+  // runner num Mac do CI nao deixava, e a sonda via 404 ate o timeout.
+  setUpAll(garantirAppCompilado);
 
   tearDown(() async {
     for (final s in servidores) {
