@@ -1,5 +1,37 @@
 # Changelog
 
+## Unreleased
+
+### Codegen
+
+- `playwright codegen` takes upstream's browser and context options:
+  `-b/--browser` (with the `cr`, `ff` and `wk` aliases), `--channel`,
+  `--device`, `--viewport-size`, `--lang`, `--timezone`, `--color-scheme`,
+  `--geolocation`, `--user-agent`, `--http-credentials`, `--proxy-server`,
+  `--proxy-bypass`, `--user-data-dir`, `--save-storage`, `--save-har`,
+  `--save-har-glob`, `--save-trace` and `--timeout`. The generated header
+  carries them, as upstream's does, in every target language.
+- **Breaking:** `codegen --timeout` is now upstream's action timeout in
+  milliseconds. The session deadline it used to be is the
+  `PWTEST_CLI_EXIT_AFTER_TIMEOUT` environment variable, as upstream, and
+  `runCodegen(timeout:)` is now `runCodegen(exitAfter:)`; `runCodegen` takes
+  an `OpenOptions` instead of `browserName`.
+- `--device` expands to `devices['iPhone 13']` in the Dart code and to
+  `...devices['iPhone 13']` / `**playwright.devices[...]` /
+  `playwright.Devices[...]` in the others: `installDeviceDescriptors()`
+  (exported by `package:playwright/recorder.dart`, called by
+  `RecorderCollection`) fills the generators' device table from `devices`.
+- The Dart generator prints the context options: the library flavour passes
+  them to `newContext`, the test flavour puts the ones it can in
+  `PlaywrightTestOptions` and otherwise creates its own context from
+  `t.browser`. An option `newContext` does not have and the HAR replay are
+  named in a comment instead of being dropped.
+- The session now ends when its last page closes, as upstream; storage, trace
+  and HAR are saved before the browser goes.
+- `--ignore-https-errors`, `--load-storage` and `--block-service-workers` are
+  refused with a message: `newContext` has no `ignoreHTTPSErrors`,
+  `storageState` or `serviceWorkers` yet.
+
 ## 0.1.0
 
 First release. Milestone 2 of 5 of the port; see the README for what is

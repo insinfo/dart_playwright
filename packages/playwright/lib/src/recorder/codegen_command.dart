@@ -4,15 +4,21 @@
 // in the NOTICE file of this package.
 //
 // Upstream source: packages/playwright-core/src/cli/program.ts, the `codegen`
-// command.
+// command and `commandWithOpenOptions`, and
+// packages/playwright-core/src/cli/browserActions.ts, `launchContext`,
+// `openPage` and `codegen`.
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
+import 'package:args/args.dart';
 import 'package:args/command_runner.dart';
+import 'package:path/path.dart' as p;
 import 'package:playwright_isomorphic/playwright_isomorphic.dart';
 
 import '../../playwright.dart';
+import 'device_descriptors.dart';
 import 'recorder.dart';
 import 'recorder_app.dart';
 import 'recorder_types.dart';
@@ -35,59 +41,59 @@ class CodegenCommand extends Command<void> {
   String get name => 'codegen';
 
   @override
-  String get description =>
-      'Record actions in a browser and generate the code for them';
+  String get description => 'open page and generate code for user actions';
 
   @override
   String get invocation => 'playwright codegen [url]';
 
   CodegenCommand() {
     argParser
-      ..addOption('browser',
-          abbr: 'b',
-          help: 'Browser to record in',
-          allowed: ['chromium', 'firefox', 'webkit'],
-          defaultsTo: 'chromium')
+      ..addOption('output',
+          abbr: 'o', help: 'saves the generated script to a file')
       ..addOption('target',
-          help: 'Language and flavour of the generated code',
+          help: 'language to generate',
           allowed: generatorIds(),
           defaultsTo: 'dart-test')
-      ..addOption('output',
-          abbr: 'o', help: 'Also write the generated code to this file')
       ..addOption('test-id-attribute',
-          help: 'Attribute getByTestId reads', defaultsTo: 'data-testid')
-      ..addOption('timeout',
-          help: 'Stop recording after this many seconds, 0 to wait for the '
-              'browser to close',
-          defaultsTo: '0')
+          help: 'use the specified attribute to generate data test ID '
+              'selectors',
+          defaultsTo: 'data-testid');
+    addOpenOptions(argParser);
+    argParser
       ..addFlag('headless',
           help: 'Run the browser headless; only useful for tests',
-          defaultsTo: false)
+          negatable: false)
       ..addFlag('quiet',
-          help: 'Do not print each action as it is recorded',
-          defaultsTo: false);
+          help: 'Do not print each action as it is recorded', negatable: false);
   }
 
   @override
   Future<void> run() async {
     final args = argResults!;
-    final url = args.rest.isEmpty ? null : args.rest.first;
-    final browserName = args['browser'] as String;
-    final target = args['target'] as String;
-    final outputPath = args['output'] as String?;
-    final quiet = args['quiet'] as bool;
-    final headless = args['headless'] as bool;
-    final timeoutSeconds = int.tryParse(args['timeout'] as String) ?? 0;
+    final headless = args['headless'] as bool ||
+        (Platform.environment['PWTEST_CLI_HEADLESS'] ?? '').isNotEmpty;
+    final options = OpenOptions.fromArgResults(args);
+    // A malformed option is a usage error, reported before any browser
+    // starts.
+    try {
+      resolveLaunchConfiguration(options, headless: headless);
+    } on FormatException catch (error) {
+      usageException(error.message);
+    }
+    // Upstream's test hook: the recording ends by itself after this many
+    // milliseconds, which is how a test drives the command end to end.
+    final exitAfter = int.tryParse(
+        Platform.environment['PWTEST_CLI_EXIT_AFTER_TIMEOUT'] ?? '');
 
     final code = await runCodegen(
-      browserName: browserName,
-      target: target,
-      url: url,
-      outputPath: outputPath,
+      options: options,
+      target: args['target'] as String,
+      url: args.rest.isEmpty ? null : args.rest.first,
+      outputPath: args['output'] as String?,
       testIdAttributeName: args['test-id-attribute'] as String,
       headless: headless,
-      quiet: quiet,
-      timeout: timeoutSeconds > 0 ? Duration(seconds: timeoutSeconds) : null,
+      quiet: args['quiet'] as bool,
+      exitAfter: exitAfter == null ? null : Duration(milliseconds: exitAfter),
     );
 
     stdout
@@ -96,12 +102,598 @@ class CodegenCommand extends Command<void> {
   }
 }
 
+/// Adds the options upstream's `commandWithOpenOptions` gives `open`,
+/// `codegen`, `screenshot` and `pdf`.
+///
+/// `--ignore-https-errors`, `--load-storage` and `--block-service-workers` are
+/// accepted and then refused with a message, instead of being unknown: this
+/// port's `newContext` has no `ignoreHTTPSErrors`, `storageState` or
+/// `serviceWorkers` to hand them to, and silently recording without them
+/// would produce code that behaves differently from the session.
+void addOpenOptions(ArgParser parser) {
+  parser
+    ..addOption('browser',
+        abbr: 'b',
+        help: 'browser to use, one of cr, chromium, ff, firefox, wk, webkit',
+        allowed: _browserAliases.keys,
+        defaultsTo: 'chromium')
+    ..addFlag('block-service-workers',
+        help: 'block service workers (not supported by this port yet)',
+        negatable: false)
+    ..addOption('channel',
+        help: 'Chromium distribution channel, "chrome", "chrome-beta", '
+            '"msedge-dev", etc')
+    ..addOption('color-scheme',
+        help: 'emulate preferred color scheme, "light" or "dark"')
+    ..addOption('device', help: 'emulate device, for example  "iPhone 13"')
+    ..addOption('geolocation',
+        help: 'specify geolocation coordinates, for example '
+            '"37.819722,-122.478611"')
+    ..addOption('http-credentials',
+        help: 'specify HTTP authentication credentials as '
+            '"username:password", for example --http-credentials="admin:secret"')
+    ..addFlag('ignore-https-errors',
+        help: 'ignore https errors (not supported by this port yet)',
+        negatable: false)
+    ..addOption('load-storage',
+        help: 'load context storage state from the file, previously saved '
+            'with --save-storage (not supported by this port yet)')
+    ..addOption('lang', help: 'specify language / locale, for example "en-GB"')
+    ..addOption('proxy-server',
+        help: 'specify proxy server, for example "http://myproxy:3128" or '
+            '"socks5://myproxy:8080"')
+    ..addOption('proxy-bypass',
+        help: 'comma-separated domains to bypass proxy, for example '
+            '".com,chromium.org,.domain.com"')
+    ..addOption('save-har',
+        help: 'save HAR file with all network activity at the end')
+    ..addOption('save-har-glob',
+        help: 'filter entries in the HAR by matching url against this glob '
+            'pattern')
+    ..addOption('save-storage',
+        help: 'save context storage state at the end, for later use with '
+            '--load-storage')
+    ..addOption('save-trace',
+        help: 'record a trace for the session and save it to a file')
+    ..addOption('timezone',
+        help: 'time zone to emulate, for example "Europe/Rome"')
+    ..addOption('timeout',
+        help: 'timeout for Playwright actions in milliseconds, no timeout by '
+            'default')
+    ..addOption('user-agent', help: 'specify user agent string')
+    ..addOption('user-data-dir',
+        help: 'use the specified user data directory instead of a new '
+            'context')
+    ..addOption('viewport-size',
+        help: 'specify browser viewport size in pixels, for example '
+            '"1280, 720"');
+}
+
+const Map<String, String> _browserAliases = {
+  'cr': 'chromium',
+  'chromium': 'chromium',
+  'ff': 'firefox',
+  'firefox': 'firefox',
+  'wk': 'webkit',
+  'webkit': 'webkit',
+};
+
+/// Upstream's `Options` of `browserActions.ts`: the raw text of every open
+/// option, before any of it is interpreted.
+class OpenOptions {
+  final String browser;
+  final String? channel;
+  final String? colorScheme;
+  final String? device;
+  final String? geolocation;
+  final String? httpCredentials;
+  final bool ignoreHttpsErrors;
+  final String? lang;
+  final String? loadStorage;
+  final String? proxyServer;
+  final String? proxyBypass;
+  final bool blockServiceWorkers;
+  final String? saveHar;
+  final String? saveHarGlob;
+  final String? saveStorage;
+
+  /// Not in today's upstream, which dropped it when the recorder started
+  /// tracing itself; kept from the earlier `program.ts`, where it started
+  /// tracing with screenshots and snapshots and saved the archive at the end.
+  final String? saveTrace;
+  final String? timeout;
+  final String? timezone;
+  final String? viewportSize;
+  final String? userAgent;
+  final String? userDataDir;
+
+  const OpenOptions({
+    this.browser = 'chromium',
+    this.channel,
+    this.colorScheme,
+    this.device,
+    this.geolocation,
+    this.httpCredentials,
+    this.ignoreHttpsErrors = false,
+    this.lang,
+    this.loadStorage,
+    this.proxyServer,
+    this.proxyBypass,
+    this.blockServiceWorkers = false,
+    this.saveHar,
+    this.saveHarGlob,
+    this.saveStorage,
+    this.saveTrace,
+    this.timeout,
+    this.timezone,
+    this.viewportSize,
+    this.userAgent,
+    this.userDataDir,
+  });
+
+  factory OpenOptions.fromArgResults(ArgResults args) => OpenOptions(
+        browser: args['browser'] as String,
+        channel: args['channel'] as String?,
+        colorScheme: args['color-scheme'] as String?,
+        device: args['device'] as String?,
+        geolocation: args['geolocation'] as String?,
+        httpCredentials: args['http-credentials'] as String?,
+        ignoreHttpsErrors: args['ignore-https-errors'] as bool,
+        lang: args['lang'] as String?,
+        loadStorage: args['load-storage'] as String?,
+        proxyServer: args['proxy-server'] as String?,
+        proxyBypass: args['proxy-bypass'] as String?,
+        blockServiceWorkers: args['block-service-workers'] as bool,
+        saveHar: args['save-har'] as String?,
+        saveHarGlob: args['save-har-glob'] as String?,
+        saveStorage: args['save-storage'] as String?,
+        saveTrace: args['save-trace'] as String?,
+        timeout: args['timeout'] as String?,
+        timezone: args['timezone'] as String?,
+        viewportSize: args['viewport-size'] as String?,
+        userAgent: args['user-agent'] as String?,
+        userDataDir: args['user-data-dir'] as String?,
+      );
+}
+
+/// What `launchContext` works out from [OpenOptions] before touching a
+/// browser: which engine, the launch options and the context options, in the
+/// JSON shape upstream's generators print.
+///
+/// Split from the launch itself so that the header a set of flags produces can
+/// be checked without a browser.
+class LaunchConfiguration {
+  /// `chromium`, `firefox` or `webkit`.
+  final String browserName;
+
+  final String? channel;
+  final ProxySettings? proxy;
+
+  /// The context options the session runs with, upstream's
+  /// `BrowserContextOptions` as a map.
+  final Map<String, Object?> contextOptions;
+
+  /// The action and navigation timeout, null for the library's default.
+  final Duration? timeout;
+
+  final String? deviceName;
+  final String? saveStorage;
+  final String? saveTrace;
+  final String? userDataDir;
+
+  const LaunchConfiguration({
+    required this.browserName,
+    this.channel,
+    this.proxy,
+    required this.contextOptions,
+    this.timeout,
+    this.deviceName,
+    this.saveStorage,
+    this.saveTrace,
+    this.userDataDir,
+  });
+
+  /// The launch options as the generated header shows them.
+  ///
+  /// Upstream drops `headless`, `executablePath` and `handleSIGINT` here and
+  /// the recorder puts `headless: false` back in front.
+  Map<String, Object?> get presentedLaunchOptions => {
+        'headless': false,
+        if (channel != null) 'channel': channel,
+        if (proxy != null)
+          'proxy': {
+            'server': proxy!.server,
+            if (proxy!.bypass != null) 'bypass': proxy!.bypass,
+          },
+      };
+
+  /// The context options as the generated header shows them: everything but
+  /// the scale factor, which upstream sets for the headed window to look
+  /// right and then omits "for presentation purpose".
+  Map<String, Object?> get presentedContextOptions =>
+      {...contextOptions}..remove('deviceScaleFactor');
+
+  /// The options the generators are run with.
+  LanguageGeneratorOptions get generatorOptions => LanguageGeneratorOptions(
+        browserName: browserName,
+        launchOptions: presentedLaunchOptions,
+        contextOptions: presentedContextOptions,
+        deviceName: deviceName,
+        saveStorage: saveStorage,
+      );
+}
+
+/// Upstream's `validateOptions`, `lookupBrowserType` and the option half of
+/// `launchContext`.
+///
+/// [headless] decides whether the scale factor is forced to the host's, as
+/// upstream does for a headed window; [operatingSystem] is
+/// `Platform.operatingSystem` unless a test pins it. Throws [FormatException]
+/// with upstream's message for a malformed option.
+LaunchConfiguration resolveLaunchConfiguration(
+  OpenOptions options, {
+  bool headless = false,
+  String? operatingSystem,
+}) {
+  final os = operatingSystem ?? Platform.operatingSystem;
+  _validateOptions(options);
+
+  var browserName = _browserAliases[options.browser];
+  if (browserName == null) {
+    throw FormatException('Unknown browser "${options.browser}", expected one '
+        'of ${_browserAliases.keys.join(', ')}');
+  }
+
+  // Copy the device descriptor since we have to compare and modify the
+  // options.
+  final contextOptions = <String, Object?>{};
+  if (options.device != null) {
+    final device = devices[options.device]!;
+    browserName = device.defaultBrowserType;
+    contextOptions.addAll(deviceDescriptorToJson(device));
+  }
+
+  // In headful mode, use host device scale factor for things to look nice.
+  // In headless, keep things the way it works in Playwright by default.
+  // Assume high-dpi on MacOS. TODO: this is not perfect.
+  if (!headless) contextOptions['deviceScaleFactor'] = os == 'macos' ? 2 : 1;
+
+  // Work around the WebKit GTK scrolling issue.
+  if (browserName == 'webkit' && os == 'linux') {
+    contextOptions
+      ..remove('hasTouch')
+      ..remove('isMobile');
+  }
+
+  ProxySettings? proxy;
+  if (options.proxyServer != null) {
+    proxy = (
+      server: options.proxyServer!,
+      bypass: options.proxyBypass,
+      username: null,
+      password: null,
+    );
+  }
+
+  if (options.viewportSize != null) {
+    final parts = options.viewportSize!.split(',').map(_jsNumber).toList();
+    if (parts.length < 2 || parts[0] == null || parts[1] == null) {
+      throw const FormatException('Invalid viewport size format: use '
+          '"width,height", for example --viewport-size="800,600"');
+    }
+    contextOptions['viewport'] = {
+      'width': parts[0]!.toInt(),
+      'height': parts[1]!.toInt(),
+    };
+  }
+
+  if (options.geolocation != null) {
+    final parts = options.geolocation!
+        .split(',')
+        .map((n) => double.tryParse(n.trim()))
+        .toList();
+    if (parts.length < 2 || parts[0] == null || parts[1] == null) {
+      throw const FormatException('Invalid geolocation format, should be '
+          '"lat,long". For example --geolocation="37.819722,-122.478611"');
+    }
+    contextOptions['geolocation'] = {
+      'latitude': parts[0],
+      'longitude': parts[1],
+    };
+    contextOptions['permissions'] = ['geolocation'];
+  }
+
+  if (options.httpCredentials != null) {
+    final credentials = options.httpCredentials!;
+    final separator = credentials.indexOf(':');
+    if (separator == -1) {
+      throw const FormatException('Invalid http credentials format: use '
+          '"username:password", for example --http-credentials="admin:secret"');
+    }
+    contextOptions['httpCredentials'] = {
+      'username': credentials.substring(0, separator),
+      'password': credentials.substring(separator + 1),
+    };
+  }
+
+  if (options.userAgent != null)
+    contextOptions['userAgent'] = options.userAgent;
+  if (options.lang != null) contextOptions['locale'] = options.lang;
+  if (options.colorScheme != null) {
+    contextOptions['colorScheme'] = options.colorScheme;
+  }
+  if (options.timezone != null) contextOptions['timezoneId'] = options.timezone;
+
+  if (options.saveHar != null) {
+    contextOptions['recordHar'] = {
+      'path': p.absolute(options.saveHar!),
+      'mode': 'minimal',
+      if (options.saveHarGlob != null) 'urlFilter': options.saveHarGlob,
+    };
+    // Upstream blocks service workers so their requests land in the HAR.
+    // This port's `newContext` cannot block them yet; the option is kept so
+    // the generated code says what upstream's would.
+    contextOptions['serviceWorkers'] = 'block';
+  }
+
+  final timeout = options.timeout == null ? 0 : int.tryParse(options.timeout!);
+  if (timeout == null) {
+    throw FormatException('Invalid timeout "${options.timeout}": expected a '
+        'number of milliseconds');
+  }
+
+  return LaunchConfiguration(
+    browserName: browserName,
+    channel: options.channel,
+    proxy: proxy,
+    contextOptions: contextOptions,
+    timeout: timeout > 0 ? Duration(milliseconds: timeout) : null,
+    deviceName: options.device,
+    saveStorage: options.saveStorage,
+    saveTrace: options.saveTrace,
+    userDataDir: options.userDataDir,
+  );
+}
+
+/// JavaScript's unary `+` on a string, which is what upstream parses the
+/// viewport with: surrounding blanks are ignored and an empty string is 0.
+num? _jsNumber(String text) {
+  final trimmed = text.trim();
+  if (trimmed.isEmpty) return 0;
+  return num.tryParse(trimmed);
+}
+
+void _validateOptions(OpenOptions options) {
+  if (options.device != null && !devices.containsKey(options.device)) {
+    final lines = [
+      "Device descriptor not found: '${options.device}', available devices "
+          'are:',
+      for (final name in devices.keys) '  "$name"',
+    ];
+    throw FormatException(lines.join('\n'));
+  }
+  if (options.colorScheme != null &&
+      !const ['light', 'dark'].contains(options.colorScheme)) {
+    throw const FormatException(
+        'Invalid color scheme, should be one of "light", "dark"');
+  }
+  // The three below are upstream options this port's `newContext` has no
+  // parameter for yet.
+  if (options.ignoreHttpsErrors) {
+    throw const FormatException('--ignore-https-errors is not supported yet: '
+        'Browser.newContext has no ignoreHTTPSErrors option in this port');
+  }
+  if (options.loadStorage != null) {
+    throw const FormatException('--load-storage is not supported yet: '
+        'Browser.newContext has no storageState option in this port');
+  }
+  if (options.blockServiceWorkers) {
+    throw const FormatException('--block-service-workers is not supported '
+        'yet: Browser.newContext has no serviceWorkers option in this port');
+  }
+}
+
+/// A context launched from a [LaunchConfiguration], and how to tear it down.
+class _LaunchedContext {
+  final Browser? browser;
+  final BrowserContext context;
+  final LaunchConfiguration configuration;
+  var _closing = false;
+
+  /// Every http(s) origin a page of the session navigated to.
+  final Set<String> visitedOrigins = {};
+
+  _LaunchedContext(this.browser, this.context, this.configuration);
+
+  /// `context.storageState()`, completed with the localStorage of origins
+  /// no page shows any more.
+  ///
+  /// Upstream's server reads those through temporary pages of its own. This
+  /// port's `storageState()` only reads the pages that are open, and the
+  /// session is saved after the user closed the last one, so the same
+  /// temporary page is opened here: every request is answered with an empty
+  /// document, so nothing reaches the network, and the context's storage for
+  /// the origin is read from it.
+  Future<Map<String, dynamic>> _storageState() async {
+    final state = await context.storageState();
+    final origins = [...?(state['origins'] as List?)];
+    final known = {for (final o in origins) (o as Map)['origin']};
+    final missing = visitedOrigins.where((o) => !known.contains(o)).toList();
+    if (missing.isEmpty) return state;
+    final page = await context.newPage();
+    try {
+      await page.route('**/*', (route) {
+        route.fulfill(body: '<html></html>', contentType: 'text/html');
+      });
+      for (final origin in missing) {
+        await page.goto(origin);
+        final items = await page.evaluate('''() => {
+          const items = [];
+          for (let i = 0; i < localStorage.length; i++) {
+            const name = localStorage.key(i);
+            items.push({ name, value: localStorage.getItem(name) });
+          }
+          return items;
+        }''') as List;
+        if (items.isNotEmpty) {
+          origins.add({'origin': origin, 'localStorage': items});
+        }
+      }
+    } finally {
+      await page.close();
+    }
+    return {...state, 'origins': origins};
+  }
+
+  /// Upstream's `closeBrowser`: we can come here more than once — the last
+  /// page closing and the session deadline can both ask — so only the first
+  /// call does anything. Storage and trace are saved while the context is
+  /// still open; a HAR is written when its context closes, so the context is
+  /// closed before the browser.
+  Future<void> close() async {
+    if (_closing) return;
+    _closing = true;
+    if (!context.isClosed()) {
+      final saveStorage = configuration.saveStorage;
+      if (saveStorage != null) {
+        try {
+          final state = await _storageState();
+          await File(saveStorage)
+              .writeAsString(const JsonEncoder.withIndent('  ').convert(state));
+        } catch (_) {
+          // Upstream swallows this too: the browser may already be gone.
+        }
+      }
+      final saveTrace = configuration.saveTrace;
+      if (saveTrace != null) {
+        try {
+          await context.tracing.stop(path: saveTrace);
+        } catch (_) {}
+      }
+      try {
+        await context.close();
+      } catch (_) {}
+    }
+    try {
+      await browser?.close();
+    } catch (_) {
+      // Already gone because the user closed it.
+    }
+  }
+}
+
+Future<_LaunchedContext> _launchContext(
+    Playwright playwright, LaunchConfiguration configuration,
+    {required bool headless}) async {
+  final browserType = switch (configuration.browserName) {
+    'firefox' => playwright.firefox,
+    'webkit' => playwright.webkit,
+    _ => playwright.chromium,
+  };
+  final options = configuration.contextOptions;
+  final viewport = options['viewport'] as Map?;
+  final geolocation = options['geolocation'] as Map?;
+  final httpCredentials = options['httpCredentials'] as Map?;
+  final recordHar = options['recordHar'] as Map?;
+  final permissions = options['permissions'] as List?;
+
+  final contextViewport = viewport == null
+      ? null
+      : (width: viewport['width'] as int, height: viewport['height'] as int);
+  final contextGeolocation = geolocation == null
+      ? null
+      : (
+          latitude: (geolocation['latitude'] as num).toDouble(),
+          longitude: (geolocation['longitude'] as num).toDouble(),
+          accuracy: 0.0,
+        );
+  final contextCredentials = httpCredentials == null
+      ? null
+      : (
+          username: httpCredentials['username'] as String,
+          password: httpCredentials['password'] as String,
+          origin: null,
+        );
+  final contextHar = recordHar == null
+      ? null
+      : RecordHarOptions(
+          path: recordHar['path'] as String,
+          mode: HarMode.minimal,
+          urlFilter: recordHar['urlFilter'],
+        );
+  final deviceScaleFactor = (options['deviceScaleFactor'] as num?)?.toDouble();
+
+  Browser? browser;
+  final BrowserContext context;
+  if (configuration.userDataDir != null) {
+    context = await browserType.launchPersistentContext(
+      configuration.userDataDir!,
+      headless: headless,
+      channel: configuration.channel,
+      proxy: configuration.proxy,
+      handleSIGINT: false,
+      viewport: contextViewport,
+      userAgent: options['userAgent'] as String?,
+      locale: options['locale'] as String?,
+      timezoneId: options['timezoneId'] as String?,
+      colorScheme: options['colorScheme'] as String?,
+      deviceScaleFactor: deviceScaleFactor,
+      isMobile: options['isMobile'] as bool? ?? false,
+      hasTouch: options['hasTouch'] as bool? ?? false,
+      httpCredentials: contextCredentials,
+      geolocation: contextGeolocation,
+      permissions: permissions?.cast<String>(),
+      recordHar: contextHar,
+    );
+  } else {
+    browser = await browserType.launch(
+      headless: headless,
+      channel: configuration.channel,
+      proxy: configuration.proxy,
+      handleSIGINT: false,
+    );
+    context = await browser.newContext(
+      viewport: contextViewport,
+      userAgent: options['userAgent'] as String?,
+      locale: options['locale'] as String?,
+      timezoneId: options['timezoneId'] as String?,
+      colorScheme: options['colorScheme'] as String?,
+      deviceScaleFactor: deviceScaleFactor,
+      isMobile: options['isMobile'] as bool? ?? false,
+      hasTouch: options['hasTouch'] as bool? ?? false,
+      httpCredentials: contextCredentials,
+      geolocation: contextGeolocation,
+      permissions: permissions?.cast<String>(),
+      recordHar: contextHar,
+    );
+  }
+  if (configuration.saveTrace != null) {
+    await context.tracing.start(screenshots: true, snapshots: true);
+  }
+  return _LaunchedContext(browser, context, configuration);
+}
+
+/// Upstream's `openPage` rule for the URL argument: a path that exists is a
+/// file, and anything without a scheme is taken as an `http://` address.
+String normalizeCodegenUrl(String url) {
+  if (File(url).existsSync()) return Uri.file(p.absolute(url)).toString();
+  if (!url.startsWith('http') &&
+      !url.startsWith('file://') &&
+      !url.startsWith('about:') &&
+      !url.startsWith('data:')) {
+    return 'http://$url';
+  }
+  return url;
+}
+
 /// Runs one recording session and returns the generated source.
 ///
 /// Split out of [CodegenCommand] so a test can drive it without the argument
-/// parser.
+/// parser. The session ends when the last page closes, when the browser goes
+/// away, or when [exitAfter] passes — upstream's
+/// `PWTEST_CLI_EXIT_AFTER_TIMEOUT`.
 Future<String> runCodegen({
-  required String browserName,
+  OpenOptions options = const OpenOptions(),
   String target = 'dart-test',
   String? url,
   String? outputPath,
@@ -109,36 +701,35 @@ Future<String> runCodegen({
   bool headless = false,
   bool quiet = false,
   bool isUnderTest = false,
-  Duration? timeout,
+  Duration? exitAfter,
   FutureOr<void> Function(Page page)? onReady,
 }) async {
+  final configuration = resolveLaunchConfiguration(options, headless: headless);
   final playwright = await Playwright.create();
-  final browserType = switch (browserName) {
-    'firefox' => playwright.firefox,
-    'webkit' => playwright.webkit,
-    _ => playwright.chromium,
-  };
-  final browser = await browserType.launch(headless: headless);
-  final context = await browser.newContext();
+  final launched =
+      await _launchContext(playwright, configuration, headless: headless);
+  final context = launched.context;
 
   final recorder = Recorder(
     context,
     language: generatorById(target).highlighter,
     testIdAttributeName: testIdAttributeName,
     isUnderTest: isUnderTest,
+    actionTimeout: configuration.timeout,
   );
-  await recorder.install();
-
   final collection = RecorderCollection(
     recorder: recorder,
     generatorId: target,
-    options: LanguageGeneratorOptions(
-      browserName: browserName,
-      launchOptions: {'headless': false},
-      contextOptions: const {},
-    ),
-    outputFile: outputPath == null ? null : ThrottledFile(outputPath),
+    options: configuration.generatorOptions,
+    outputFile:
+        outputPath == null ? null : ThrottledFile(p.absolute(outputPath)),
   );
+  // Recording from the start, as upstream's `_showRecorder({mode:
+  // 'recording'})` before `openPage`: the page the session opens — or the one
+  // a persistent context already has — is the `newPage()` of the generated
+  // library code, and an action reported while the recorder is off is lost.
+  await recorder.setMode(RecorderMode.recording);
+  await recorder.install();
 
   StreamSubscription<RecorderEvent>? printer;
   if (!quiet) {
@@ -155,23 +746,47 @@ Future<String> runCodegen({
     });
   }
 
-  // The session ends when the user closes the browser, or when the caller's
-  // deadline passes. The subscription is opened before anything can close the
-  // context, so a fast caller cannot miss the event and hang until the
-  // deadline.
-  final closed = context.onClose.first;
+  // The session ends when the context goes away, or — as upstream does — when
+  // its last page closes, which is what a user closing the window means. The
+  // subscriptions are opened before anything can close, so a fast caller
+  // cannot miss the event and hang until the deadline.
+  final done = Completer<void>();
+  void finish() {
+    if (!done.isCompleted) done.complete();
+  }
 
-  final page = await context.newPage();
-  await recorder.setMode(RecorderMode.recording);
+  final subscriptions = <StreamSubscription<Object?>>[
+    context.onClose.listen((_) => finish()),
+  ];
+  void watchPage(Page page) {
+    subscriptions.add(page.onFrameNavigated.listen((frame) {
+      final uri = Uri.tryParse(frame.url());
+      if (uri != null && (uri.scheme == 'http' || uri.scheme == 'https')) {
+        launched.visitedOrigins.add(uri.origin);
+      }
+    }));
+    subscriptions.add(page.onClose.listen((_) {
+      if (context.pages().every((page) => page.isClosed())) finish();
+    }));
+  }
+
+  subscriptions.add(context.onPage.listen(watchPage));
+  context.pages().forEach(watchPage);
+
+  // A persistent context opens with a page already; reuse it, as upstream's
+  // `openPage` does.
+  final page = context.pages().isNotEmpty
+      ? context.pages().first
+      : await context.newPage();
   if (url != null) {
-    await page.goto(url);
+    await page.goto(normalizeCodegenUrl(url), timeout: configuration.timeout);
   }
   await onReady?.call(page);
 
-  if (timeout != null) {
-    await closed.timeout(timeout, onTimeout: () {});
+  if (exitAfter != null) {
+    await done.future.timeout(exitAfter, onTimeout: () {});
   } else {
-    await closed;
+    await done.future;
   }
 
   recorder.flushPendingActions();
@@ -182,12 +797,11 @@ Future<String> runCodegen({
 
   final text = collection.generate().text;
   await printer?.cancel();
+  for (final subscription in subscriptions) {
+    await subscription.cancel();
+  }
   await collection.dispose();
   await recorder.dispose();
-  try {
-    await browser.close();
-  } catch (_) {
-    // Already gone because the user closed it.
-  }
+  await launched.close();
   return text;
 }
