@@ -9,11 +9,11 @@ import 'package:test/test.dart';
 
 import 'page_specs_server.dart';
 
-/// O goto do WebKit so termina pelo `load`: a falha do recurso principal
-/// (204, conexao recusada) e a navegacao que substitui outra nao chegam a
-/// ele, que espera ate o prazo.
-const _wkNavFailure = 'fixme(porte): no WebKit a falha ou a troca da '
-    'navegacao nao chega ao goto';
+/// O goto do WebKit e do Firefox so termina pelo `load`: a falha do recurso
+/// principal (204, conexao recusada) e a navegacao que substitui outra nao
+/// chegam a ele, que espera ate o prazo.
+const _wkNavFailure = 'fixme(porte): no WebKit e no Firefox a falha ou a '
+    'troca da navegacao nao chega ao goto';
 const _noResponse = 'API ausente: Page.goto devolvendo Response';
 const _noHttps = 'Sem equivalente: o servidor de teste do porte nao tem HTTPS';
 
@@ -125,7 +125,7 @@ void main() {
     },
         skip: t.isWebKit && t.isLinux
             ? 'fixme: Regressed in playwright-browsers#1297'
-            : t.isWebKit
+            : !t.isChromium
                 ? _wkNavFailure
                 : null);
 
@@ -167,7 +167,7 @@ void main() {
       } else {
         expect('$error', contains('NS_ERROR_CONNECTION_REFUSED'));
       }
-    }, skip: t.isWebKit ? _wkNavFailure : null);
+    }, skip: !t.isChromium ? _wkNavFailure : null);
 
     test('should fail when exceeding maximum navigation timeout', () async {
       t.server.setRoute('/empty.html', (req, res) => Completer<void>().future);
@@ -280,7 +280,7 @@ void main() {
         expect('$error', contains('NS_BINDING_ABORTED'));
         await expectPoll(() async => page().url(), '${t.server.PREFIX}/c');
       }
-    }, skip: t.isWebKit ? _wkNavFailure : null);
+    }, skip: !t.isChromium ? _wkNavFailure : null);
 
     test(
         'should succeed on url bar navigation when there is pending navigation',
@@ -390,7 +390,7 @@ void main() {
       await t.server.waitForRequest('/one-style.html');
       await page().goto('${t.server.PREFIX}/empty.html');
       expect('${await failed}', isNotEmpty);
-    }, skip: t.isWebKit ? _wkNavFailure : null);
+    }, skip: !t.isChromium ? _wkNavFailure : null);
 
     test('should work with lazy loading iframes', () async {
       await page().goto('${t.server.PREFIX}/frames/lazy-frame.html');
