@@ -551,6 +551,11 @@ class ElementHandleImpl extends JSHandleImpl implements ElementHandle {
   Future<Frame?> contentFrame() async {
     final frame = _frame;
     if (frame == null) return null;
+    // Only an iframe/frame owns a frame: the engines also report the frame
+    // of any node *inside* one (document.documentElement of the child).
+    final isOwner = await evaluate(
+        "(el) => el.nodeName === 'IFRAME' || el.nodeName === 'FRAME'");
+    if (isOwner != true) return null;
     final child = await frame.coreFrame.page.contentFrame(_coreElementHandle);
     if (child == null) return null;
     return FrameImpl(child, frame.page());

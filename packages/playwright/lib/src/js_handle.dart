@@ -1,6 +1,8 @@
 import 'dart:convert';
 
 import 'package:playwright_core/src/server/core_js_handle.dart';
+import 'package:playwright_core/src/server/evaluation_serializer.dart'
+    show kEvaluationSerializerSource, parseEvaluationResult;
 import 'package:playwright_protocol/playwright_protocol.dart'
     show PlaywrightException;
 
@@ -88,8 +90,11 @@ class JSHandleImpl implements JSHandle {
   }
 
   @override
-  Future<dynamic> jsonValue() =>
-      _coreHandle.evaluate('(object) => JSON.parse(JSON.stringify(object))');
+  Future<dynamic> jsonValue() async =>
+      // The same serializer as evaluate (upstream uses it for both): dates,
+      // URLs, -0 and cycles survive, and toJSON is not called.
+      parseEvaluationResult(await _coreHandle
+          .evaluate('(object) => ($kEvaluationSerializerSource)(object)'));
 
   @override
   ElementHandle? asElement() => null;
@@ -101,8 +106,16 @@ class JSHandleImpl implements JSHandle {
   @override
   Future<Map<String, dynamic>> getProperties() => _coreHandle.getProperties();
 
+  bool _disposed = false;
+
+  /// Upstream allows disposing twice; the second release would ask the engine
+  /// about an object it already forgot.
   @override
-  Future<void> dispose() => _coreHandle.dispose();
+  Future<void> dispose() async {
+    if (_disposed) return;
+    _disposed = true;
+    await _coreHandle.dispose();
+  }
 }
 
 /// A handle to a primitive value (a number, a string, `null`...).

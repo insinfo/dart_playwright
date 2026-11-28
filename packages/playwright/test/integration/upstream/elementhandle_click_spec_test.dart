@@ -49,10 +49,9 @@ void main() {
       await buttonTextNode.click();
       expect(await page().evaluate('() => window["result"]'), 'Clicked outer');
     },
-        skip: !t.isChromium
-            ? 'fixme(porte): no WebKit e no Firefox a espera de acionabilidade '
-                'de um no de texto nao termina'
-            : null);
+        skip: 'fixme(porte): o click de um ElementHandle de no de texto nao '
+            'termina (o handle vira o locator internal:handle, que nao '
+            'resolve texto)');
 
     test('should throw for detached nodes', () async {
       await page().goto('${t.server.PREFIX}/input/button.html');

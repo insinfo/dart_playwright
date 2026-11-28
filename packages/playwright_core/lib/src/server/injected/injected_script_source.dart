@@ -703,11 +703,6 @@ function clickablePoint(element, position) {
       return { x: inside((left + right) / 2, left, right), y: inside((top + bottom) / 2, top, bottom) };
     }
   }
-  // A box with no area that still sits inside the viewport (a zero-sized
-  // input) is aimed at directly; one outside of it is not reachable.
-  const r = rects[0];
-  if (r.width * r.height <= 0.99 && r.left >= 0 && r.top >= 0 && r.left <= viewport.width && r.top <= viewport.height)
-    return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
   return { error: 'Element is outside of the viewport' };
 }
 

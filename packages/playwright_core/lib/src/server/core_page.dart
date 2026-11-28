@@ -1020,9 +1020,20 @@ class CorePdfOptions {
 /// contains forward slashes, which is exactly what joining with `/` produces.
 /// Chromium and WebKit tolerate it, so normalizing here is what makes the
 /// three agree.
-List<String> normalizeInputFilePaths(List<String> paths) => [
-      for (final path in paths) p.normalize(File(path).absolute.path),
-    ];
+List<String> normalizeInputFilePaths(List<String> paths) {
+  final normalized = <String>[];
+  for (final path in paths) {
+    final absolute = p.normalize(File(path).absolute.path);
+    // Upstream reads the files on the client first, so a missing one fails
+    // with the filesystem's error instead of an input that stays empty.
+    if (FileSystemEntity.typeSync(absolute) == FileSystemEntityType.notFound) {
+      throw PlaywrightException(
+          "ENOENT: no such file or directory, stat '$path'");
+    }
+    normalized.add(absolute);
+  }
+  return normalized;
+}
 
 /// File chooser emission shared by the engine pages.
 ///
@@ -1595,13 +1606,26 @@ mixin CorePageInputHelpers {
 
   Future<void> pressTarget(
       CoreFrame frame, String resolverJs, String key) async {
-    await focusTarget(frame, resolverJs);
+    await _focusResettingSelection(frame, resolverJs);
     await keyboard.press(key);
   }
 
+  /// injectedScript.ts#focusNode with `resetSelectionIfNotFocused`: an
+  /// input that did not have the focus gets the caret at the start, so the
+  /// keys go in front of the value instead of replacing an old selection.
+  Future<void> _focusResettingSelection(CoreFrame frame, String resolverJs) =>
+      _focusWithRetry(frame, resolverJs, '''
+        if (!__pwWasFocused && el.nodeName.toLowerCase() === 'input') {
+          try { el.setSelectionRange(0, 0); } catch (e) {}
+        }
+      ''', beforeFocusJs: '''
+        const __pwWasFocused = el.ownerDocument.activeElement === el &&
+            el.ownerDocument.hasFocus();
+      ''');
+
   Future<void> typeTarget(
       CoreFrame frame, String resolverJs, String text) async {
-    await focusTarget(frame, resolverJs);
+    await _focusResettingSelection(frame, resolverJs);
     await keyboard.type(text);
   }
 
@@ -1734,12 +1758,14 @@ mixin CorePageInputHelpers {
   /// the page and e.g. Backspace navigates back). Verify activeElement and
   /// retry briefly before giving up.
   Future<void> _focusWithRetry(
-      CoreFrame frame, String resolverJs, String afterFocusJs) async {
+      CoreFrame frame, String resolverJs, String afterFocusJs,
+      {String beforeFocusJs = ''}) async {
     for (var attempt = 0; attempt < 10; attempt++) {
       final focused = await evaluateInjected(frame, '''
         () => {
           const el = $resolverJs;
           if (!el) throw new Error('Element not found');
+          $beforeFocusJs
           el.focus();
           $afterFocusJs
           if (el.ownerDocument.activeElement === el) return true;
