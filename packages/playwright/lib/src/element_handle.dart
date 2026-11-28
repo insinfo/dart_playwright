@@ -1,10 +1,14 @@
 import 'dart:convert';
 
 import 'package:playwright_core/src/server/core_element_handle.dart';
+import 'package:playwright_core/src/server/selectors.dart';
+import 'package:playwright_protocol/playwright_protocol.dart'
+    show PlaywrightException, TimeoutException;
 
 import 'frame.dart';
 import 'js_handle.dart';
 import 'locator.dart';
+import 'timeout_settings.dart';
 
 /// Represents an in-page DOM element.
 ///
@@ -12,6 +16,11 @@ import 'locator.dart';
 /// and goes stale when the DOM changes, while a locator re-resolves on every
 /// use. The handle API exists because upstream has it and because some
 /// operations (frame ownership, for one) are naturally expressed on a node.
+///
+/// The actions (click, fill, check...) run the same actionability checks a
+/// locator does, against this one element. When the element has left the
+/// DOM they fail at once with [ElementNotAttachedError] instead of waiting,
+/// as upstream's do.
 abstract class ElementHandle extends JSHandle {
   /// Gets the text content of the element.
   Future<String> textContent();
@@ -28,14 +37,125 @@ abstract class ElementHandle extends JSHandle {
   /// An attribute value, or null when absent.
   Future<String?> getAttribute(String name);
 
-  /// Clicks the element.
-  Future<void> click();
+  // ---------------------------------------------------------------- query
+
+  /// The first element matching [selector] inside this one, or null.
+  ///
+  /// Upstream's `elementHandle.$()`.
+  Future<ElementHandle?> querySelector(String selector);
+
+  /// Every element matching [selector] inside this one.
+  ///
+  /// Upstream's `elementHandle.$$()`.
+  Future<List<ElementHandle>> querySelectorAll(String selector);
+
+  /// Evaluate [expression] with the first element matching [selector]
+  /// inside this one; throws when there is none. Upstream's `$eval`.
+  Future<dynamic> evalOnSelector(String selector, String expression,
+      {Object? arg});
+
+  /// Evaluate [expression] with the array of elements matching [selector]
+  /// inside this one. Upstream's `$$eval`.
+  Future<dynamic> evalOnSelectorAll(String selector, String expression,
+      {Object? arg});
+
+  /// Wait until [selector], resolved inside this element, reaches [state].
+  ///
+  /// Returns a handle for the attached/visible states and null for
+  /// detached/hidden, like [Frame.waitForSelector].
+  Future<ElementHandle?> waitForSelector(String selector,
+      {WaitForSelectorState state = WaitForSelectorState.visible,
+      Duration? timeout,
+      bool strict = false});
+
+  /// Wait until the element is `visible`, `hidden`, `stable`, `enabled`,
+  /// `disabled` or `editable`.
+  ///
+  /// A detached element counts as hidden; for every other state it throws
+  /// [ElementNotAttachedError].
+  Future<void> waitForElementState(String state, {Duration? timeout});
+
+  // -------------------------------------------------------------- actions
+
+  /// Clicks the element with a trusted mouse click, after the actionability
+  /// checks.
+  Future<void> click(
+      {String button = 'left',
+      int clickCount = 1,
+      Duration? delay,
+      ({double x, double y})? position,
+      Duration? timeout,
+      bool force = false});
+
+  /// Double-clicks the element.
+  Future<void> dblclick(
+      {String button = 'left',
+      Duration? delay,
+      ({double x, double y})? position,
+      Duration? timeout,
+      bool force = false});
+
+  /// Moves the mouse over the element.
+  Future<void> hover(
+      {({double x, double y})? position,
+      Duration? timeout,
+      bool force = false});
+
+  /// Taps the element. Needs `hasTouch: true` on the context.
+  Future<void> tap(
+      {({double x, double y})? position,
+      Duration? timeout,
+      bool force = false});
 
   /// Fills the element.
-  Future<void> fill(String value);
+  Future<void> fill(String value, {Duration? timeout, bool force = false});
 
   /// Focuses the element.
   Future<void> focus();
+
+  /// Focuses the element, then presses [key] (or a chord like `Control+A`).
+  Future<void> press(String key, {Duration? timeout});
+
+  /// Focuses the element, then types [text] key by key.
+  Future<void> type(String text, {Duration? timeout});
+
+  /// Checks a checkbox or radio.
+  Future<void> check({Duration? timeout, bool force = false});
+
+  /// Unchecks a checkbox.
+  Future<void> uncheck({Duration? timeout, bool force = false});
+
+  /// Checks or unchecks a checkbox or radio.
+  Future<void> setChecked(bool checked,
+      {Duration? timeout, bool force = false});
+
+  /// Selects options of a `<select>`; see [Locator.selectOption].
+  Future<List<String>> selectOption(dynamic value,
+      {Duration? timeout, bool force = false});
+
+  /// Selects the element's text (or its input's value).
+  Future<void> selectText({Duration? timeout});
+
+  /// Points this `<input type=file>` at [paths].
+  Future<void> setInputFiles(List<String> paths, {Duration? timeout});
+
+  /// Dispatches a DOM event of [type] on the element.
+  Future<void> dispatchEvent(String type,
+      {Map<String, dynamic>? eventInit, Duration? timeout});
+
+  /// A screenshot of the element; see [Locator.screenshot].
+  Future<List<int>> screenshot(
+      {String? path,
+      String type = 'png',
+      int? quality,
+      String scale = 'device',
+      Duration? timeout,
+      List<Locator> mask = const [],
+      String maskColor = '#F0F',
+      String animations = 'allow',
+      String caret = 'hide',
+      String? style,
+      bool omitBackground = false});
 
   /// Scrolls the element into view if needed.
   Future<void> scrollIntoViewIfNeeded();
@@ -63,7 +183,57 @@ class ElementHandleImpl extends JSHandleImpl implements ElementHandle {
 
   ElementHandleImpl(this._coreElementHandle, {FrameImpl? frame})
       : _frame = frame,
-        super(_coreElementHandle);
+        super(_coreElementHandle, frame: frame);
+
+  @override
+  ElementHandle? asElement() => this;
+
+  // ------------------------------------------------------------- the trick
+
+  Future<String>? _registration;
+
+  /// Registers the element on its own window under a fresh id, once.
+  ///
+  /// The actions are built on [Locator], whose selector is resolved by the
+  /// injected engine from JSON. An `internal:handle` part pointing at this id
+  /// makes the locator resolve to exactly this element, so a handle gets the
+  /// locator's actionability checks and trusted input without a second
+  /// implementation of either. A detached element (or a navigated window,
+  /// which drops the registry) fails the part, which surfaces as
+  /// [ElementNotAttachedError].
+  Future<String> _id() => _registration ??= _coreElementHandle.evaluate('''
+        (el) => {
+          const win = el.ownerDocument.defaultView;
+          const registry = (win.__pwDartHandles ||= new Map());
+          const id = 'h' + (win.__pwDartHandleSeq = (win.__pwDartHandleSeq || 0) + 1);
+          registry.set(id, el);
+          return id;
+        }
+      ''').then((id) => id as String);
+
+  FrameImpl get _ownFrame {
+    final frame = _frame;
+    if (frame == null) {
+      throw PlaywrightException(
+          'This element handle does not know its frame, so it cannot act on '
+          'the element');
+    }
+    return frame;
+  }
+
+  /// A locator resolving to this element, optionally narrowed by [more].
+  Future<LocatorImpl> _locator(
+          [List<Map<String, dynamic>> more = const []]) async =>
+      LocatorImpl(
+          _ownFrame, ParsedSelector([Selectors.handle(await _id()), ...more]));
+
+  /// A locator for [selector] resolved inside this element.
+  Future<LocatorImpl> _inner(String selector) async {
+    final self = await _locator();
+    return self.locator(selector) as LocatorImpl;
+  }
+
+  // ---------------------------------------------------------------- state
 
   @override
   Future<String> textContent() => _coreElementHandle.textContent();
@@ -87,14 +257,214 @@ class ElementHandleImpl extends JSHandleImpl implements ElementHandle {
     return result as String?;
   }
 
-  @override
-  Future<void> click() => _coreElementHandle.click();
+  // ---------------------------------------------------------------- query
 
   @override
-  Future<void> fill(String value) => _coreElementHandle.fill(value);
+  Future<ElementHandle?> querySelector(String selector) async {
+    final target = await _inner(selector);
+    if (await target.count() == 0) return null;
+    return target.first.elementHandle();
+  }
 
   @override
-  Future<void> focus() => _coreElementHandle.focus();
+  Future<List<ElementHandle>> querySelectorAll(String selector) async =>
+      (await _inner(selector)).elementHandles();
+
+  @override
+  Future<dynamic> evalOnSelector(String selector, String expression,
+      {Object? arg}) async {
+    final target = await _inner(selector);
+    if (await target.count() == 0) {
+      throw PlaywrightException(
+          'Failed to find element matching selector "$selector"');
+    }
+    return target.first.evaluate(expression, arg: arg, strict: false);
+  }
+
+  @override
+  Future<dynamic> evalOnSelectorAll(String selector, String expression,
+          {Object? arg}) async =>
+      (await _inner(selector)).evaluateAll(arg == null
+          ? expression
+          : '(elements) => ($expression)(elements, ${jsonEncode(arg)})');
+
+  @override
+  Future<ElementHandle?> waitForSelector(String selector,
+      {WaitForSelectorState state = WaitForSelectorState.visible,
+      Duration? timeout,
+      bool strict = false}) async {
+    final target = await _inner(selector);
+    await target.waitFor(state: state, timeout: timeout, strict: strict);
+    if (state == WaitForSelectorState.detached ||
+        state == WaitForSelectorState.hidden) {
+      return null;
+    }
+    return target.elementHandle(timeout: timeout, strict: strict);
+  }
+
+  static const _elementStates = {
+    'visible',
+    'hidden',
+    'stable',
+    'enabled',
+    'disabled',
+    'editable',
+  };
+
+  @override
+  Future<void> waitForElementState(String state, {Duration? timeout}) async {
+    if (!_elementStates.contains(state)) {
+      throw ArgumentError.value(
+          state, 'state', 'expected one of ${_elementStates.join(', ')}');
+    }
+    final effective = _frame == null
+        ? (timeout ?? kDefaultTimeout)
+        : timeoutSettingsForPage(_frame.coreFrame.page).timeout(timeout);
+    final deadline = DateTime.now().add(effective);
+    while (true) {
+      final result = await _coreElementHandle.evaluate('''
+        (el) => {
+          if (!el.isConnected)
+            return ${jsonEncode(state)} === 'hidden' ? 'ok' : 'detached';
+          const missing = window.__pwDart.checkStates(el, [${jsonEncode(state)}]);
+          return missing === null ? 'ok' : missing;
+        }
+      ''');
+      if (result == 'ok') return;
+      if (result == 'detached' || result == 'attached') {
+        throw ElementNotAttachedError();
+      }
+      if (!DateTime.now().isBefore(deadline)) {
+        throw TimeoutException(
+            'Timeout ${effective.inMilliseconds}ms exceeded waiting for '
+            'element to be $state',
+            timeout: effective);
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
+  }
+
+  // -------------------------------------------------------------- actions
+
+  @override
+  Future<void> click(
+          {String button = 'left',
+          int clickCount = 1,
+          Duration? delay,
+          ({double x, double y})? position,
+          Duration? timeout,
+          bool force = false}) async =>
+      (await _locator()).click(
+          button: button,
+          clickCount: clickCount,
+          delay: delay,
+          position: position,
+          timeout: timeout,
+          force: force);
+
+  @override
+  Future<void> dblclick(
+          {String button = 'left',
+          Duration? delay,
+          ({double x, double y})? position,
+          Duration? timeout,
+          bool force = false}) async =>
+      (await _locator()).dblclick(
+          button: button,
+          delay: delay,
+          position: position,
+          timeout: timeout,
+          force: force);
+
+  @override
+  Future<void> hover(
+          {({double x, double y})? position,
+          Duration? timeout,
+          bool force = false}) async =>
+      (await _locator())
+          .hover(position: position, timeout: timeout, force: force);
+
+  @override
+  Future<void> tap(
+          {({double x, double y})? position,
+          Duration? timeout,
+          bool force = false}) async =>
+      (await _locator())
+          .tap(position: position, timeout: timeout, force: force);
+
+  @override
+  Future<void> fill(String value,
+          {Duration? timeout, bool force = false}) async =>
+      (await _locator()).fill(value, timeout: timeout, force: force);
+
+  @override
+  Future<void> focus() async => (await _locator()).focus();
+
+  @override
+  Future<void> press(String key, {Duration? timeout}) async =>
+      (await _locator()).press(key, timeout: timeout);
+
+  @override
+  Future<void> type(String text, {Duration? timeout}) async =>
+      (await _locator()).pressSequentially(text, timeout: timeout);
+
+  @override
+  Future<void> check({Duration? timeout, bool force = false}) async =>
+      (await _locator()).check(timeout: timeout, force: force);
+
+  @override
+  Future<void> uncheck({Duration? timeout, bool force = false}) async =>
+      (await _locator()).uncheck(timeout: timeout, force: force);
+
+  @override
+  Future<void> setChecked(bool checked,
+          {Duration? timeout, bool force = false}) async =>
+      (await _locator()).setChecked(checked, timeout: timeout, force: force);
+
+  @override
+  Future<List<String>> selectOption(dynamic value,
+          {Duration? timeout, bool force = false}) async =>
+      (await _locator()).selectOption(value, timeout: timeout, force: force);
+
+  @override
+  Future<void> selectText({Duration? timeout}) async =>
+      (await _locator()).selectText(timeout: timeout);
+
+  @override
+  Future<void> setInputFiles(List<String> paths, {Duration? timeout}) async =>
+      (await _locator()).setInputFiles(paths, timeout: timeout);
+
+  @override
+  Future<void> dispatchEvent(String type,
+          {Map<String, dynamic>? eventInit, Duration? timeout}) async =>
+      (await _locator())
+          .dispatchEvent(type, eventInit: eventInit, timeout: timeout);
+
+  @override
+  Future<List<int>> screenshot(
+          {String? path,
+          String type = 'png',
+          int? quality,
+          String scale = 'device',
+          Duration? timeout,
+          List<Locator> mask = const [],
+          String maskColor = '#F0F',
+          String animations = 'allow',
+          String caret = 'hide',
+          String? style,
+          bool omitBackground = false}) async =>
+      (await _locator()).screenshot(
+          path: path,
+          type: type,
+          quality: quality,
+          scale: scale,
+          timeout: timeout,
+          mask: mask,
+          maskColor: maskColor,
+          animations: animations,
+          caret: caret,
+          style: style,
+          omitBackground: omitBackground);
 
   @override
   Future<void> scrollIntoViewIfNeeded() async {
@@ -165,4 +535,18 @@ class ElementHandleImpl extends JSHandleImpl implements ElementHandle {
 
   @override
   Frame? ownerFrame() => _frame;
+
+  @override
+  Future<void> dispose() async {
+    final registration = _registration;
+    if (registration != null) {
+      // Best effort: the window may already be gone, and with it the entry.
+      await registration
+          .then((id) => _coreElementHandle
+              .evaluate('(el) => el.ownerDocument.defaultView.__pwDartHandles'
+                  '?.delete(${jsonEncode(id)})'))
+          .catchError((Object _) => null);
+    }
+    await super.dispose();
+  }
 }

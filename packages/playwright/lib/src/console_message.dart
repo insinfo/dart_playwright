@@ -1,6 +1,8 @@
 import 'package:playwright_core/src/server/core_events.dart' as core;
+import 'package:playwright_core/src/server/core_page.dart' show coreEventPage;
 import 'package:playwright_core/src/server/core_worker.dart';
 
+import 'page.dart';
 import 'worker.dart';
 
 /// Where a console message was produced in the page.
@@ -33,6 +35,13 @@ abstract class ConsoleMessage {
   /// it, so `page.on('console')` reports both and this is what tells them
   /// apart.
   Worker? worker();
+
+  /// The page the message was logged in (for a worker's message, the page
+  /// that owns the worker), or null when it is not known.
+  Page? page();
+
+  /// When the message was logged, in milliseconds since the epoch.
+  double timestamp();
 }
 
 class ConsoleMessageImpl implements ConsoleMessage {
@@ -58,6 +67,15 @@ class ConsoleMessageImpl implements ConsoleMessage {
     final core = _message.worker;
     return core is CoreWorker ? WorkerImpl.forCore(core) : null;
   }
+
+  @override
+  Page? page() {
+    final page = coreEventPage[_message];
+    return page == null ? null : PageImpl.forCore(page);
+  }
+
+  @override
+  double timestamp() => _message.timestamp;
 
   @override
   String toString() => _message.toString();

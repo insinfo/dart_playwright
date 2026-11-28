@@ -391,6 +391,227 @@ abstract class CorePage extends EventEmitter {
   CoreCoverage get coverage;
 
   Future<void> close();
+
+  // ------------------------------------------------------- page API tail
+
+  /// Activates the page's tab, as a user switching to it would.
+  Future<void> bringToFront();
+
+  /// Asks the JavaScript engine to run a full garbage collection.
+  Future<void> requestGC();
+
+  /// Overrides CSS media features for this page. See [CorePageEmulation].
+  Future<void> emulateMedia(
+      {String? media,
+      String? colorScheme,
+      String? reducedMotion,
+      String? forcedColors,
+      String? contrast});
+
+  /// The viewport this page was last sized to, or the context's, or null
+  /// when neither set one. See [CorePageEmulation.viewportSize].
+  ({int width, int height})? get viewportSize;
+
+  /// Records the size [setViewportSize] applied, for [viewportSize].
+  void recordViewportSize(int width, int height);
+
+  /// The console messages kept for `page.consoleMessages()`. See
+  /// [CorePageRecords].
+  List<CoreConsoleMessage> consoleMessages({bool sinceNavigation = true});
+
+  /// Forgets the kept console messages.
+  void clearConsoleMessages();
+
+  /// The uncaught errors kept for `page.pageErrors()`.
+  List<CorePageError> pageErrors({bool sinceNavigation = true});
+
+  /// Forgets the kept page errors.
+  void clearPageErrors();
+
+  /// The last requests this page issued, oldest first, for
+  /// `page.requests()`. Typed [Object] because the request type lives in a
+  /// library that imports this one.
+  List<Object> get networkRequests;
+}
+
+/// The page an event payload (a console message, a download, a dialog) came
+/// from.
+///
+/// The payloads are engine-neutral value objects with no back reference; the
+/// page stamps them here when it emits them, so the public `page()` getters
+/// work whichever stream — page's or context's — delivered the object.
+final Expando<CorePage> coreEventPage = Expando<CorePage>('playwright.page');
+
+/// One entry of a [CorePageRecords] buffer, with upstream's navigation mark.
+class _Recorded<T> {
+  final T value;
+
+  /// Set on the last entry recorded before the main frame navigated to a new
+  /// document: what follows it is "since navigation".
+  bool navigationMark = false;
+
+  _Recorded(this.value);
+}
+
+/// The bounded buffers behind `page.consoleMessages()`, `page.pageErrors()`
+/// and `page.requests()`.
+///
+/// Upstream keeps them on the server page (`page.ts`: 200 console messages,
+/// 200 errors, 100 requests) so that what happened before anybody subscribed
+/// is still there to ask about. Recording happens in [emit], the single door
+/// every one of those events goes through, so no engine driver has to know.
+///
+/// A main-frame navigation marks the last entry of the console and error
+/// buffers, which is how the default `since-navigation` filter knows where
+/// the current document began.
+mixin CorePageRecords on EventEmitter {
+  static const int _maxConsoleMessages = 200;
+  static const int _maxPageErrors = 200;
+  static const int _maxRequests = 100;
+
+  final List<_Recorded<CoreConsoleMessage>> _consoleRecords = [];
+  final List<_Recorded<CorePageError>> _pageErrorRecords = [];
+  final List<Object> _requestRecords = [];
+
+  @override
+  bool emit(String event, [dynamic arg1, dynamic arg2, dynamic arg3]) {
+    switch (event) {
+      case 'console':
+        if (arg1 is CoreConsoleMessage) {
+          coreEventPage[arg1] = this as CorePage;
+          _push(_consoleRecords, _Recorded(arg1), _maxConsoleMessages);
+        }
+      case 'pageerror':
+        if (arg1 is CorePageError) {
+          _push(_pageErrorRecords, _Recorded(arg1), _maxPageErrors);
+        }
+      case 'request':
+        if (arg1 != null) _push(_requestRecords, arg1 as Object, _maxRequests);
+      case 'download':
+        if (arg1 != null) coreEventPage[arg1 as Object] = this as CorePage;
+      case 'frameNavigated':
+        if (arg1 is CoreFrame && arg1.parentFrame == null) {
+          if (_consoleRecords.isNotEmpty) {
+            _consoleRecords.last.navigationMark = true;
+          }
+          if (_pageErrorRecords.isNotEmpty) {
+            _pageErrorRecords.last.navigationMark = true;
+          }
+        }
+    }
+    return super.emit(event, arg1, arg2, arg3);
+  }
+
+  static void _push<T>(List<T> list, T value, int limit) {
+    list.add(value);
+    if (list.length > limit) list.removeRange(0, list.length - limit);
+  }
+
+  static List<T> _since<T>(List<_Recorded<T>> records, bool sinceNavigation) {
+    var start = 0;
+    if (sinceNavigation) {
+      final marked = records.lastIndexWhere((entry) => entry.navigationMark);
+      start = marked + 1;
+    }
+    return [for (final entry in records.skip(start)) entry.value];
+  }
+
+  List<CoreConsoleMessage> consoleMessages({bool sinceNavigation = true}) =>
+      _since(_consoleRecords, sinceNavigation);
+
+  void clearConsoleMessages() => _consoleRecords.clear();
+
+  List<CorePageError> pageErrors({bool sinceNavigation = true}) =>
+      _since(_pageErrorRecords, sinceNavigation);
+
+  void clearPageErrors() => _pageErrorRecords.clear();
+
+  List<Object> get networkRequests => List.unmodifiable(_requestRecords);
+}
+
+/// The media features a page emulates, as upstream's `EmulatedMedia`.
+///
+/// Every field is either a value or `no-override`, which hands the feature
+/// back to the browser.
+typedef CoreEmulatedMedia = ({
+  String media,
+  String colorScheme,
+  String reducedMotion,
+  String forcedColors,
+  String contrast,
+});
+
+/// Per-page emulation state: `page.emulateMedia()` and the viewport the page
+/// was sized to.
+///
+/// Upstream's `page.emulatedMedia()` merges the page's overrides over the
+/// context options; this does the same, so re-applying the page's media never
+/// drops a `colorScheme` the context asked for. The engines only translate
+/// the merged value into their own commands, in [applyEmulatedMedia].
+mixin CorePageEmulation {
+  CoreBrowserContext? get browserContext;
+
+  String? _media;
+  String? _colorScheme;
+  String? _reducedMotion;
+  String? _forcedColors;
+  String? _contrast;
+  ({int width, int height})? _viewportOverride;
+
+  /// Sends [media] to the browser. Implemented by each engine page.
+  Future<void> applyEmulatedMedia(CoreEmulatedMedia media);
+
+  /// The page's media overrides merged over the context's options.
+  CoreEmulatedMedia get emulatedMedia {
+    final options = browserContext?.options;
+    return (
+      media: _media ?? 'no-override',
+      colorScheme: _colorScheme ?? options?.colorScheme ?? 'no-override',
+      reducedMotion: _reducedMotion ?? options?.reducedMotion ?? 'no-override',
+      forcedColors: _forcedColors ?? options?.forcedColors ?? 'no-override',
+      contrast: _contrast ?? 'no-override',
+    );
+  }
+
+  /// Applies the given overrides; a null argument leaves that feature as it
+  /// was, `no-override` resets it.
+  ///
+  /// On failure the previous state is restored, as upstream does, and the
+  /// error is rethrown.
+  Future<void> emulateMedia(
+      {String? media,
+      String? colorScheme,
+      String? reducedMotion,
+      String? forcedColors,
+      String? contrast}) async {
+    final previous =
+        (_media, _colorScheme, _reducedMotion, _forcedColors, _contrast);
+    if (media != null) _media = media;
+    if (colorScheme != null) _colorScheme = colorScheme;
+    if (reducedMotion != null) _reducedMotion = reducedMotion;
+    if (forcedColors != null) _forcedColors = forcedColors;
+    if (contrast != null) _contrast = contrast;
+    try {
+      await applyEmulatedMedia(emulatedMedia);
+    } catch (_) {
+      _media = previous.$1;
+      _colorScheme = previous.$2;
+      _reducedMotion = previous.$3;
+      _forcedColors = previous.$4;
+      _contrast = previous.$5;
+      rethrow;
+    }
+  }
+
+  /// The viewport the page was last sized to with `setViewportSize`, else
+  /// the context's `viewport` option, else null — which is what upstream
+  /// returns for a context created without a viewport.
+  ({int width, int height})? get viewportSize =>
+      _viewportOverride ?? browserContext?.options.viewport;
+
+  void recordViewportSize(int width, int height) {
+    _viewportOverride = (width: width, height: height);
+  }
 }
 
 /// Whether [expression] is a function the caller means to be *called*, rather
@@ -468,6 +689,8 @@ mixin CorePageDialogs on EventEmitter {
 
   /// Routes an opened [dialog] to whoever is watching, or auto-dismisses it.
   void dispatchDialog(Dialog dialog) {
+    dialog.page = this;
+    dialog.onClosed = () => emit('dialogclosed', dialog);
     final handler = _dialogHandler;
     final context = browserContext;
     final watchedByPage = listenerCount('dialog') > 0;

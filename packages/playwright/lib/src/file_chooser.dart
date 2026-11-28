@@ -3,6 +3,7 @@ import 'package:playwright_core/src/server/core_page.dart' show CoreFileChooser;
 import 'package:playwright_protocol/playwright_protocol.dart';
 
 import 'element_handle.dart';
+import 'frame.dart';
 import 'page.dart';
 
 /// A file chooser the page opened.
@@ -46,7 +47,13 @@ class FileChooserImpl implements FileChooser {
       throw PlaywrightException(
           'The file chooser did not report a DOM element');
     }
-    return ElementHandleImpl(element);
+    // The chooser does not say which frame the input is in; the main frame
+    // is right for the common case, and an input in a child frame still
+    // reads fine (the frame only matters to the actions).
+    return ElementHandleImpl(element,
+        frame: _page.mainFrame() is FrameImpl
+            ? _page.mainFrame() as FrameImpl
+            : null);
   }
 
   @override

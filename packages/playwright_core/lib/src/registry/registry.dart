@@ -122,17 +122,19 @@ class BrowserRegistry {
     final descriptor = getDescriptor(browserName);
     if (descriptor == null) return null;
     final platform = HostPlatform.detect();
-    final downloadPath = _downloadPaths[browserName]?[platform];
+    var downloadPath = _downloadPaths[browserName]?[platform];
     if (downloadPath != null) {
+      if (browserName == 'webkit' && platform.startsWith('mac-')) {
+        downloadPath = downloadPath.replaceFirst('webkit-mac-15',
+            'webkit-mac-${webkitMacBuild(HostPlatform.macMajorVersion())}');
+      }
       return downloadPath.replaceFirst(
           '%s', descriptor.effectiveRevision(platform));
     }
-    if (browserName == 'chromium') {
-      // Chromium uses Chrome for Testing (CFT) URLs
-      final suffix = _cftSuffixes[platform];
-      if (suffix != null && descriptor.browserVersion != null) {
-        return 'builds/cft/${descriptor.browserVersion}/$suffix';
-      }
+    // Chromium e o headless shell vem do Chrome for Testing (CfT).
+    final suffix = _cftSuffixes[browserName]?[platform];
+    if (suffix != null && descriptor.browserVersion != null) {
+      return 'builds/cft/${descriptor.browserVersion}/$suffix';
     }
     return null;
   }
@@ -207,7 +209,17 @@ const _executablePaths = <String, Map<String, List<String>?>>{
       'Google Chrome for Testing'
     ],
     'linux-x64': ['chrome-linux64', 'chrome'],
-    'linux-arm64': ['chrome-linux', 'chrome'],
+    'linux-arm64': ['chrome-linux-arm64', 'chrome'],
+  },
+  'chromium-headless-shell': {
+    'win-x64': ['chrome-headless-shell-win64', 'chrome-headless-shell.exe'],
+    'mac-x64': ['chrome-headless-shell-mac-x64', 'chrome-headless-shell'],
+    'mac-arm64': ['chrome-headless-shell-mac-arm64', 'chrome-headless-shell'],
+    'linux-x64': ['chrome-headless-shell-linux64', 'chrome-headless-shell'],
+    'linux-arm64': [
+      'chrome-headless-shell-linux-arm64',
+      'chrome-headless-shell'
+    ],
   },
   'firefox': {
     'win-x64': ['firefox', 'firefox.exe'],
@@ -233,9 +245,6 @@ const _executablePaths = <String, Map<String, List<String>?>>{
 };
 
 const _downloadPaths = <String, Map<String, String?>>{
-  'chromium': {
-    'linux-arm64': 'builds/chromium/%s/chromium-linux-arm64.zip',
-  },
   'firefox': {
     'win-x64': 'builds/firefox/%s/firefox-win64.zip',
     'mac-x64': 'builds/firefox/%s/firefox-mac.zip',
@@ -259,9 +268,30 @@ const _downloadPaths = <String, Map<String, String?>>{
   },
 };
 
-const _cftSuffixes = {
-  'win-x64': 'win64/chrome-win64.zip',
-  'mac-x64': 'mac-x64/chrome-mac-x64.zip',
-  'mac-arm64': 'mac-arm64/chrome-mac-arm64.zip',
-  'linux-x64': 'linux64/chrome-linux64.zip',
+/// Os dois executaveis que vem do Chrome for Testing, por plataforma
+/// (`cftUrl` do `registry/index.ts` do upstream).
+const _cftSuffixes = <String, Map<String, String>>{
+  'chromium': {
+    'win-x64': 'win64/chrome-win64.zip',
+    'mac-x64': 'mac-x64/chrome-mac-x64.zip',
+    'mac-arm64': 'mac-arm64/chrome-mac-arm64.zip',
+    'linux-x64': 'linux64/chrome-linux64.zip',
+    'linux-arm64': 'linux-arm64/chrome-linux-arm64.zip',
+  },
+  'chromium-headless-shell': {
+    'win-x64': 'win64/chrome-headless-shell-win64.zip',
+    'mac-x64': 'mac-x64/chrome-headless-shell-mac-x64.zip',
+    'mac-arm64': 'mac-arm64/chrome-headless-shell-mac-arm64.zip',
+    'linux-x64': 'linux64/chrome-headless-shell-linux64.zip',
+    'linux-arm64': 'linux-arm64/chrome-headless-shell-linux-arm64.zip',
+  },
 };
+
+/// O WebKit do macOS e compilado por versao do sistema: 14, 15 e 26. Uma
+/// versao mais nova que a ultima conhecida usa a ultima, como o upstream faz
+/// ao tratar `mac26` como teto.
+String webkitMacBuild(int macMajor) {
+  if (macMajor >= 26) return '26';
+  if (macMajor >= 15) return '15';
+  return '14';
+}

@@ -29,7 +29,9 @@ class WkPage extends EventEmitter
         CorePageAccessibility,
         CorePageInputHelpers,
         CorePageDialogs,
-        CorePageContentHelpers
+        CorePageContentHelpers,
+        CorePageRecords,
+        CorePageEmulation
     implements CorePage {
   final WkPageProxySession session;
   final String? browserContextId;
@@ -725,6 +727,50 @@ class WkPage extends EventEmitter
     final context = _contexts.contextFor(frameId);
     if (context is! WkExecutionContext) return;
     emitFileChooser(context.createHandle(Map<String, dynamic>.from(element)));
+  }
+
+  /// The page proxy activates the target (wkPage.ts `bringToFront`).
+  @override
+  Future<void> bringToFront() async {
+    final targetId = session.targetId ?? await session.waitForTarget();
+    await session.send('Target.activate', {'targetId': targetId});
+  }
+
+  @override
+  Future<void> requestGC() async {
+    await session.sendToTarget('Heap.gc');
+  }
+
+  /// WebKit spreads the features over four commands (wkPage.ts
+  /// `_setEmulateMedia`); a missing `value` removes the override.
+  @override
+  Future<void> applyEmulatedMedia(CoreEmulatedMedia media) async {
+    String? pick(String v, Map<String, String> map) => map[v];
+    await session.sendToTarget('Page.setEmulatedMedia',
+        {'media': media.media == 'no-override' ? '' : media.media});
+    final colorScheme =
+        pick(media.colorScheme, const {'light': 'Light', 'dark': 'Dark'});
+    await session.sendToTarget('Page.overrideUserPreference', {
+      'name': 'PrefersColorScheme',
+      if (colorScheme != null) 'value': colorScheme,
+    });
+    final reducedMotion = pick(media.reducedMotion,
+        const {'reduce': 'Reduce', 'no-preference': 'NoPreference'});
+    await session.sendToTarget('Page.overrideUserPreference', {
+      'name': 'PrefersReducedMotion',
+      if (reducedMotion != null) 'value': reducedMotion,
+    });
+    final forcedColors =
+        pick(media.forcedColors, const {'active': 'Active', 'none': 'None'});
+    await session.sendToTarget('Page.setForcedColors', {
+      if (forcedColors != null) 'forcedColors': forcedColors,
+    });
+    final contrast = pick(media.contrast,
+        const {'more': 'More', 'no-preference': 'NoPreference'});
+    await session.sendToTarget('Page.overrideUserPreference', {
+      'name': 'PrefersContrast',
+      if (contrast != null) 'value': contrast,
+    });
   }
 
   @override

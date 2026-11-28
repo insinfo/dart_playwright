@@ -246,7 +246,35 @@ function queryParts(root, parts) {
   const cache = new Map();
   let elements = [root];
   for (const part of parts) {
-    if (part.engine === 'nth') {
+    if (part.engine === 'handle') {
+      // An element handle used as a selector root: the Dart side registered
+      // the element under `part.id` on its own window. A detached element is
+      // a hard failure, as upstream's "Element is not attached to the DOM",
+      // not something waiting can fix.
+      const registry = window.__pwDartHandles;
+      const element = registry ? registry.get(part.id) : undefined;
+      if (!element || !element.isConnected) {
+        const error = new Error('Element is not attached to the DOM');
+        error.__pwDetached = true;
+        throw error;
+      }
+      elements = [element];
+    } else if (part.engine === 'chain') {
+      // Upstream's `internal:chain`: the inner selector, resolved inside each
+      // element matched so far.
+      const next = [];
+      for (const scope of elements) {
+        for (const element of queryParts(scope, part.parts)) {
+          if (element !== scope && !next.includes(element))
+            next.push(element);
+        }
+      }
+      elements = next;
+    } else if (part.engine === 'describe') {
+      // Upstream's `internal:describe` engine: it only names the locator, and
+      // keeps the elements it is given.
+      elements = elements.filter(e => e.nodeType === 1);
+    } else if (part.engine === 'nth') {
       let index = part.index;
       if (index < 0)
         index += elements.length;
@@ -360,6 +388,9 @@ function describeSelector(parts) {
       case 'hasNotText': return 'internal:has-not-text=' + describeText(part.text);
       case 'and': return 'internal:and=' + JSON.stringify(describeSelector(part.parts));
       case 'or': return 'internal:or=' + JSON.stringify(describeSelector(part.parts));
+      case 'describe': return 'internal:describe=' + JSON.stringify(part.description);
+      case 'handle': return 'internal:handle';
+      case 'chain': return 'internal:chain=' + JSON.stringify(describeSelector(part.parts));
       default: return part.engine;
     }
   }).join(' >> ');
@@ -1213,6 +1244,8 @@ window.__pwDart = {
     } catch (e) {
       if (isInvalidSelectorError(e))
         return { error: 'invalid', message: e.message };
+      if (e && e.__pwDetached)
+        return { error: 'detached', message: e.message };
       throw e;
     }
   },
@@ -1233,6 +1266,8 @@ window.__pwDart = {
     } catch (e) {
       if (isInvalidSelectorError(e))
         return { error: 'invalid', message: e.message };
+      if (e && e.__pwDetached)
+        return { error: 'detached', message: e.message };
       return { error: 'strict', message: e.message };
     }
     if (!element)
