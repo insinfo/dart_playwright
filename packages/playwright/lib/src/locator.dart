@@ -16,12 +16,14 @@ import 'test_id.dart';
 import 'frame_locator.dart';
 import 'js_handle.dart';
 import 'page.dart';
+import 'timeout_settings.dart';
 
 export 'package:playwright_core/src/server/selectors.dart'
     show RoleOptions, Selectors, TextMatch;
 
-/// The default timeout for locator actions and waits.
-const Duration kDefaultLocatorTimeout = Duration(seconds: 30);
+/// The default timeout for locator actions and waits, when neither the page
+/// nor the context set one with `setDefaultTimeout`.
+const Duration kDefaultLocatorTimeout = kDefaultTimeout;
 
 /// The element states a locator can wait for.
 enum WaitForSelectorState { attached, detached, visible, hidden }
@@ -51,6 +53,17 @@ class StrictModeViolation extends PlaywrightException {
 /// Mirrors upstream's `InvalidSelectorError`: a malformed selector is a bug in
 /// the test, so it is reported at once instead of being retried until the
 /// locator times out.
+/// Thrown when an element handle is used after its element left the DOM.
+///
+/// Upstream's "Element is not attached to the DOM": a handle points at one
+/// node, so waiting cannot bring it back, and the action fails at once.
+class ElementNotAttachedError extends PlaywrightException {
+  ElementNotAttachedError(
+      [super.message = 'Element is not attached to the DOM']);
+  @override
+  String toString() => 'ElementNotAttachedError: $message';
+}
+
 class InvalidSelectorError extends PlaywrightException {
   InvalidSelectorError(super.message);
   @override
@@ -66,11 +79,29 @@ mixin LocatorFactory {
   /// Builds a locator from raw selector engine parts, relative to this root.
   Locator byParts(List<Map<String, dynamic>> parts);
 
-  /// A locator for [selector], optionally narrowed the way
+  /// The parts [locator] appends for an inner [Locator]: a chain by default.
+  /// Each root checks that [inner] belongs to its frame.
+  List<Map<String, dynamic>> partsForInnerLocator(Locator inner) =>
+      [Selectors.chain(inner.selector)];
+
+  /// A locator for [selectorOrLocator], optionally narrowed the way
   /// `locator(selector, { hasText, has })` does upstream.
-  Locator locator(String selector,
+  ///
+  /// [selectorOrLocator] is a selector [String] or a [Locator], as upstream's
+  /// `string | Locator`. Under a locator, an inner [Locator] is resolved
+  /// inside each element this one matches (upstream's `internal:chain`); the
+  /// inner locator has to belong to the same frame.
+  Locator locator(Object selectorOrLocator,
       {Pattern? hasText, Pattern? hasNotText, Locator? has, Locator? hasNot}) {
-    final parts = <Map<String, dynamic>>[...Selectors.parse(selector).parts];
+    final List<Map<String, dynamic>> parts;
+    if (selectorOrLocator is String) {
+      parts = [...Selectors.parse(selectorOrLocator).parts];
+    } else if (selectorOrLocator is Locator) {
+      parts = [...partsForInnerLocator(selectorOrLocator)];
+    } else {
+      throw ArgumentError.value(selectorOrLocator, 'selectorOrLocator',
+          'expected a selector String or a Locator');
+    }
     if (hasText != null) parts.add(Selectors.hasText(hasText));
     if (hasNotText != null) parts.add(Selectors.hasNotText(hasNotText));
     if (has != null) parts.add(Selectors.has(has.selector));
@@ -181,6 +212,25 @@ abstract class Locator with LocatorFactory {
 
   /// Treats this locator's element as an iframe and returns its content.
   FrameLocator contentFrame();
+
+  /// The same locator, named [description] in traces, errors and
+  /// [toString].
+  ///
+  /// Upstream's `locator.describe()`: it appends an `internal:describe`
+  /// part, which matches whatever the locator already matched.
+  Locator describe(String description);
+
+  /// The name given with [describe], or null.
+  ///
+  /// Only a description at the end of the selector counts, as upstream:
+  /// `describe('x').first` has none.
+  String? description();
+
+  /// The `innerText` of every match, in document order.
+  Future<List<String>> allInnerTexts();
+
+  /// The `textContent` of every match, in document order.
+  Future<List<String>> allTextContents();
 
   /// The individual matches, as one locator each.
   Future<List<Locator>> all();
@@ -380,8 +430,10 @@ abstract class Locator with LocatorFactory {
   // ------------------------------------------------------------ evaluation
 
   /// Evaluate [expression], a function of the element.
+  ///
+  /// [arg] is passed as the function's second argument, encoded as JSON.
   Future<dynamic> evaluate(String expression,
-      {Duration? timeout, bool strict = true});
+      {Object? arg, Duration? timeout, bool strict = true});
 
   /// Evaluate [expression], a function of the array of all matches.
   Future<dynamic> evaluateAll(String expression);
@@ -401,7 +453,7 @@ abstract class Locator with LocatorFactory {
   /// Wait until the selector reaches [state], or throw on timeout.
   Future<void> waitFor(
       {WaitForSelectorState state = WaitForSelectorState.visible,
-      Duration timeout = kDefaultLocatorTimeout,
+      Duration? timeout,
       bool strict = true});
 }
 
@@ -428,7 +480,24 @@ class LocatorImpl extends Locator {
       LocatorImpl(_frame, _selector.append(parts));
 
   @override
-  String toString() => "Locator('${_selector.description}')";
+  List<Map<String, dynamic>> partsForInnerLocator(Locator inner) {
+    if (inner.frame != _frame) {
+      throw PlaywrightException('Locators must belong to the same frame.');
+    }
+    if (inner.selector.hasFrameParts) {
+      throw ArgumentError.value(inner, 'selectorOrLocator',
+          'a locator that enters a frame cannot be chained under another');
+    }
+    return [Selectors.chain(inner.selector)];
+  }
+
+  @override
+  String toString() {
+    final custom = description();
+    return custom != null
+        ? 'Locator($custom)'
+        : "Locator('${_selector.description}')";
+  }
 
   // ------------------------------------------------------------ composition
 
@@ -463,6 +532,30 @@ class LocatorImpl extends Locator {
 
   @override
   FrameLocator contentFrame() => FrameLocatorImpl(this);
+
+  @override
+  Locator describe(String description) =>
+      byParts([Selectors.describe(description)]);
+
+  @override
+  String? description() {
+    final parts = _selector.parts;
+    if (parts.isEmpty || parts.last['engine'] != 'describe') return null;
+    return parts.last['description'] as String?;
+  }
+
+  @override
+  Future<List<String>> allInnerTexts() async {
+    final result = await evaluateAll('(els) => els.map(e => e.innerText)');
+    return [for (final text in result as List) '$text'];
+  }
+
+  @override
+  Future<List<String>> allTextContents() async {
+    final result =
+        await evaluateAll("(els) => els.map(e => e.textContent || '')");
+    return [for (final text in result as List) '$text'];
+  }
 
   @override
   Future<List<Locator>> all() async {
@@ -531,6 +624,9 @@ class LocatorImpl extends Locator {
       } on InvalidSelectorError {
         // Neither is a selector that does not parse: waiting cannot fix it.
         rethrow;
+      } on ElementNotAttachedError {
+        // Nor a handle whose element is gone.
+        rethrow;
       } on _NotResolved catch (error) {
         lastReason = error.reason;
       } catch (error) {
@@ -556,7 +652,8 @@ class LocatorImpl extends Locator {
       bool strict = true,
       bool force = false}) {
     final effectiveStates = force ? const <String>[] : states;
-    return _poll(timeout ?? kDefaultLocatorTimeout, () async {
+    return _poll(timeout ?? _defaultTimeout, () async {
+      if (effectiveStates.isNotEmpty) await _actionPreChecks();
       final resolved = await _resolveFrames(strict);
       final result = await resolved.frame.evaluateInjected('''
         () => window.__pwDart.run(${jsonEncode(resolved.parts)}, $strict,
@@ -579,6 +676,8 @@ class LocatorImpl extends Locator {
             'strict mode violation: ${_selector.description}');
       case 'notfound':
         throw _NotResolved('element not found');
+      case 'detached':
+        throw ElementNotAttachedError();
       case 'state':
         final state = '${map['state']}';
         // The hit-target check reports what is in the way, so the timeout can
@@ -602,6 +701,7 @@ class LocatorImpl extends Locator {
       throw InvalidSelectorError(map['message']?.toString() ??
           'invalid selector: ${_selector.description}');
     }
+    if (map['error'] == 'detached') throw ElementNotAttachedError();
     return map['value'];
   }
 
@@ -624,6 +724,9 @@ class LocatorImpl extends Locator {
       throw StrictModeViolation(map['message']?.toString() ??
           'strict mode violation: ${_selector.description}');
     }
+    if (map != null && map['error'] == 'detached') {
+      throw ElementNotAttachedError();
+    }
     return whenMissing;
   }
 
@@ -642,7 +745,8 @@ class LocatorImpl extends Locator {
     final options = position == null
         ? 'undefined'
         : '{ position: { x: ${position.x}, y: ${position.y} } }';
-    return _poll(timeout ?? kDefaultLocatorTimeout, () async {
+    return _poll(timeout ?? _defaultTimeout, () async {
+      if (!force) await _actionPreChecks();
       final resolved = await _resolveFrames(strict);
       final result = await resolved.frame.evaluateInjected('''
         () => window.__pwDart.run(${jsonEncode(resolved.parts)}, $strict,
@@ -668,6 +772,14 @@ class LocatorImpl extends Locator {
       '{ bubbles: true, composed: true })); return true; }';
 
   CorePage get _corePage => _frame.coreFrame.page;
+
+  /// The default timeout of the page, which `setDefaultTimeout` changes.
+  Duration get _defaultTimeout => timeoutSettingsForPage(_corePage).timeout();
+
+  /// Upstream's `page.performActionPreChecks`: before every attempt of an
+  /// action, the page's locator handlers get their chance to clear an
+  /// overlay. See [Page.addLocatorHandler].
+  Future<void> _actionPreChecks() => runLocatorHandlersCheckpoint(_corePage);
 
   /// Reports the call to the context's instrumentation, which is where a trace
   /// gets its rows. `Frame` is upstream's protocol class for every locator
@@ -784,8 +896,7 @@ class LocatorImpl extends Locator {
         // The file input does not have to be visible — upstream explicitly
         // supports the common pattern of a hidden input driven by a styled
         // button — so only attachment is required here.
-        final resolved =
-            await _poll(timeout ?? kDefaultLocatorTimeout, () async {
+        final resolved = await _poll(timeout ?? _defaultTimeout, () async {
           final frames = await _resolveFrames(strict);
           final handle = await frames.frame.evaluateHandleInjected('''
         () => {
@@ -951,7 +1062,7 @@ class LocatorImpl extends Locator {
       _call(
           'setChecked', {'selector': _selector.description, 'checked': checked},
           () async {
-        final deadline = DateTime.now().add(timeout ?? kDefaultLocatorTimeout);
+        final deadline = DateTime.now().add(timeout ?? _defaultTimeout);
         Duration remaining() {
           final left = deadline.difference(DateTime.now());
           return left.isNegative ? Duration.zero : left;
@@ -1017,7 +1128,7 @@ class LocatorImpl extends Locator {
           bool strict = true,
           bool force = false}) =>
       _call('dragAndDrop', {'selector': _selector.description}, () async {
-        final deadline = DateTime.now().add(timeout ?? kDefaultLocatorTimeout);
+        final deadline = DateTime.now().add(timeout ?? _defaultTimeout);
         Duration remaining() {
           final left = deadline.difference(DateTime.now());
           return left.isNegative ? Duration.zero : left;
@@ -1270,8 +1381,11 @@ class LocatorImpl extends Locator {
 
   @override
   Future<dynamic> evaluate(String expression,
-          {Duration? timeout, bool strict = true}) =>
-      _run('return ($expression)(el);', timeout: timeout, strict: strict);
+          {Object? arg, Duration? timeout, bool strict = true}) =>
+      _run(
+          'return ($expression)(el${arg == null ? '' : ', ${jsonEncode(arg)}'});',
+          timeout: timeout,
+          strict: strict);
 
   @override
   Future<dynamic> evaluateAll(String expression) async {
@@ -1328,7 +1442,7 @@ class LocatorImpl extends Locator {
   @override
   Future<void> waitFor(
           {WaitForSelectorState state = WaitForSelectorState.visible,
-          Duration timeout = kDefaultLocatorTimeout,
+          Duration? timeout,
           bool strict = true}) =>
       _call('waitForSelector',
           {'selector': _selector.description, 'state': state.name}, () async {
@@ -1344,7 +1458,7 @@ class LocatorImpl extends Locator {
           case WaitForSelectorState.detached:
           case WaitForSelectorState.hidden:
             final wantDetached = state == WaitForSelectorState.detached;
-            await _poll(timeout, () async {
+            await _poll(timeout ?? _defaultTimeout, () async {
               final resolved = await _resolveFrames(strict).catchError(
                   (Object _) => (
                         frame: _frame.coreFrame,

@@ -1,4 +1,7 @@
+import 'package:playwright_core/src/server/core_page.dart' show CorePage;
 import 'package:playwright_core/src/server/dialog.dart' as core;
+
+import 'page.dart';
 
 /// Represents a JavaScript dialog (alert, confirm, prompt, beforeunload).
 abstract class Dialog {
@@ -16,6 +19,9 @@ abstract class Dialog {
 
   /// Dismiss the dialog.
   Future<void> dismiss();
+
+  /// The page that opened the dialog, or null when it is not known.
+  Page? page();
 }
 
 class DialogImpl implements Dialog {
@@ -37,4 +43,17 @@ class DialogImpl implements Dialog {
 
   @override
   Future<void> dismiss() => _dialog.dismiss();
+
+  @override
+  Page? page() {
+    final page = _dialog.page;
+    return page is CorePage ? PageImpl.forCore(page) : null;
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      other is DialogImpl && identical(other._dialog, _dialog);
+
+  @override
+  int get hashCode => identityHashCode(_dialog);
 }

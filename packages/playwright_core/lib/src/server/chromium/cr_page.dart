@@ -27,7 +27,9 @@ class CrPage extends EventEmitter
         CorePageAccessibility,
         CorePageInputHelpers,
         CorePageDialogs,
-        CorePageContentHelpers
+        CorePageContentHelpers,
+        CorePageRecords,
+        CorePageEmulation
     implements CorePage {
   final dynamic session;
 
@@ -816,6 +818,32 @@ class CrPage extends EventEmitter
           element: CrJSHandle(context, objectId),
           isMultiple: mode == 'selectMultiple',
         ));
+  }
+
+  @override
+  Future<void> bringToFront() async {
+    await session.send('Page.bringToFront');
+  }
+
+  @override
+  Future<void> requestGC() async {
+    await session.send('HeapProfiler.collectGarbage');
+  }
+
+  /// One command carries every media feature (crPage.ts `_updateEmulateMedia`);
+  /// an empty string removes an override.
+  @override
+  Future<void> applyEmulatedMedia(CoreEmulatedMedia media) async {
+    String value(String v) => v == 'no-override' ? '' : v;
+    await session.send('Emulation.setEmulatedMedia', {
+      'media': value(media.media),
+      'features': [
+        {'name': 'prefers-color-scheme', 'value': value(media.colorScheme)},
+        {'name': 'prefers-reduced-motion', 'value': value(media.reducedMotion)},
+        {'name': 'forced-colors', 'value': value(media.forcedColors)},
+        {'name': 'prefers-contrast', 'value': value(media.contrast)},
+      ],
+    });
   }
 
   @override

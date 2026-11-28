@@ -1,4 +1,11 @@
-import 'package:playwright_core/src/server/core_page.dart' show CoreDownload;
+import 'dart:io';
+
+import 'package:playwright_core/src/server/core_page.dart'
+    show CoreDownload, coreEventPage;
+import 'package:playwright_protocol/playwright_protocol.dart'
+    show PlaywrightException;
+
+import 'page.dart';
 
 /// A file the page started downloading.
 ///
@@ -39,6 +46,16 @@ abstract class Download {
 
   /// Delete the downloaded file.
   Future<void> delete();
+
+  /// The page that started the download, or null when it is not known.
+  Page? page();
+
+  /// The bytes of the finished file, as a stream.
+  ///
+  /// Waits for the download to end, and throws when it failed. Upstream's
+  /// `createReadStream`, which hands back a Node `Readable`; a Dart stream of
+  /// byte chunks is the same thing here.
+  Future<Stream<List<int>>> createReadStream();
 }
 
 class DownloadImpl implements Download {
@@ -66,4 +83,20 @@ class DownloadImpl implements Download {
 
   @override
   Future<void> delete() => _download.delete();
+
+  @override
+  Page? page() {
+    final page = coreEventPage[_download];
+    return page == null ? null : PageImpl.forCore(page);
+  }
+
+  @override
+  Future<Stream<List<int>>> createReadStream() async {
+    final path = await _download.path();
+    if (path == null) {
+      throw PlaywrightException(
+          'Download failed: ${await _download.failure() ?? 'no file'}');
+    }
+    return File(path).openRead();
+  }
 }
