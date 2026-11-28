@@ -817,8 +817,7 @@ class LocatorImpl extends Locator {
     if (map['ok'] == true) return map['value'];
     switch (map['error']) {
       case 'invalid':
-        throw InvalidSelectorError(map['message']?.toString() ??
-            'invalid selector: ${_selector.description}');
+        throw _invalidSelector(map);
       case 'strict':
         throw _strictViolation(map, parts);
       case 'notfound':
@@ -845,12 +844,19 @@ class LocatorImpl extends Locator {
     final map = result as Map?;
     if (map == null) return null;
     if (map['error'] == 'invalid') {
-      throw InvalidSelectorError(map['message']?.toString() ??
-          'invalid selector: ${_selector.description}');
+      throw _invalidSelector(map);
     }
     if (map['error'] == 'strict') throw _strictViolation(map, parts);
     return map['value'];
   }
+
+  /// Upstream's shape for a selector the page rejected: the engine's message,
+  /// then the call log naming the locator, so the selector the caller wrote
+  /// is in the error even when the browser's own message leaves it out.
+  InvalidSelectorError _invalidSelector(Map map) => InvalidSelectorError(
+      '${map['message'] ?? 'invalid selector'}\n'
+      'Call log:\n'
+      '  - waiting for $this');
 
   /// The locator spelling of [parts], as upstream's messages print it.
   static String _describeParts(List<Map<String, dynamic>> parts) =>
@@ -889,8 +895,7 @@ class LocatorImpl extends Locator {
     final map = result as Map?;
     if (map != null && map['ok'] == true) return map['value'];
     if (map != null && map['error'] == 'invalid') {
-      throw InvalidSelectorError(map['message']?.toString() ??
-          'invalid selector: ${_selector.description}');
+      throw _invalidSelector(map);
     }
     if (map != null && map['error'] == 'strict') {
       throw _strictViolation(map, resolved.parts);

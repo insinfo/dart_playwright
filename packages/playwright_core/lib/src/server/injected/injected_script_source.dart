@@ -140,6 +140,10 @@ function queryCSSPiercing(root, body) {
 }
 
 function queryXPath(root, body) {
+  // Upstream's xpathSelectorEngine: below the document an absolute path is
+  // relative to the scope, so `div >> //span` stays inside the div.
+  if (body.startsWith('/') && root.nodeType !== 9)
+    body = '.' + body;
   const document = root.nodeType === 9 ? root : root.ownerDocument;
   const result = [];
   const it = document.evaluate(body, root, null, XPathResult.ORDERED_NODE_ITERATOR_TYPE);

@@ -876,15 +876,12 @@ class PageImpl implements Page {
       locator(selector).tap(position: position, strict: false);
 
   @override
-  Future<void> press(String selector, String key) => _call('Frame', 'press',
-      {'selector': selector, 'key': key}, () => _corePage.press(selector, key));
+  Future<void> press(String selector, String key) =>
+      _mainFrame.press(selector, key);
 
   @override
-  Future<void> type(String selector, String text) => _call(
-      'Frame',
-      'type',
-      {'selector': selector, 'text': text},
-      () => _corePage.type(selector, text));
+  Future<void> type(String selector, String text) =>
+      _mainFrame.type(selector, text);
 
   @override
   Stream<Dialog> get onDialog => _corePage
@@ -1017,45 +1014,37 @@ class PageImpl implements Page {
   Locator getByTestId(Pattern testId, {String? attributeName}) =>
       _mainFrame.getByTestId(testId, attributeName: attributeName);
 
+  // The selector actions are upstream's `page.x(selector)`: `mainFrame.x`,
+  // which resolves through the Playwright selector engine (not the native
+  // querySelector), waits for actionability and, being non-strict, acts on
+  // the first match. The locator reports the `Frame.x` trace row itself.
   @override
   Future<void> click(String selector,
           {String button = 'left',
           int clickCount = 1,
           Duration? delay,
           ({double x, double y})? position}) =>
-      _call(
-          'Frame',
-          'click',
-          {'selector': selector, 'button': button, 'clickCount': clickCount},
-          () => _corePage.click(selector,
-              button: button,
-              clickCount: clickCount,
-              delay: delay,
-              position: position));
+      _mainFrame.click(selector,
+          button: button,
+          clickCount: clickCount,
+          delay: delay,
+          position: position);
 
   @override
   Future<void> dblclick(String selector,
           {String button = 'left',
           Duration? delay,
           ({double x, double y})? position}) =>
-      _call(
-          'Frame',
-          'dblclick',
-          {'selector': selector, 'button': button},
-          () => _corePage.dblclick(selector,
-              button: button, delay: delay, position: position));
+      _mainFrame.dblclick(selector,
+          button: button, delay: delay, position: position);
 
   @override
   Future<void> hover(String selector, {({double x, double y})? position}) =>
-      _call('Frame', 'hover', {'selector': selector},
-          () => _corePage.hover(selector, position: position));
+      _mainFrame.hover(selector, position: position);
 
   @override
-  Future<void> fill(String selector, String text) => _call(
-      'Frame',
-      'fill',
-      {'selector': selector, 'value': text},
-      () => _corePage.fill(selector, text));
+  Future<void> fill(String selector, String text) =>
+      _mainFrame.fill(selector, text);
 
   @override
   Future<String> content() => _call('Frame', 'content', const {}, () async {

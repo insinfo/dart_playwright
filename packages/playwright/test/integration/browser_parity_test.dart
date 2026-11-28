@@ -123,7 +123,10 @@ void main() {
           expect(await page.locator('#name').isDisabled(), isFalse);
 
           expect(await page.locator('#name').isEditable(), isTrue);
-          expect(await page.locator('#btn').isEditable(), isFalse);
+          // Upstream: a <button> is neither editable nor read-only, so the
+          // question itself is an error (locator-convenience.spec.ts).
+          await expectLater(page.locator('#btn').isEditable(),
+              throwsA(isA<PlaywrightException>()));
 
           final name = page.locator('#name');
           await name.fill('algo');
