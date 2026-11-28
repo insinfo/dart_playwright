@@ -49,6 +49,9 @@ class HostPlatform {
     return 'x64'; // Playwright only ships x64 for Windows
   }
 
+  /// Versao maior do macOS (14, 15, 26...), ou 15 se nao puder ser lida.
+  static int macMajorVersion() => int.parse(_macOSVersion());
+
   static String _macOSVersion() {
     try {
       final result = Process.runSync('sw_vers', ['-productVersion']);
