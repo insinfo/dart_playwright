@@ -2,7 +2,7 @@
 
 /// Compiles the viewer into `lib/assets`, the bundle the package ships.
 ///
-///     dart run playwright_trace_viewer_ui:build_ui
+///     dart run tool/build_ui.dart   # from packages/playwright_trace_viewer_ui
 ///
 /// Run this after changing anything under `web/` or `lib/src/ui/`. The
 /// checked-in bundle is what `show-trace` serves when it exists, so a stale

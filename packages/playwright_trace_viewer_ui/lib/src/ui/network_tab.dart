@@ -15,6 +15,7 @@ import 'package:web/web.dart' as web;
 import 'components.dart';
 import 'dom.dart';
 import 'format.dart';
+import 'network_resource_details.dart';
 
 /// One row of the grid, with every column already computed.
 class _Entry {
@@ -59,7 +60,8 @@ const List<String> _resourceTypes = [
   'WS',
 ];
 
-/// `NetworkTab`: the filter bar over a sortable grid.
+/// `NetworkTab`: the filter bar over a sortable grid, and the details of the
+/// request selected in it.
 class NetworkTab {
   final web.HTMLElement element;
   late final GridView<_Entry> _grid;
@@ -67,6 +69,27 @@ class NetworkTab {
   late final web.HTMLInputElement _search;
 
   final web.HTMLElement _body = div(className: 'vbox');
+
+  /// Holds the grid alone, or the split of details and grid.
+  final web.HTMLElement _content = div(className: 'vbox');
+
+  /// With a request selected, the details take the main area and the grid
+  /// shrinks to a sidebar of names, as upstream lays it out. Built once: a
+  /// split view listens on the document for its drag.
+  late final SplitView _split = SplitView(
+    orientation: 'horizontal',
+    sidebarIsFirst: true,
+    sidebarSize: _columnWidth('name'),
+    settingName: 'networkResourceDetails',
+  );
+
+  /// The language the "Copy as Playwright" button writes, the trace's own.
+  String sdkLanguage = 'javascript';
+
+  /// The `resource.id` of the selected request, kept across redraws.
+  String? _selectedKey;
+  NetworkResourceDetails? _details;
+  bool _entrySelected = false;
 
   List<_Entry> _entries = const [];
   final Set<String> _selectedTypes = <String>{};
@@ -85,6 +108,8 @@ class NetworkTab {
     }) as web.HTMLInputElement;
     _search.onInput.listen((_) {
       _searchValue = _search.value;
+      // Upstream's `onFilterStateChange` drops the selection with the filter.
+      _selectedKey = null;
       _draw();
     });
     _filters = div(className: 'network-filters', children: [_search]);
@@ -97,7 +122,12 @@ class NetworkTab {
       renderCell: _renderCell,
       isError: (entry) => entry.status >= 400 || entry.status == -1,
       isInfo: (entry) => entry.route.isNotEmpty,
+      isSelected: (entry) => entry.resource.id == _selectedKey,
     );
+    _grid.onSelected = (entry, _) {
+      _selectedKey = entry.resource.id;
+      _draw();
+    };
     _grid.onSortChanged = (column) {
       // Upstream never cycles back to unsorted: a second click reverses the
       // order rather than clearing it.
@@ -106,7 +136,7 @@ class NetworkTab {
       _draw();
     };
     _body.append(_filters);
-    _body.append(_grid.element);
+    _body.append(_content);
   }
 
   void update(TraceModel? model) {
@@ -157,6 +187,7 @@ class NetworkTab {
             ..clear()
             ..add(type);
         }
+        _selectedKey = null;
         _renderFilterButtons();
         _draw();
       });
@@ -175,7 +206,42 @@ class NetworkTab {
     _multipleContexts =
         rows.map((e) => e.contextId).where((c) => c.isNotEmpty).toSet().length >
             1;
+    _Entry? selected;
+    for (final row in rows) {
+      if (row.resource.id == _selectedKey) {
+        selected = row;
+        break;
+      }
+    }
+    _entrySelected = selected != null;
     _grid.update(rows);
+    _layout(selected);
+  }
+
+  /// The grid alone, or the split with [selected]'s details beside it.
+  void _layout(_Entry? selected) {
+    removeChildren(_content);
+    if (selected == null) {
+      _details = null;
+      _content.append(_grid.element);
+      return;
+    }
+    if (_details?.resource.id != selected.resource.id) {
+      _details = NetworkResourceDetails(
+        resource: selected.resource,
+        sdkLanguage: sdkLanguage,
+        startTimeOffset: selected.start,
+        onClose: () {
+          _selectedKey = null;
+          _draw();
+        },
+      );
+    }
+    removeChildren(_split.main);
+    removeChildren(_split.sidebar);
+    _split.main.append(_details!.element);
+    _split.sidebar.append(_grid.element);
+    _content.append(_split.element);
   }
 
   bool _matches(_Entry entry) {
@@ -211,16 +277,19 @@ class NetworkTab {
         _ => a.name.compareTo(b.name),
       };
 
+  /// With a request selected the grid is a sidebar, and only names fit.
   List<String> _visibleColumns() => [
         if (_multipleContexts) 'contextId',
         'name',
-        'method',
-        'status',
-        'contentType',
-        'duration',
-        'size',
-        'start',
-        'route',
+        if (!_entrySelected) ...[
+          'method',
+          'status',
+          'contentType',
+          'duration',
+          'size',
+          'start',
+          'route',
+        ],
       ];
 
   String _columnTitle(String column) => switch (column) {
