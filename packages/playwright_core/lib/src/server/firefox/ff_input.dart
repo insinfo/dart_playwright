@@ -3,6 +3,15 @@ import 'ff_connection.dart';
 import '../keyboard.dart';
 import '../us_keyboard_layout.dart';
 
+/// ffInput.ts#kFirefoxKeyOverrides: Firefox has AudioVolume* as `key`
+/// values, but a synthesized volume key needs Firefox's own `code` and
+/// `keyCode` (Volume*, 181-183), or nsITextInputProcessor rejects it.
+const _firefoxKeyOverrides = <String, ({String code, int keyCode})>{
+  'AudioVolumeMute': (code: 'VolumeMute', keyCode: 181),
+  'AudioVolumeDown': (code: 'VolumeDown', keyCode: 182),
+  'AudioVolumeUp': (code: 'VolumeUp', keyCode: 183),
+};
+
 /// Juggler keyboard event sink (Page.dispatchKeyEvent / Page.insertText).
 class FfRawKeyboard implements RawKeyboard {
   final dynamic session;
@@ -14,10 +23,11 @@ class FfRawKeyboard implements RawKeyboard {
       Set<String> modifiers, KeyDescription d, bool autoRepeat) async {
     // Firefox figures out Enter by itself, so '\r' text is dropped.
     final text = d.text == '\r' ? '' : d.text;
+    final override = _firefoxKeyOverrides[d.key];
     await session.send('Page.dispatchKeyEvent', {
       'type': 'keydown',
-      'keyCode': d.keyCodeWithoutLocation,
-      'code': d.code,
+      'keyCode': override?.keyCode ?? d.keyCodeWithoutLocation,
+      'code': override?.code ?? d.code,
       'key': d.key,
       'repeat': autoRepeat,
       'location': d.location,
@@ -27,11 +37,12 @@ class FfRawKeyboard implements RawKeyboard {
 
   @override
   Future<void> keyUp(Set<String> modifiers, KeyDescription d) async {
+    final override = _firefoxKeyOverrides[d.key];
     await session.send('Page.dispatchKeyEvent', {
       'type': 'keyup',
       'key': d.key,
-      'keyCode': d.keyCodeWithoutLocation,
-      'code': d.code,
+      'keyCode': override?.keyCode ?? d.keyCodeWithoutLocation,
+      'code': override?.code ?? d.code,
       'location': d.location,
       'repeat': false,
     });

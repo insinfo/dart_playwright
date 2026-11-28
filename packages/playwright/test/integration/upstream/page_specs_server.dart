@@ -7,6 +7,7 @@
 // (`waitForRequest`) e expoe `PREFIX` (localhost) e `CROSS_PROCESS_PREFIX`
 // (127.0.0.1) na mesma porta, como o original.
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:playwright/playwright.dart';
@@ -277,6 +278,12 @@ void pageSpecs(String name, void Function(PageSpecs t) body) {
   });
 }
 
+/// Motivo de skip para o WebKit quando o teste navega para outra origem: o
+/// WebKit troca de processo (alvo provisorio, `Target.didCommitProvisionalTarget`)
+/// e o porte ainda nao inicializa o alvo novo, entao a navegacao nao termina.
+const kWebKitProcessSwap = 'fixme(porte): WebKit troca de processo em '
+    'navegacao cross-origin e o porte nao trata o alvo provisorio';
+
 /// O `rafraf` de tests/config/utils.ts: espera [count] pares de quadros.
 Future<void> rafraf(Page page, [int count = 1]) async {
   for (var i = 0; i < count; i++) {
@@ -284,6 +291,27 @@ Future<void> rafraf(Page page, [int count = 1]) async {
         'requestAnimationFrame(f)))');
   }
 }
+
+/// O `attachFrame` de tests/config/utils.ts.
+Future<Frame> attachFrame(Page page, String frameId, String url) async {
+  final handle = await page.evaluateHandle('''async () => {
+    const frame = document.createElement('iframe');
+    frame.src = ${jsonEncode(url)};
+    frame.id = ${jsonEncode(frameId)};
+    document.body.appendChild(frame);
+    await new Promise(x => frame.onload = x);
+    return frame;
+  }''');
+  final frame = await (handle as ElementHandle).contentFrame();
+  return frame!;
+}
+
+/// O `detachFrame` de tests/config/utils.ts.
+Future<void> detachFrame(Page page, String frameId) => page
+    .evaluate('() => document.getElementById(${jsonEncode(frameId)}).remove()');
+
+/// `JSHandle.jsonValue()`, que o porte nao tem: o handle devolvido por valor.
+Future<dynamic> jsonValue(JSHandle handle) => handle.evaluate('(o) => o');
 
 /// O erro que [future] lanca; falha o teste se ele completar.
 Future<Object> errorOf(Future<Object?> future) async {

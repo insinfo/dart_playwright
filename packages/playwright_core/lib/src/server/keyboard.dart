@@ -91,7 +91,9 @@ class Keyboard {
   /// Types [text] char by char, pressing layout keys and inserting the rest.
   Future<void> type(String text, {Duration? delay}) async {
     final layout = usKeyboardLayout();
-    for (final char in text.split('')) {
+    // By code point, as upstream's `for (const char of text)`: splitting by
+    // UTF-16 unit would send an emoji as two lone surrogates.
+    for (final char in text.runes.map(String.fromCharCode)) {
       if (layout.containsKey(char)) {
         await press(char, delay: delay);
       } else {

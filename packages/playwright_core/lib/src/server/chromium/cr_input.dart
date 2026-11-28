@@ -1,6 +1,23 @@
+import 'dart:io';
+
 import '../mouse.dart';
 import '../keyboard.dart';
+import '../mac_editing_commands.dart';
 import '../us_keyboard_layout.dart';
+
+/// crInput.ts#_commandsForCode: on macOS the editing shortcuts (Meta+A,
+/// Meta+C, Meta+Z, Shift+Meta+ArrowUp...) are NSResponder selectors the
+/// embedder applies; a headless Chromium only performs them when the key
+/// event carries them as `commands`.
+List<String> _commandsForCode(String code, Set<String> modifiers) {
+  if (!Platform.isMacOS) return const [];
+  return macEditingCommandsFor(modifiers, code)
+      // Commands that insert text are not supported.
+      .where((c) => !c.startsWith('insert'))
+      // Chromium's names have no trailing colon.
+      .map((c) => c.substring(0, c.length - 1))
+      .toList();
+}
 
 /// CDP keyboard event sink (Input.dispatchKeyEvent / Input.insertText).
 class CrRawKeyboard implements RawKeyboard {
@@ -16,6 +33,7 @@ class CrRawKeyboard implements RawKeyboard {
       'modifiers': toModifiersMask(modifiers),
       'windowsVirtualKeyCode': d.keyCodeWithoutLocation,
       'code': d.code,
+      'commands': _commandsForCode(d.code, modifiers),
       'key': d.key,
       'text': d.text,
       'unmodifiedText': d.text,
