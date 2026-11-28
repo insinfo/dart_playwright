@@ -461,10 +461,12 @@ class FrameImpl extends Frame {
       locator(selector).getAttribute(name, timeout: timeout, strict: strict);
 
   @override
-  Future<bool> isVisible(String selector) => locator(selector).isVisible();
+  Future<bool> isVisible(String selector) =>
+      locator(selector).isVisible(strict: false);
 
   @override
-  Future<bool> isHidden(String selector) => locator(selector).isHidden();
+  Future<bool> isHidden(String selector) =>
+      locator(selector).isHidden(strict: false);
 
   @override
   Future<bool> isEnabled(String selector, {Duration? timeout}) =>

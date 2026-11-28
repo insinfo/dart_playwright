@@ -8,6 +8,8 @@ import 'package:playwright_core/src/server/core_js_handle.dart';
 import 'package:playwright_core/src/server/core_element_handle.dart';
 import 'package:playwright_core/src/server/core_page.dart';
 import 'package:playwright_core/src/server/selectors.dart';
+import 'package:playwright_isomorphic/playwright_isomorphic.dart'
+    show asLocator, Languages;
 
 import 'element_handle.dart';
 import 'instrumented.dart';
@@ -70,11 +72,11 @@ mixin LocatorFactory {
   /// `locator(selector, { hasText, has })` does upstream.
   Locator locator(String selector,
       {Pattern? hasText, Pattern? hasNotText, Locator? has, Locator? hasNot}) {
+    _checkInnerFrame(this, has, 'has');
+    _checkInnerFrame(this, hasNot, 'hasNot');
     final parts = <Map<String, dynamic>>[...Selectors.parse(selector).parts];
-    if (hasText != null) parts.add(Selectors.hasText(hasText));
-    if (hasNotText != null) parts.add(Selectors.hasNotText(hasNotText));
-    if (has != null) parts.add(Selectors.has(has.selector));
-    if (hasNot != null) parts.add(Selectors.hasNot(hasNot.selector));
+    parts.addAll(filterParts([..._rootPartsOf(this), ...parts],
+        hasText: hasText, hasNotText: hasNotText, has: has, hasNot: hasNot));
     return byParts(parts);
   }
 
@@ -144,8 +146,110 @@ mixin LocatorFactory {
       FrameLocatorImpl(locator(selector) as LocatorImpl);
 }
 
+/// The frame a [LocatorFactory] builds its locators against.
+Frame? _frameOf(Object factory) {
+  if (factory is Locator) return factory.frame;
+  if (factory is Frame) return factory;
+  if (factory is FrameLocator) return factory.owner.frame;
+  return null;
+}
+
+/// Upstream's `Inner "has" locator must belong to the same frame.`
+void _checkInnerFrame(Object factory, Locator? inner, String option) {
+  if (inner == null) return;
+  final own = _frameOf(factory);
+  if (own != null && inner.frame != own) {
+    throw ArgumentError('Inner "$option" locator must belong to the same '
+        'frame.');
+  }
+}
+
+/// The parts of [inner] as a nested selector (`has`, `and`, `or`, `chain`)
+/// appended after [outer].
+///
+/// As upstream's `parseSelector` does, a frame prefix the two selectors
+/// share is dropped from [inner], so `frameLocator(f).locator(x)` can combine
+/// with another locator that starts with the same `frameLocator(f)`. A `*`
+/// capture inside that prefix is an error, raised on the first query like
+/// upstream.
+List<Map<String, dynamic>> nestedPartsFor(
+    List<Map<String, dynamic>> outer, List<Map<String, dynamic>> inner) {
+  final lastFrame = inner.lastIndexWhere((p) => p['engine'] == 'frame');
+  if (lastFrame == -1 || outer.length < lastFrame + 1) return inner;
+  String key(Map<String, dynamic> part) =>
+      jsonEncode(Map.of(part)..remove('capture'));
+  for (var i = 0; i <= lastFrame; i++) {
+    if (key(inner[i]) != key(outer[i])) return inner;
+  }
+  if (inner.take(lastFrame + 1).any((p) => p['capture'] == true)) {
+    return [
+      {
+        'engine': 'invalid',
+        'message': 'Can not capture the selector before diving into the '
+            'frame. Only use * after the last frame has been selected',
+      }
+    ];
+  }
+  return inner.sublist(lastFrame + 1);
+}
+
+/// The selector parts a [LocatorFactory] appends to.
+List<Map<String, dynamic>> _rootPartsOf(Object factory) {
+  if (factory is Locator) return factory.selector.parts;
+  if (factory is FrameLocator) {
+    return [...factory.owner.selector.parts, Selectors.frame()];
+  }
+  return const [];
+}
+
+/// The `has`/`hasNot`/`hasText`/`hasNotText` filter parts, appended after
+/// [outer].
+List<Map<String, dynamic>> filterParts(List<Map<String, dynamic>> outer,
+    {Pattern? hasText, Pattern? hasNotText, Locator? has, Locator? hasNot}) {
+  return [
+    if (hasText != null) Selectors.hasText(hasText),
+    if (hasNotText != null) Selectors.hasNotText(hasNotText),
+    if (has != null)
+      {'engine': 'has', 'parts': nestedPartsFor(outer, has.selector.parts)},
+    if (hasNot != null)
+      {
+        'engine': 'hasNot',
+        'parts': nestedPartsFor(outer, hasNot.selector.parts)
+      },
+  ];
+}
+
 /// A way to find one or more elements, re-resolved on every use.
 abstract class Locator with LocatorFactory {
+  /// A locator for [selectorOrLocator] inside each match of this one.
+  ///
+  /// Besides a selector string this takes another [Locator], as upstream's
+  /// `locator.locator()` does: the other locator is resolved relative to each
+  /// element this one matches.
+  @override
+  Locator locator(Object selectorOrLocator,
+      {Pattern? hasText, Pattern? hasNotText, Locator? has, Locator? hasNot}) {
+    if (selectorOrLocator is String) {
+      return super.locator(selectorOrLocator,
+          hasText: hasText, hasNotText: hasNotText, has: has, hasNot: hasNot);
+    }
+    if (selectorOrLocator is! Locator) {
+      throw ArgumentError.value(selectorOrLocator, 'selectorOrLocator',
+          'must be a selector string or a Locator');
+    }
+    if (selectorOrLocator.frame != frame) {
+      throw ArgumentError('Locators must belong to the same frame.');
+    }
+    return byParts([
+      {
+        'engine': 'chain',
+        'parts':
+            nestedPartsFor(selector.parts, selectorOrLocator.selector.parts)
+      }
+    ]).filter(
+        hasText: hasText, hasNotText: hasNotText, has: has, hasNot: hasNot);
+  }
+
   /// The selector this locator resolves.
   ParsedSelector get selector;
 
@@ -337,10 +441,14 @@ abstract class Locator with LocatorFactory {
   Future<int> count();
 
   /// Whether the first matching element is visible.
-  Future<bool> isVisible();
+  ///
+  /// Strict like upstream: several matches throw [StrictModeViolation].
+  /// [strict] false checks the first match, which is what `frame.isVisible`
+  /// does.
+  Future<bool> isVisible({bool strict = true});
 
   /// Whether the element is hidden (not visible or absent).
-  Future<bool> isHidden();
+  Future<bool> isHidden({bool strict = true});
 
   /// Whether the first matching element is enabled (not disabled).
   Future<bool> isEnabled({Duration? timeout, bool strict = true});
@@ -379,12 +487,14 @@ abstract class Locator with LocatorFactory {
 
   // ------------------------------------------------------------ evaluation
 
-  /// Evaluate [expression], a function of the element.
+  /// Evaluate [expression], a function of the element and of [arg], which
+  /// travels as JSON.
   Future<dynamic> evaluate(String expression,
-      {Duration? timeout, bool strict = true});
+      {Object? arg, Duration? timeout, bool strict = true});
 
-  /// Evaluate [expression], a function of the array of all matches.
-  Future<dynamic> evaluateAll(String expression);
+  /// Evaluate [expression], a function of the array of all matches and of
+  /// [arg], which travels as JSON.
+  Future<dynamic> evaluateAll(String expression, {Object? arg});
 
   /// Evaluate [expression] against the element, returning a handle.
   Future<JSHandle> evaluateHandle(String expression,
@@ -447,19 +557,39 @@ class LocatorImpl extends Locator {
   @override
   Locator filter(
       {Pattern? hasText, Pattern? hasNotText, Locator? has, Locator? hasNot}) {
-    final parts = <Map<String, dynamic>>[];
-    if (hasText != null) parts.add(Selectors.hasText(hasText));
-    if (hasNotText != null) parts.add(Selectors.hasNotText(hasNotText));
-    if (has != null) parts.add(Selectors.has(has.selector));
-    if (hasNot != null) parts.add(Selectors.hasNot(hasNot.selector));
-    return byParts(parts);
+    _checkInnerFrame(this, has, 'has');
+    _checkInnerFrame(this, hasNot, 'hasNot');
+    return byParts(filterParts(selector.parts,
+        hasText: hasText, hasNotText: hasNotText, has: has, hasNot: hasNot));
   }
 
   @override
-  Locator and(Locator other) => byParts([Selectors.and(other.selector)]);
+  Locator and(Locator other) {
+    _checkSameFrame(other);
+    return byParts([
+      {
+        'engine': 'and',
+        'parts': nestedPartsFor(selector.parts, other.selector.parts)
+      }
+    ]);
+  }
 
   @override
-  Locator or(Locator other) => byParts([Selectors.or(other.selector)]);
+  Locator or(Locator other) {
+    _checkSameFrame(other);
+    return byParts([
+      {
+        'engine': 'or',
+        'parts': nestedPartsFor(selector.parts, other.selector.parts)
+      }
+    ]);
+  }
+
+  void _checkSameFrame(Locator other) {
+    if (other.frame != frame) {
+      throw ArgumentError('Locators must belong to the same frame.');
+    }
+  }
 
   @override
   FrameLocator contentFrame() => FrameLocatorImpl(this);
@@ -491,10 +621,38 @@ class LocatorImpl extends Locator {
     }
   }
 
+  /// The frame rules of upstream's `frameSelectors.ts`: no frame boundary
+  /// inside a composite (`and`, `or`, `has`, ...) and no `*` capture before
+  /// the last boundary.
+  void _checkFrameParts() {
+    void visit(List<Map<String, dynamic>> parts, bool nested) {
+      for (final part in parts) {
+        if (nested && part['engine'] == 'frame') {
+          throw InvalidSelectorError(
+              'Frame locators are not allowed inside composite locators, '
+              'while querying "${asLocator(Languages.javascript, _selector.description)}"');
+        }
+        final inner = part['parts'];
+        if (inner is List) visit(inner.cast<Map<String, dynamic>>(), true);
+      }
+    }
+
+    visit(_selector.parts, false);
+    final parts = _selector.parts;
+    final lastFrame = parts.lastIndexWhere((p) => p['engine'] == 'frame');
+    if (lastFrame != -1 &&
+        parts.take(lastFrame).any((p) => p['capture'] == true)) {
+      throw InvalidSelectorError(
+          'Can not capture the selector before diving into the frame. Only '
+          'use * after the last frame has been selected');
+    }
+  }
+
   /// Walks the frame boundaries in the selector, returning the frame the last
   /// group must be resolved in together with that group.
   Future<({CoreFrame frame, List<Map<String, dynamic>> parts})> _resolveFrames(
       bool strict) async {
+    _checkFrameParts();
     final groups = _selector.splitOnFrames();
     var frame = _frame.coreFrame;
     for (var i = 0; i < groups.length - 1; i++) {
@@ -1153,17 +1311,18 @@ class LocatorImpl extends Locator {
       });
 
   @override
-  Future<bool> isVisible() =>
+  Future<bool> isVisible({bool strict = true}) =>
       _call('isVisible', {'selector': _selector.description}, () async {
         final result = await _runOnce(
             'return window.__pwDart.elementState(el, "visible").matches;',
-            strict: false,
+            strict: strict,
             whenMissing: false);
         return result == true;
       });
 
   @override
-  Future<bool> isHidden() async => !await isVisible();
+  Future<bool> isHidden({bool strict = true}) async =>
+      !await isVisible(strict: strict);
 
   @override
   Future<bool> isEnabled({Duration? timeout, bool strict = true}) =>
@@ -1270,17 +1429,23 @@ class LocatorImpl extends Locator {
 
   @override
   Future<dynamic> evaluate(String expression,
-          {Duration? timeout, bool strict = true}) =>
-      _run('return ($expression)(el);', timeout: timeout, strict: strict);
+          {Object? arg, Duration? timeout, bool strict = true}) =>
+      _run('return ($expression)(el, ${_argJs(arg)});',
+          timeout: timeout, strict: strict);
 
   @override
-  Future<dynamic> evaluateAll(String expression) async {
+  Future<dynamic> evaluateAll(String expression, {Object? arg}) async {
     final resolved = await _resolveFrames(false);
     final result = await resolved.frame
         .evaluateInjected('() => window.__pwDart.guard(() => ($expression)('
-            'window.__pwDart.queryAll(${jsonEncode(resolved.parts)})))');
+            'window.__pwDart.queryAll(${jsonEncode(resolved.parts)}), '
+            '${_argJs(arg)}))');
     return _unwrapGuard(result);
   }
+
+  /// The JS literal for an evaluation argument: JSON, or `undefined`.
+  static String _argJs(Object? arg) =>
+      arg == null ? 'undefined' : jsonEncode(arg);
 
   @override
   Future<JSHandle> evaluateHandle(String expression,

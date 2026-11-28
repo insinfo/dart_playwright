@@ -9,7 +9,7 @@ export 'src/browser_type.dart';
 export 'src/browser.dart';
 export 'src/browser_context.dart';
 export 'src/page.dart';
-export 'src/locator.dart';
+export 'src/locator.dart' hide nestedPartsFor, filterParts;
 export 'src/frame.dart';
 export 'src/frame_locator.dart';
 export 'src/network.dart';

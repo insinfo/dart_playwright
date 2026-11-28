@@ -127,8 +127,72 @@ function queryXPath(root, body) {
   return result;
 }
 
-function queryText(cache, root, spec) {
-  const { matcher, kind } = createTextMatcher(spec);
+// Ports injectedScript.ts#cssUnquote: the `text=` engine unquotes a quoted
+// body by dropping backslashes, not by JSON rules.
+function cssUnquote(s) {
+  s = s.substring(1, s.length - 1);
+  if (!s.includes('\\'))
+    return s;
+  const r = [];
+  let i = 0;
+  while (i < s.length) {
+    if (s[i] === '\\' && i + 1 < s.length)
+      i++;
+    r.push(s[i++]);
+  }
+  return r.join('');
+}
+
+// Ports injectedScript.ts#createTextMatcher for a selector *string*: the body
+// of `text=` (internal false) or of `internal:text=` (internal true).
+function createTextMatcherFromBody(selector, internal) {
+  if (selector[0] === '/' && selector.lastIndexOf('/') > 0) {
+    const lastSlash = selector.lastIndexOf('/');
+    let re;
+    try {
+      re = new RegExp(selector.substring(1, lastSlash), selector.substring(lastSlash + 1));
+    } catch (e) {
+      throw invalidSelectorError(e.message);
+    }
+    return { matcher: elementText => re.test(elementText.full), kind: 'regex' };
+  }
+  const unquote = internal ? JSON.parse.bind(JSON) : cssUnquote;
+  let strict = false;
+  if (selector.length > 1 && selector[0] === '"' && selector[selector.length - 1] === '"') {
+    selector = unquote(selector);
+    strict = true;
+  } else if (internal && selector.length > 1 && selector[0] === '"' && selector[selector.length - 2] === '"' && selector[selector.length - 1] === 'i') {
+    selector = unquote(selector.substring(0, selector.length - 1));
+    strict = false;
+  } else if (internal && selector.length > 1 && selector[0] === '"' && selector[selector.length - 2] === '"' && selector[selector.length - 1] === 's') {
+    selector = unquote(selector.substring(0, selector.length - 1));
+    strict = true;
+  } else if (selector.length > 1 && selector[0] === "'" && selector[selector.length - 1] === "'") {
+    selector = unquote(selector);
+    strict = true;
+  }
+  selector = normalizeWhiteSpace(selector);
+  if (strict) {
+    if (internal)
+      return { kind: 'strict', matcher: elementText => elementText.normalized === selector };
+    const strictTextNodeMatcher = elementText => {
+      if (!selector && !elementText.immediate.length)
+        return true;
+      return elementText.immediate.some(s => normalizeWhiteSpace(s) === selector);
+    };
+    return { matcher: strictTextNodeMatcher, kind: 'strict' };
+  }
+  selector = selector.toLowerCase();
+  return { kind: 'lax', matcher: elementText => elementText.normalized.toLowerCase().includes(selector) };
+}
+
+// `part` is either `{text: spec}` (the getByText family, always internal) or
+// `{body, internal}`, the raw body of a `text=`/`internal:text=` selector.
+function queryText(cache, root, part) {
+  const internal = part.body === undefined ? true : !!part.internal;
+  const { matcher, kind } = part.body === undefined
+      ? createTextMatcher(part.text)
+      : createTextMatcherFromBody(part.body, internal);
   const result = [];
   let lastDidNotMatchSelf = null;
   const appendElement = element => {
@@ -137,7 +201,7 @@ function queryText(cache, root, spec) {
     const matches = elementMatchesText(cache, element, matcher);
     if (matches === 'none')
       lastDidNotMatchSelf = element;
-    if (matches === 'self')
+    if (matches === 'self' || (matches === 'selfAndChildren' && kind === 'strict' && !internal))
       result.push(element);
   };
   if (root.nodeType === 1)
@@ -214,7 +278,7 @@ function queryEngine(cache, scope, part) {
   switch (part.engine) {
     case 'css': return queryCSS(scope, part.body);
     case 'xpath': return queryXPath(scope, part.body);
-    case 'text': return queryText(cache, scope, part.text);
+    case 'text': return queryText(cache, scope, part);
     case 'label': return queryLabel(cache, scope, part.text);
     case 'attr': return queryAttr(scope, part.name, part.text);
     case 'testid': return queryTestId(scope, part.names, part.text);
@@ -224,10 +288,47 @@ function queryEngine(cache, scope, part) {
 }
 
 function queryParts(root, parts) {
+  // Ports the capture handling of injectedScript.ts#querySelectorAll: the
+  // parts after the `*` capture become an `internal:has` of the captured one.
+  const captureIndex = parts.findIndex(p => p.capture);
+  if (captureIndex !== -1) {
+    if (parts.some(p => p.engine === 'nth'))
+      throw invalidSelectorError(`Can't query n-th element in a request with the capture.`);
+    const withHas = parts.slice(0, captureIndex + 1);
+    withHas[captureIndex] = Object.assign({}, withHas[captureIndex], { capture: false });
+    if (captureIndex < parts.length - 1)
+      withHas.push({ engine: 'has', parts: parts.slice(captureIndex + 1) });
+    return queryParts(root, withHas);
+  }
   const cache = new Map();
   let elements = [root];
   for (const part of parts) {
-    if (part.engine === 'nth') {
+    if (part.engine === 'invalid') {
+      throw invalidSelectorError(part.message);
+    } else if (part.engine === 'describe') {
+      continue;
+    } else if (part.engine === 'chain') {
+      const next = [];
+      for (const scope of elements) {
+        for (const element of queryParts(scope, part.parts)) {
+          if (!next.includes(element))
+            next.push(element);
+        }
+      }
+      elements = next;
+    } else if (part.engine === 'layout') {
+      const inner = queryParts(root, part.parts);
+      const scored = [];
+      for (const element of elements) {
+        if (element.nodeType !== 1)
+          continue;
+        const score = layoutSelectorScore(part.name, element, inner, part.distance);
+        if (score !== undefined)
+          scored.push({ element, score });
+      }
+      scored.sort((a, b) => a.score - b.score);
+      elements = scored.map(s => s.element);
+    } else if (part.engine === 'nth') {
       let index = part.index;
       if (index < 0)
         index += elements.length;

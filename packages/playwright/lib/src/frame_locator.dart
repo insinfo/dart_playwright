@@ -9,6 +9,32 @@ abstract class FrameLocator with LocatorFactory {
   /// The locator for the `iframe` element itself.
   Locator get owner;
 
+  /// A locator for [selectorOrLocator] inside the frame; like
+  /// [Locator.locator], it also takes another [Locator].
+  @override
+  Locator locator(Object selectorOrLocator,
+      {Pattern? hasText, Pattern? hasNotText, Locator? has, Locator? hasNot}) {
+    if (selectorOrLocator is String) {
+      return super.locator(selectorOrLocator,
+          hasText: hasText, hasNotText: hasNotText, has: has, hasNot: hasNot);
+    }
+    if (selectorOrLocator is! Locator) {
+      throw ArgumentError.value(selectorOrLocator, 'selectorOrLocator',
+          'must be a selector string or a Locator');
+    }
+    if (selectorOrLocator.frame != owner.frame) {
+      throw ArgumentError('Locators must belong to the same frame.');
+    }
+    return byParts([
+      {
+        'engine': 'chain',
+        'parts': nestedPartsFor([...owner.selector.parts, Selectors.frame()],
+            selectorOrLocator.selector.parts)
+      }
+    ]).filter(
+        hasText: hasText, hasNotText: hasNotText, has: has, hasNot: hasNot);
+  }
+
   /// The frame owned by the first matching `iframe`.
   FrameLocator get first;
 
