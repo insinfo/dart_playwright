@@ -1,8 +1,4 @@
 // Ported from upstream tests/page/selectors-css.spec.ts.
-//
-// `elementHandle.$eval`/`$$eval` are missing from the port; the parts that
-// query from a handle go through [handleEval]/[handleEvalAll], which run the
-// port's selector engine scoped to the handle.
 import 'package:test/test.dart';
 
 import 'upstream.dart';
@@ -82,18 +78,19 @@ void main() {
       expect(await t.$('css=section div div div div'), isNull);
 
       final root2 = (await t.$('css=div div'))!;
-      expect(await handleEval(root2, 'css=#target', text), 'Hello from root2');
-      expect(await handleEval(root2, 'css:light=#target', text), isNull);
       expect(
-          await handleEval(root2, 'css:light=#target', text,
-              root: 'h => h.shadowRoot'),
+          await root2.evalOnSelector('css=#target', text), 'Hello from root2');
+      expect(await root2.querySelector('css:light=#target'), isNull);
+      final root2Shadow =
+          (await root2.evaluateHandle('r => r.shadowRoot')).asElement()!;
+      expect(await root2Shadow.evalOnSelector('css:light=#target', text),
           'Hello from root2');
       final root3 = (await t.$$('css=div div'))[1];
-      expect(await handleEval(root3, 'text=root3', text), 'Hello from root3');
-      expect(await handleEval(root3, 'css=[attr*="value"]', text),
-          'Hello from root3 #2');
       expect(
-          await handleEval(root3, 'css:light=[attr*="value"]', text), isNull);
+          await root3.evalOnSelector('text=root3', text), 'Hello from root3');
+      expect(await root3.evalOnSelector('css=[attr*="value"]', text),
+          'Hello from root3 #2');
+      expect(await root3.querySelector('css:light=[attr*="value"]'), isNull);
     });
 
     test('should work with > combinator and spaces', () async {
@@ -272,19 +269,19 @@ void main() {
 
       final body = (await t.$('body'))!;
       // Does not include html, head or body.
-      expect(await handleEvalAll(body, '*', length), 4);
-      expect(await handleEvalAll(body, '*#div1', length), 1);
-      expect(await handleEvalAll(body, '*:not(#div1)', length), 3);
-      expect(await handleEvalAll(body, '*:not(div)', length), 2);
-      expect(await handleEvalAll(body, '*:not(span)', length), 2);
-      expect(await handleEvalAll(body, '*:not(*)', length), 0);
-      expect(await handleEvalAll(body, '*:is(*)', length), 4);
-      expect(await handleEvalAll(body, 'div > *', length), 1);
-      expect(await handleEvalAll(body, 'div *', length), 2);
-      expect(await handleEvalAll(body, '* > *', length), 2);
-      expect(await handleEvalAll(body, ':scope * > *', length), 2);
-      expect(await handleEvalAll(body, '* *', length), 2);
-      expect(await handleEvalAll(body, '* *:not(span)', length), 0);
+      expect(await body.evalOnSelectorAll('*', length), 4);
+      expect(await body.evalOnSelectorAll('*#div1', length), 1);
+      expect(await body.evalOnSelectorAll('*:not(#div1)', length), 3);
+      expect(await body.evalOnSelectorAll('*:not(div)', length), 2);
+      expect(await body.evalOnSelectorAll('*:not(span)', length), 2);
+      expect(await body.evalOnSelectorAll('*:not(*)', length), 0);
+      expect(await body.evalOnSelectorAll('*:is(*)', length), 4);
+      expect(await body.evalOnSelectorAll('div > *', length), 1);
+      expect(await body.evalOnSelectorAll('div *', length), 2);
+      expect(await body.evalOnSelectorAll('* > *', length), 2);
+      expect(await body.evalOnSelectorAll(':scope * > *', length), 2);
+      expect(await body.evalOnSelectorAll('* *', length), 2);
+      expect(await body.evalOnSelectorAll('* *:not(span)', length), 0);
     });
 
     test('should work with :nth-child', () async {
@@ -475,7 +472,7 @@ void main() {
       ]) {
         final expected = selector == 'css=:scope' ? 1 : 0;
         expect(await t.$$eval(selector, length), expected, reason: selector);
-        expect(await handleEvalAll(handle, selector, length), expected,
+        expect(await handle.evalOnSelectorAll(selector, length), expected,
             reason: 'handle $selector');
       }
 
@@ -523,7 +520,7 @@ void main() {
   ''');
       expect(await t.$eval('.find-me', 'e => e.id'), 'target1');
       final div = (await t.$('div'))!;
-      expect(await handleEval(div, '.find-me', 'e => e.id'), 'target2');
+      expect(await div.evalOnSelector('.find-me', 'e => e.id'), 'target2');
       expect(await t.$eval('div >> .find-me', 'e => e.id'), 'target2');
     });
 

@@ -885,6 +885,7 @@ class LocatorImpl extends Locator {
         rethrow;
       } on ElementError {
         // Nor an element that is the wrong kind for the call.
+        rethrow;
       } on ElementNotAttachedError {
         // Nor a handle whose element is gone.
         rethrow;
@@ -1560,31 +1561,38 @@ class LocatorImpl extends Locator {
       });
 
   @override
-  Future<int> count() =>
-      _call('queryCount', {'selector': _selector.description}, () async {
-        if (_isAnyFrame) {
-          _checkFrameParts();
-          var total = 0;
-          for (final match in await _resolveAnyFrame(false)) {
-            final result = await match.frame
-                .evaluateInjected('() => window.__pwDart.guard('
+  Future<int> count() => _call(
+      'queryCount',
+      {'selector': _selector.description},
+      // Retried like upstream's queryCount: a navigation that tears the
+      // context down mid-query is not an answer.
+      () => _poll(_defaultTimeout, () async {
+            if (_isAnyFrame) {
+              _checkFrameParts();
+              var total = 0;
+              for (final match in await _resolveAnyFrame(false)) {
+                final result = await match.frame.evaluateInjected(
+                    '() => window.__pwDart.guard('
                     '() => window.__pwDart.count(${jsonEncode(match.parts)}))');
-            total += (_unwrapGuard(result) as num).toInt();
-          }
-          return total;
-        }
-        final ({CoreFrame frame, List<Map<String, dynamic>> parts}) resolved;
-        try {
-          resolved = await _resolveFrames(false);
-        } on _NotResolved {
-          // An iframe that is not there holds no elements.
-          return 0;
-        }
-        final result =
-            await resolved.frame.evaluateInjected('() => window.__pwDart.guard('
+                total += (_unwrapGuard(result) as num).toInt();
+              }
+              return total;
+            }
+            final ({
+              CoreFrame frame,
+              List<Map<String, dynamic>> parts
+            }) resolved;
+            try {
+              resolved = await _resolveFrames(false);
+            } on _NotResolved {
+              // An iframe that is not there holds no elements.
+              return 0;
+            }
+            final result = await resolved.frame.evaluateInjected(
+                '() => window.__pwDart.guard('
                 '() => window.__pwDart.count(${jsonEncode(resolved.parts)}))');
-        return (_unwrapGuard(result) as num).toInt();
-      });
+            return (_unwrapGuard(result) as num).toInt();
+          }));
 
   @override
   Future<bool> isVisible({bool strict = true}) =>

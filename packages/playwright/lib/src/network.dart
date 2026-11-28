@@ -1,7 +1,12 @@
 import 'dart:convert';
 
 import 'package:playwright_core/playwright_core.dart';
+import 'package:playwright_core/src/server/core_page.dart' show CoreWorker;
+import 'package:playwright_protocol/playwright_protocol.dart'
+    show PlaywrightException;
 import 'frame.dart';
+import 'page.dart';
+import 'worker.dart';
 
 /// One header, as it appeared on the wire.
 typedef HeaderEntry = ({String name, String value});
@@ -117,8 +122,20 @@ abstract class Request {
   /// Byte counts, meaningful once the request finished.
   Future<ResourceSizes> sizes();
 
+  /// The response, when one already arrived, without waiting for it.
+  Response? existingResponse();
+
   /// The frame that initiated this request.
+  ///
+  /// Throws for a request a service worker issued (see [serviceWorker]), and
+  /// for a navigation request issued before its frame existed — a popup's
+  /// first document, typically — with upstream's messages.
   Frame frame();
+
+  /// The service worker that issued this request, or null for a request of a
+  /// page. Chromium only, as upstream: the other engines do not report
+  /// service worker traffic.
+  Worker? serviceWorker();
 }
 
 class RequestImpl implements Request {
@@ -126,36 +143,56 @@ class RequestImpl implements Request {
 
   RequestImpl(this._coreRequest);
 
-  @override
-  String url() => _coreRequest.url;
+  /// The engine-level request this wraps.
+  CoreRequest get coreRequest => _coreRequest;
+
+  /// What a `route.fallback(...)` rewrote, which is what the next handler
+  /// has to see; see [CoreRequestState.applyFallbackOverrides].
+  CoreRequestState? get _state {
+    final request = _coreRequest;
+    return request is CoreRequestState ? request as CoreRequestState : null;
+  }
 
   @override
-  String method() => _coreRequest.method;
+  String url() => _state?.overrideUrl ?? _coreRequest.url;
 
   @override
-  Map<String, String> headers() => _coreRequest.headers;
+  String method() => _state?.overrideMethod ?? _coreRequest.method;
 
   @override
-  Future<Map<String, String>> allHeaders() async =>
-      _lowerCased(_coreRequest.rawHeaders ?? _coreRequest.headers);
+  Map<String, String> headers() =>
+      _state?.overrideHeaders ?? _coreRequest.headers;
+
+  Map<String, String> get _actualHeaders =>
+      _state?.overrideHeaders ??
+      _coreRequest.rawHeaders ??
+      _coreRequest.headers;
+
+  @override
+  Future<Map<String, String>> allHeaders() async => _lowerCased(_actualHeaders);
 
   @override
   Future<List<HeaderEntry>> headersArray() async =>
-      _toHeadersArray(_coreRequest.rawHeaders ?? _coreRequest.headers);
+      _toHeadersArray(_actualHeaders);
 
   @override
   Future<String?> headerValue(String name) async =>
       (await allHeaders())[name.toLowerCase()];
 
   @override
-  String? postData() => _coreRequest.postData;
+  String? postData() {
+    final override = _state?.overridePostData;
+    if (override != null) return utf8.decode(override, allowMalformed: true);
+    return _coreRequest.postData;
+  }
 
   @override
-  List<int>? postDataBuffer() => _coreRequest.postDataBuffer;
+  List<int>? postDataBuffer() =>
+      _state?.overridePostData ?? _coreRequest.postDataBuffer;
 
   @override
   dynamic postDataJSON() {
-    final data = _coreRequest.postData;
+    final data = postData();
     if (data == null || data.isEmpty) return null;
     return jsonDecode(data);
   }
@@ -218,10 +255,44 @@ class RequestImpl implements Request {
   }
 
   @override
-  Frame frame() {
-    // TODO: Implement properly when CoreFrame is decoupled
-    throw UnimplementedError('Request.frame is not fully decoupled yet');
+  Response? existingResponse() {
+    final response = _coreRequest.response;
+    return response == null ? null : ResponseImpl(response);
   }
+
+  @override
+  Frame frame() {
+    final state = _state;
+    if (state?.serviceWorker != null || _coreRequest.frame == null) {
+      throw PlaywrightException(
+          'Service Worker requests do not have an associated frame.');
+    }
+    final frame = state?.resolveFrame();
+    if (frame == null) {
+      throw PlaywrightException([
+        'Frame for this navigation request is not available, because the request',
+        'was issued before the frame is created. You can check whether the request',
+        'is a navigation request by calling isNavigationRequest() method.',
+      ].join('\n'));
+    }
+    return FrameImpl(frame, PageImpl.forCore(frame.page));
+  }
+
+  @override
+  Worker? serviceWorker() {
+    final worker = _state?.serviceWorker;
+    return worker is CoreWorker ? WorkerImpl.forCore(worker) : null;
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      other is RequestImpl && identical(other._coreRequest, _coreRequest);
+
+  @override
+  int get hashCode => identityHashCode(_coreRequest);
+
+  @override
+  String toString() => 'Request(${method()} ${url()})';
 }
 
 /// Represents a network response received by a page.
@@ -275,6 +346,14 @@ abstract class Response {
   /// Completes when the request behind this response finished, yielding the
   /// failure text on failure and null on success.
   Future<String?> finished();
+
+  /// The frame that initiated the request; see [Request.frame].
+  Frame frame();
+
+  /// The HTTP version the response came over: `HTTP/1.1`, `HTTP/2.0`, or
+  /// what the engine reported verbatim (`h3`, for instance). Defaults to
+  /// `HTTP/1.1` when the engine says nothing, as upstream does.
+  Future<String> httpVersion();
 
   /// The raw response body bytes.
   Future<List<int>> body();
@@ -360,6 +439,17 @@ class ResponseImpl implements Response {
 
   @override
   Future<String?> finished() => _coreResponse.finished();
+
+  @override
+  Frame frame() => _request.frame();
+
+  @override
+  Future<String> httpVersion() async {
+    final version = await _coreResponse.httpVersion();
+    if (version == null || version == 'http/1.1') return 'HTTP/1.1';
+    if (version == 'h2') return 'HTTP/2.0';
+    return version;
+  }
 
   @override
   Future<List<int>> body() => _coreResponse.body();

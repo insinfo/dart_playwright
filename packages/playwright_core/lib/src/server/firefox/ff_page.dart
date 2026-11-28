@@ -423,14 +423,16 @@ class FfPage extends EventEmitter
   Future<void> gotoFrame(CoreFrame frame, String url,
       {WaitUntilState? waitUntil, Duration? timeout, String? referer}) async {
     final loaded = frame.waitForNavigation(
-        waitUntil: waitUntil, timeout: timeout ?? const Duration(seconds: 30));
+        waitUntil: waitUntil,
+        timeout: timeout ?? timeoutSettings.navigationTimeoutOrNull());
     loaded.catchError((_) {});
-    await session.send('Page.navigate', {
-      'url': url,
-      'frameId': frame.id,
-      if (referer != null) 'referer': referer,
-    });
-    await loaded;
+    await raceNavigation(
+        session.send('Page.navigate', {
+          'url': url,
+          'frameId': frame.id,
+          if (referer != null) 'referer': referer,
+        }),
+        loaded);
   }
 
   @override
@@ -475,19 +477,22 @@ class FfPage extends EventEmitter
       {WaitUntilState? waitUntil, Duration? timeout, String? referer}) async {
     final frame = await frameManager.waitForMainFrame();
     final loaded = frame.waitForNavigation(
-        waitUntil: waitUntil, timeout: timeout ?? const Duration(seconds: 30));
+        waitUntil: waitUntil,
+        timeout: timeout ?? timeoutSettings.navigationTimeoutOrNull());
     // Keep the waiter's timeout handled even while Page.navigate stalls on a
     // slow server; the awaited rethrow below still surfaces it.
     loaded.catchError((_) {});
-    await session.send('Page.navigate', {'url': url, 'frameId': frame.id});
-    await loaded;
+    await raceNavigation(
+        session.send('Page.navigate', {'url': url, 'frameId': frame.id}),
+        loaded);
   }
 
   @override
   Future<void> reload({WaitUntilState? waitUntil}) async {
     final frame = await frameManager.waitForMainFrame();
     final loaded = frame.waitForNavigation(
-        waitUntil: waitUntil, timeout: const Duration(seconds: 30));
+        waitUntil: waitUntil,
+        timeout: timeoutSettings.navigationTimeoutOrNull());
     await session.send('Page.reload');
     await loaded;
   }
@@ -503,7 +508,8 @@ class FfPage extends EventEmitter
   Future<bool> _goHistory(String method, WaitUntilState? waitUntil) async {
     final frame = await frameManager.waitForMainFrame();
     final loaded = frame.waitForNavigation(
-        waitUntil: waitUntil, timeout: const Duration(seconds: 30));
+        waitUntil: waitUntil,
+        timeout: timeoutSettings.navigationTimeoutOrNull());
     final result = await session.send(method, {'frameId': frame.id});
     if (result['success'] != true) {
       // Nothing will navigate; drop the waiter silently.
@@ -664,9 +670,14 @@ class FfPage extends EventEmitter
   }
 
   /// Close the page.
-  Future<void> close() async {
+  Future<void> close({bool runBeforeUnload = false}) async {
     if (_isClosed) return;
-    await session.send('Page.close');
+    await session.send('Page.close', {'runBeforeUnload': runBeforeUnload});
+    // Upstream waits for the closure unless beforeunload may veto it.
+    if (!runBeforeUnload && !_isClosed) {
+      await waitForEvent<dynamic>('close', timeout: const Duration(seconds: 10))
+          .catchError((Object _) => null);
+    }
   }
 
   @override
@@ -737,6 +748,9 @@ class FfPage extends EventEmitter
 
   @override
   Future<void> setExtraHTTPHeaders(Map<String, String> headers) async {
+    // Juggler merges these with the context's own set
+    // (`Browser.setExtraHTTPHeaders`) by itself, so only the page's go here.
+    pageExtraHTTPHeaders = headers;
     // Juggler wants an array of {name, value}, not a plain object.
     await session.send('Network.setExtraHTTPHeaders', {
       'headers': headers.entries

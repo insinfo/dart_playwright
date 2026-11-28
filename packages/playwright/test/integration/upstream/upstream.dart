@@ -33,79 +33,20 @@ class PageFixture {
   bool get isFirefox => browserName == 'firefox';
   bool get isWebKit => browserName == 'webkit';
 
-  /// Upstream's `page.$eval`: the first match, without waiting.
-  Future<dynamic> evalOnSelector(String selector, String fn, [Object? arg]) =>
-      frameEvalOnSelector(page.mainFrame(), selector, fn, arg);
-
-  /// Upstream's `page.$$eval`: every match, without waiting.
-  Future<dynamic> evalOnSelectorAll(String selector, String fn,
-          [Object? arg]) =>
-      frameEvalOnSelectorAll(page.mainFrame(), selector, fn, arg);
-
-  /// The names upstream's specs use: `page.$eval` and friends.
+  /// Upstream's `page.$eval` and friends, under the names the specs use.
+  /// They are the port's real `Page` methods.
   Future<dynamic> $eval(String selector, String fn, [Object? arg]) =>
-      evalOnSelector(selector, fn, arg);
+      page.evalOnSelector(selector, fn, arg: arg);
   Future<dynamic> $$eval(String selector, String fn, [Object? arg]) =>
-      evalOnSelectorAll(selector, fn, arg);
-  Future<ElementHandle?> $(String selector) =>
-      page.mainFrame().querySelector(selector);
+      page.evalOnSelectorAll(selector, fn, arg: arg);
+  Future<ElementHandle?> $(String selector) => page.querySelector(selector);
   Future<List<ElementHandle>> $$(String selector) =>
-      page.mainFrame().querySelectorAll(selector);
+      page.querySelectorAll(selector);
 
   /// Upstream's `page.evaluate(fn, arg)`.
   Future<dynamic> evaluate(String fn, [Object? arg]) =>
-      page.evaluate(withArg(fn, arg));
+      page.evaluate(fn, arg: arg);
 }
-
-/// Upstream's `frame.$eval(selector, fn, arg)`: the first match, without
-/// waiting, failing when there is none.
-///
-/// Built on [Locator.evaluateAll] rather than [Frame.evalOnSelector], which
-/// in this port waits for the element the way a locator does.
-Future<dynamic> frameEvalOnSelector(Frame frame, String selector, String fn,
-    [Object? arg]) {
-  final message = jsonEncode(
-      'page.\$eval: Failed to find element matching selector "$selector"');
-  return frame.locator(selector).evaluateAll(
-      '(els, arg) => { if (!els.length) throw new Error($message); '
-      'return ($fn)(els[0], arg); }',
-      arg: arg);
-}
-
-/// Stand-in for upstream's `elementHandle.$$eval(selector, fn)`, which this
-/// port does not have (API ausente: ElementHandle.$/$$/$eval/$$eval).
-///
-/// It runs the port's own selector engine scoped to the handle, which is what
-/// the missing API would do, so the specs about selector scoping still test
-/// the engine. [root] maps the handle to the query root, for upstream's
-/// handles to shadow roots.
-Future<dynamic> handleEvalAll(ElementHandle handle, String selector, String fn,
-    {String root = 'h => h'}) {
-  final parts = jsonEncode(Selectors.parse(selector).parts);
-  return handle.evaluate('(h) => { const r = ($root)(h); '
-      'return ($fn)(window.__pwDart.queryAll($parts, r)); }');
-}
-
-/// Stand-in for `elementHandle.$eval(selector, fn)`; null when nothing
-/// matches (upstream throws, and `elementHandle.$` returns null).
-Future<dynamic> handleEval(ElementHandle handle, String selector, String fn,
-        {String root = 'h => h'}) =>
-    handleEvalAll(
-        handle, selector, '(els) => els.length ? ($fn)(els[0]) : null',
-        root: root);
-
-/// Upstream's `frame.$$eval(selector, fn, arg)`.
-Future<dynamic> frameEvalOnSelectorAll(Frame frame, String selector, String fn,
-        [Object? arg]) =>
-    frame.locator(selector).evaluateAll(fn, arg: arg);
-
-/// Upstream's `frame.$(selector)`: null when nothing matches.
-Future<ElementHandle?> frameQuerySelector(Frame frame, String selector) =>
-    frame.querySelector(selector);
-
-/// `fn` called with [arg] inlined, for evaluate calls that take no argument.
-String withArg(String fn, Object? arg) =>
-    arg == null ? fn : '() => ($fn)(${jsonEncode(arg)})';
 
 /// Declares an upstream spec, once per engine.
 void upstreamSpec(String specName, void Function(PageFixture t) body,

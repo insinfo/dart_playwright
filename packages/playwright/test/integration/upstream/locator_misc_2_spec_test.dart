@@ -13,7 +13,7 @@ void main() {
       final page = t.page;
       await page.setContent("<input type='text' />");
       await page.locator('input').press('h');
-      expect(await t.evalOnSelector('input', 'input => input.value'), 'h');
+      expect(await t.$eval('input', 'input => input.value'), 'h');
     });
 
     test('should scroll into view', () async {
@@ -85,14 +85,14 @@ void main() {
       await page.setContent("<input type='text' />");
       // ignore: deprecated_member_use_from_same_package
       await page.locator('input').type('hello');
-      expect(await t.evalOnSelector('input', 'input => input.value'), 'hello');
+      expect(await t.$eval('input', 'input => input.value'), 'hello');
     });
 
     test('should pressSequentially', () async {
       final page = t.page;
       await page.setContent("<input type='text' />");
       await page.locator('input').pressSequentially('hello');
-      expect(await t.evalOnSelector('input', 'input => input.value'), 'hello');
+      expect(await t.$eval('input', 'input => input.value'), 'hello');
     });
 
     test('should take screenshot', () async {},
@@ -112,8 +112,7 @@ void main() {
       await page.setContent('<div></div>');
       final locator = page.locator('span');
       final promise = locator.waitFor();
-      await t.evalOnSelector(
-          'div', "div => div.innerHTML = '<span>target</span>'");
+      await t.$eval('div', "div => div.innerHTML = '<span>target</span>'");
       await promise;
       await expectLocator(locator).toHaveText('target');
     });
@@ -123,7 +122,7 @@ void main() {
       await page.setContent('<div><span>target</span></div>');
       final locator = page.locator('span');
       final promise = locator.waitFor(state: WaitForSelectorState.hidden);
-      await t.evalOnSelector('div', "div => div.innerHTML = ''");
+      await t.$eval('div', "div => div.innerHTML = ''");
       await promise;
     });
 

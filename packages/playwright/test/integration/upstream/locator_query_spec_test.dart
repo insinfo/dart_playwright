@@ -407,7 +407,32 @@ void main() {
       await expectLocator(page.mainFrame().locator('button')).toHaveCount(1);
     });
 
-    test('count() should not throw during navigation', () async {},
-        skip: 'API ausente: playwright.selectors.register');
+    test('count() should not throw during navigation', () async {
+      final page = t.page;
+      // Engines are process-wide, as upstream's; the spec runs once per
+      // engine in the same process, so the second registration is a no-op.
+      try {
+        await t.playwright.selectors.register('locatorCountHelper', '''({
+    query(root, selector) {
+      window.location.href = './frames/one-frame.html';
+      return document.querySelector(selector);
+    },
+    queryAll(root, selector) {
+      window.location.href = './frames/one-frame.html';
+      return Array.from(document.querySelectorAll(selector));
+    }
+  })''');
+      } on ArgumentError catch (error) {
+        if (!'${error.message}'.contains('already registered')) rethrow;
+      }
+      await page.goto('${t.server.PREFIX}/frames/one-frame.html');
+      await page.frames()[1].setContent('<div>A</div>');
+      expect(
+          await page
+              .frameLocator('locatorCountHelper=iframe')
+              .locator('locatorCountHelper=div')
+              .count(),
+          0);
+    });
   });
 }

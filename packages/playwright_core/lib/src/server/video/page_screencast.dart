@@ -116,6 +116,11 @@ abstract class FramesScreencast implements PageScreencast {
   @override
   Future<void> start(
       {required int width, required int height, int quality = 90}) async {
+    // A page that already closed stopped the screencast by itself, and the
+    // stream is closed; that is "no frame will come", not a misuse.
+    // `page.close()` waits for the closure, so this is the ordinary case of
+    // creating a screencast and closing the page before starting it.
+    if (_stopped && page.isClosed) return;
     if (_stopped) {
       throw StateError('Screencast ja parado; crie outro para gravar de novo');
     }

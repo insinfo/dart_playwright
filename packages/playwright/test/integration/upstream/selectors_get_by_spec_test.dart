@@ -243,7 +243,7 @@ void main() {
       final page = t.page;
       await page.setContent('''<label id=label for=control>Hello my
 wo"rld</label><input id=control />''');
-      await t.evalOnSelector('input', r'''input => {
+      await t.$eval('input', r'''input => {
     input.setAttribute('placeholder', 'hello my\nwo"rld');
     input.setAttribute('title', 'hello my\nwo"rld');
     input.setAttribute('alt', 'hello my\nwo"rld');
@@ -263,7 +263,7 @@ wo"rld</label><input id=control />''');
 
       await page.setContent('''<label id=label for=control>Hello my
 world</label><input id=control />''');
-      await t.evalOnSelector('input', r'''input => {
+      await t.$eval('input', r'''input => {
     input.setAttribute('placeholder', 'hello my\nworld');
     input.setAttribute('title', 'hello my\nworld');
     input.setAttribute('alt', 'hello my\nworld');
@@ -297,7 +297,7 @@ world</label><input id=control />''');
 
       await page.setContent(
           '<label for=target>foo &gt;&gt; bar</label><input id=target>');
-      await t.evalOnSelector('input', '''input => {
+      await t.$eval('input', '''input => {
     input.setAttribute('placeholder', 'foo >> bar');
     input.setAttribute('title', 'foo >> bar');
     input.setAttribute('alt', 'foo >> bar');

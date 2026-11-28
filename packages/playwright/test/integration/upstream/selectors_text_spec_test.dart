@@ -373,8 +373,36 @@ void main() {
       expect(await t.$('text="with"'), isNull);
     });
 
-    test('should skip head, script and style', () async {},
-        skip: r'API ausente: ElementHandle.$ / ElementHandle.$$eval');
+    test('should skip head, script and style', () async {
+      await t.page.setContent('''
+    <head>
+      <title>title</title>
+      <script>var script</script>
+      <style>.style {}</style>
+    </head>
+    <body>
+      <script>var script</script>
+      <style>.style {}</style>
+      <div>title script style</div>
+    </body>''');
+      final head = (await t.$('head'))!;
+      final title = (await t.$('title'))!;
+      final script = (await t.$('body script'))!;
+      final style = (await t.$('body style'))!;
+      for (final text in ['title', 'script', 'style']) {
+        expect(await t.$eval('text=$text', 'e => e.nodeName'), 'DIV');
+        expect(
+            await t.$$eval(
+                'text=$text', "els => els.map(e => e.nodeName).join('|')"),
+            'DIV');
+        for (final root in [head, title, script, style]) {
+          expect(await root.querySelector('text=$text'), isNull);
+          expect(
+              await root.evalOnSelectorAll('text=$text', 'els => els.length'),
+              0);
+        }
+      }
+    });
 
     test('should match input[type=button|submit|reset]', () async {
       await t.page.setContent(

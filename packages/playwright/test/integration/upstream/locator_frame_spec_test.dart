@@ -114,10 +114,8 @@ void main() {
       final page = t.page;
       await routeIframe(page);
       await page.goto(t.server.EMPTY_PAGE);
-      Timer(
-          const Duration(milliseconds: 300),
-          () =>
-              t.evalOnSelector('iframe', 'e => e.remove()').catchError((_) {}));
+      Timer(const Duration(milliseconds: 300),
+          () => t.$eval('iframe', 'e => e.remove()').catchError((_) {}));
       await expectLocator(page.frameLocator('iframe').locator('button'))
           .toBeHidden();
     });

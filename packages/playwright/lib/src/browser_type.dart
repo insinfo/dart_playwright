@@ -127,7 +127,16 @@ abstract class BrowserType {
     String? baseURL,
     RecordVideoOptions? recordVideo,
     RecordHarOptions? recordHar,
+    bool ignoreHTTPSErrors,
+    String? serviceWorkers,
   });
+
+  /// Where the browser this type launches by default is installed.
+  ///
+  /// The path is where `dart run playwright install` puts it, whether or not
+  /// it is there yet; a `channel` or an `executablePath` given to [launch]
+  /// overrides it.
+  String executablePath();
 
   /// Attach to a Chromium that is already running with a CDP endpoint.
   ///
@@ -290,7 +299,7 @@ class BrowserTypeImpl implements BrowserType {
       handleSIGTERM: handleSIGTERM,
       handleSIGHUP: handleSIGHUP,
     );
-    return BrowserImpl(await _launchCore(options));
+    return BrowserImpl(await _launchCore(options), this);
   }
 
   @override
@@ -333,6 +342,8 @@ class BrowserTypeImpl implements BrowserType {
     String? baseURL,
     RecordVideoOptions? recordVideo,
     RecordHarOptions? recordHar,
+    bool ignoreHTTPSErrors = false,
+    String? serviceWorkers,
   }) async {
     if (isMobile && viewport == null) {
       throw ArgumentError('isMobile needs a viewport');
@@ -358,6 +369,8 @@ class BrowserTypeImpl implements BrowserType {
       baseURL: baseURL,
       recordVideo: recordVideo?.toCore(),
       recordHar: recordHar?.toCore(),
+      ignoreHTTPSErrors: ignoreHTTPSErrors,
+      serviceWorkers: serviceWorkers,
     );
 
     final options = _options(
@@ -392,6 +405,7 @@ class BrowserTypeImpl implements BrowserType {
       throw PlaywrightException(
           '$name started but did not expose its persistent context.');
     }
+    await applyServiceWorkerPolicy(context);
     return BrowserContextImpl.forCore(context);
   }
 
@@ -413,6 +427,16 @@ class BrowserTypeImpl implements BrowserType {
       timeout: timeout,
       slowMo: slowMo,
     );
-    return BrowserImpl(browser);
+    return BrowserImpl(browser, this);
+  }
+
+  @override
+  String executablePath() {
+    final path = _registry.executablePath(name);
+    if (path == null) {
+      throw PlaywrightException(
+          '$name is not supported on the current platform');
+    }
+    return path;
   }
 }

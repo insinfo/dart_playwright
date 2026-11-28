@@ -29,11 +29,13 @@ import 'web_socket.dart';
 import 'web_socket_route.dart';
 import 'worker.dart';
 import 'package:playwright_isomorphic/playwright_isomorphic.dart'
-    show constructURLBasedOnBaseURL, urlMatchesEqual;
+    show constructURLBasedOnBaseURL, urlMatches, urlMatchesEqual;
 import 'instrumented.dart';
 import 'timeout_settings.dart';
 import 'web_storage.dart';
 import 'api_request.dart';
+import 'har.dart';
+import 'har_router.dart';
 import 'package:playwright_core/src/accessibility.dart';
 
 export 'package:playwright_core/src/server/core_page.dart' show WaitUntilState;
@@ -679,7 +681,21 @@ abstract class Page {
   Stream<Dialog> get onDialogClosed;
 
   /// Close the page.
-  Future<void> close();
+  ///
+  /// With [runBeforeUnload] the page's `beforeunload` handlers run first and
+  /// may keep it open — a `beforeunload` dialog reaches [onDialog] — and
+  /// the call does not wait for the closure; without it the page closes
+  /// unconditionally. [reason] is recorded as the reason of the closure.
+  Future<void> close({bool runBeforeUnload = false, String? reason});
+
+  /// Answers this page's requests from the HAR at [har]; see
+  /// [BrowserContext.routeFromHAR], which this is the page-wide form of.
+  Future<void> routeFromHAR(String har,
+      {Object? url,
+      String notFound = 'abort',
+      bool update = false,
+      HarContent? updateContent,
+      HarMode? updateMode});
 
   /// The video of this page, or null when the context was not created with
   /// `recordVideo`.
@@ -718,13 +734,15 @@ abstract class Page {
   /// Event emitted when a request fails.
   Stream<Request> get onRequestFailed;
 
-  /// Wait for a request matching the [predicate].
+  /// Wait for a request matching [url] — a glob [String], resolved against
+  /// the context's `baseURL`, or a [RegExp] — and the [predicate].
   Future<Request> waitForRequest(
-      {bool Function(Request)? predicate, Duration? timeout});
+      {Object? url, bool Function(Request)? predicate, Duration? timeout});
 
-  /// Wait for a response matching the [predicate].
+  /// Wait for a response matching [url] (see [waitForRequest]) and the
+  /// [predicate].
   Future<Response> waitForResponse(
-      {bool Function(Response)? predicate, Duration? timeout});
+      {Object? url, bool Function(Response)? predicate, Duration? timeout});
 
   /// Event emitted when the page logs to the console.
   Stream<ConsoleMessage> get onConsole;
@@ -1618,7 +1636,15 @@ class PageImpl implements Page {
               state: state, timeout: timeout, strict: strict));
 
   @override
-  Future<void> close() => _call('Page', 'close', const {}, () async {
+  Future<void> close({bool runBeforeUnload = false, String? reason}) =>
+      _call('Page', 'close', const {}, () async {
+        _corePage.closeReason = reason;
+        if (runBeforeUnload) {
+          // The page may stay open, so the video is not finished here; it is
+          // finished by the closure itself if one comes.
+          await _corePage.close(runBeforeUnload: true);
+          return;
+        }
         // The screencast has to be stopped while the page it films is still
         // open — this is the order upstream's `Page._close` uses, and for
         // WebKit, whose screencast writes the file itself, it is the only
@@ -1626,6 +1652,26 @@ class PageImpl implements Page {
         await _corePage.video?.finish();
         await _corePage.close();
       });
+
+  @override
+  Future<void> routeFromHAR(String har,
+      {Object? url,
+      String notFound = 'abort',
+      bool update = false,
+      HarContent? updateContent,
+      HarMode? updateMode}) async {
+    if (update) {
+      // Upstream records the page into the HAR; the recorder of this port is
+      // context-wide, so the context's is used.
+      await context().tracing.startHar(har,
+          mode: updateMode ?? HarMode.minimal,
+          content: updateContent ?? HarContent.attach,
+          urlFilter: url);
+      return;
+    }
+    await (await HarRouter.open(har, notFound: notFound, url: url))
+        .install((pattern, handler) => route(pattern, handler));
+  }
 
   @override
   Video? video() {
@@ -1671,17 +1717,29 @@ class PageImpl implements Page {
   Stream<Request> get onRequestFailed =>
       _corePage.stream('requestFailed').map((r) => RequestImpl(r));
 
+  bool _urlMatches(Object? url, String actual) =>
+      url == null ||
+      urlMatches(_corePage.browserContext?.options.baseURL, actual, url);
+
   @override
   Future<Request> waitForRequest(
-      {bool Function(Request)? predicate, Duration? timeout}) async {
-    final stream = predicate == null ? onRequest : onRequest.where(predicate);
+      {Object? url,
+      bool Function(Request)? predicate,
+      Duration? timeout}) async {
+    final stream = onRequest.where((request) =>
+        _urlMatches(url, request.url()) &&
+        (predicate == null || predicate(request)));
     return timeout == null ? stream.first : stream.first.timeout(timeout);
   }
 
   @override
   Future<Response> waitForResponse(
-      {bool Function(Response)? predicate, Duration? timeout}) async {
-    final stream = predicate == null ? onResponse : onResponse.where(predicate);
+      {Object? url,
+      bool Function(Response)? predicate,
+      Duration? timeout}) async {
+    final stream = onResponse.where((response) =>
+        _urlMatches(url, response.url()) &&
+        (predicate == null || predicate(response)));
     return timeout == null ? stream.first : stream.first.timeout(timeout);
   }
 

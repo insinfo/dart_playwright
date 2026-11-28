@@ -138,7 +138,7 @@ void main() {
     <span id=span2 role=textbox></span>
     <button>button</button>
   ''');
-      await t.evalOnSelector('textarea', 't => t.readOnly = true');
+      await t.$eval('textarea', 't => t.readOnly = true');
       final input1 = page.locator('#input1');
       expect(await input1.isEditable(), false);
       expect(await frame.isEditable('#input1'), false);

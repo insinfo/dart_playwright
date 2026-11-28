@@ -467,8 +467,16 @@ class FrameImpl extends Frame {
 
   @override
   Future<dynamic> evalOnSelector(String selector, String expression,
-          {Object? arg}) =>
-      locator(selector).evaluate(expression, arg: arg, strict: false);
+      {Object? arg}) async {
+    // Upstream's `$eval` does not wait: no match is an error at once, like
+    // `ElementHandle.evalOnSelector`.
+    final target = locator(selector);
+    if (await target.count() == 0) {
+      throw PlaywrightException(
+          'Failed to find element matching selector "$selector"');
+    }
+    return target.first.evaluate(expression, arg: arg, strict: false);
+  }
 
   @override
   Future<dynamic> evalOnSelectorAll(String selector, String expression,

@@ -1,8 +1,4 @@
 // Ported from upstream tests/page/selectors-misc.spec.ts.
-//
-// Queries from an element handle (`elementHandle.$eval`, missing from the
-// port) go through [handleEval], which runs the port's selector engine
-// scoped to the handle.
 import 'package:playwright/playwright.dart';
 import 'package:test/test.dart';
 
@@ -292,13 +288,13 @@ void main() {
       expect(await t.$eval('//*[@class="find-me"]', id), 'target1');
 
       final div = (await t.$('div'))!;
-      expect(
-          await handleEval(div, 'xpath=./*[@class="find-me"]', id), 'target2');
-      expect(
-          await handleEval(div, 'xpath=.//*[@class="find-me"]', id), 'target2');
-      expect(await handleEval(div, '//*[@class="find-me"]', id), 'target2');
-      expect(
-          await handleEval(div, 'xpath=/*[@class="find-me"]', id), 'target2');
+      expect(await div.evalOnSelector('xpath=./*[@class="find-me"]', id),
+          'target2');
+      expect(await div.evalOnSelector('xpath=.//*[@class="find-me"]', id),
+          'target2');
+      expect(await div.evalOnSelector('//*[@class="find-me"]', id), 'target2');
+      expect(await div.evalOnSelector('xpath=/*[@class="find-me"]', id),
+          'target2');
 
       expect(
           await t.$eval('div >> xpath=./*[@class="find-me"]', id), 'target2');
@@ -346,7 +342,7 @@ void main() {
   ''');
       expect(await t.$eval('data-testid=find-me', id), 'target1');
       final div = (await t.$('div'))!;
-      expect(await handleEval(div, 'data-testid=find-me', id), 'target2');
+      expect(await div.evalOnSelector('data-testid=find-me', id), 'target2');
       expect(await t.$eval('div >> data-testid=find-me', id), 'target2');
     });
 

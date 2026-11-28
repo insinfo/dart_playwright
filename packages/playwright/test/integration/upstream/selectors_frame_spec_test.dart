@@ -1,8 +1,4 @@
 // Ported from upstream tests/page/selectors-frame.spec.ts.
-//
-// The "(handle)" tests query from an element handle across frames
-// (`elementHandle.waitForSelector`, `.$`, `.$$`, `.$eval`, `.$$eval`), which
-// the port does not have; they are skipped.
 import 'dart:async';
 
 import 'package:playwright/playwright.dart';
@@ -39,9 +35,6 @@ Future<void> routeIframe(Page page) async {
   });
 }
 
-const _handleApi =
-    r'API ausente: ElementHandle.waitForSelector/$/$$/$eval/$$eval';
-
 void main() {
   upstreamSpec('selectors-frame.spec.ts', (t) {
     const enter = 'internal:control=enter-frame';
@@ -57,7 +50,16 @@ void main() {
       await button.click();
     });
 
-    test('should work for iframe (handle)', () async {}, skip: _handleApi);
+    test('should work for iframe (handle)', () async {
+      await routeIframe(t.page);
+      await t.page.goto(t.server.EMPTY_PAGE);
+      final body = (await t.$('body'))!;
+      final button =
+          (await body.waitForSelector('iframe >> $enter >> button'))!;
+      expect(await button.innerText(), 'Hello iframe');
+      expect(await button.textContent(), 'Hello iframe');
+      await button.click();
+    });
 
     test('should work for nested iframe', () async {
       final page = t.page;
@@ -71,8 +73,16 @@ void main() {
       await button.click();
     });
 
-    test('should work for nested iframe (handle)', () async {},
-        skip: _handleApi);
+    test('should work for nested iframe (handle)', () async {
+      await routeIframe(t.page);
+      await t.page.goto(t.server.EMPTY_PAGE);
+      final body = (await t.$('body'))!;
+      final button = (await body
+          .waitForSelector('iframe >> $enter >> iframe >> $enter >> button'))!;
+      expect(await button.innerText(), 'Hello nested iframe');
+      expect(await button.textContent(), 'Hello nested iframe');
+      await button.click();
+    });
 
     test(r'should work for $ and $$', () async {
       await routeIframe(t.page);
@@ -86,27 +96,52 @@ void main() {
     test(r'$ should not wait for frame', () async {
       await t.page.goto(t.server.EMPTY_PAGE);
       expect(await t.$('iframe >> $enter >> canvas'), isNull);
+      final body = (await t.$('body'))!;
+      expect(await body.querySelector('iframe >> $enter >> canvas'), isNull);
     });
 
     test(r'$$ should not wait for frame', () async {
       await t.page.goto(t.server.EMPTY_PAGE);
       expect(await t.$$('iframe >> $enter >> canvas'), isEmpty);
+      final body = (await t.$('body'))!;
+      expect(
+          await body.querySelectorAll('iframe >> $enter >> canvas'), isEmpty);
     });
 
     test(r'$eval should throw for missing frame', () async {
       await t.page.goto(t.server.EMPTY_PAGE);
+      // Upstream prefixes the API name (`page.$eval: `); the port's errors
+      // carry no such prefix.
       final error = await catchError(
           () => t.$eval('iframe >> $enter >> canvas', 'e => 1'));
       expect(messageOf(error),
-          contains(r'page.$eval: Failed to find element matching selector'));
+          contains('Failed to find element matching selector'));
+      final body = (await t.$('body'))!;
+      final error2 = await catchError(
+          () => body.evalOnSelector('iframe >> $enter >> canvas', 'e => 1'));
+      expect(messageOf(error2),
+          contains('Failed to find element matching selector'));
     });
 
     test(r'$$eval should not throw for missing frame', () async {
       await t.page.goto(t.server.EMPTY_PAGE);
       expect(await t.$$eval('iframe >> $enter >> canvas', 'e => e.length'), 0);
+      final body = (await t.$('body'))!;
+      expect(
+          await body.evalOnSelectorAll(
+              'iframe >> $enter >> canvas', 'e => e.length'),
+          0);
     });
 
-    test(r'should work for $ and $$ (handle)', () async {}, skip: _handleApi);
+    test(r'should work for $ and $$ (handle)', () async {
+      await routeIframe(t.page);
+      await t.page.goto(t.server.EMPTY_PAGE);
+      final body = (await t.$('body'))!;
+      final element = await body.querySelector('iframe >> $enter >> button');
+      expect(await element!.textContent(), 'Hello iframe');
+      final elements = await body.querySelectorAll('iframe >> $enter >> span');
+      expect(elements, hasLength(2));
+    });
 
     test(r'should work for $eval', () async {
       await routeIframe(t.page);
@@ -115,7 +150,15 @@ void main() {
           'BUTTON');
     });
 
-    test(r'should work for $eval (handle)', () async {}, skip: _handleApi);
+    test(r'should work for $eval (handle)', () async {
+      await routeIframe(t.page);
+      await t.page.goto(t.server.EMPTY_PAGE);
+      final body = (await t.$('body'))!;
+      expect(
+          await body.evalOnSelector(
+              'iframe >> $enter >> button', 'b => b.nodeName'),
+          'BUTTON');
+    });
 
     test(r'should work for $$eval', () async {
       await routeIframe(t.page);
@@ -126,7 +169,15 @@ void main() {
           ['1', '2']);
     });
 
-    test(r'should work for $$eval (handle)', () async {}, skip: _handleApi);
+    test(r'should work for $$eval (handle)', () async {
+      await routeIframe(t.page);
+      await t.page.goto(t.server.EMPTY_PAGE);
+      final body = (await t.$('body'))!;
+      expect(
+          await body.evalOnSelectorAll(
+              'iframe >> $enter >> span', 'ss => ss.map(s => s.textContent)'),
+          ['1', '2']);
+    });
 
     test('should not allow dangling enter-frame', () async {
       await routeIframe(t.page);
@@ -214,12 +265,30 @@ void main() {
       await promise;
     });
 
-    test('waitForSelector should survive frame reattach (handle)', () async {},
-        skip: _handleApi);
+    test('waitForSelector should survive frame reattach (handle)', () async {
+      final page = t.page;
+      await routeIframe(page);
+      await page.goto(t.server.EMPTY_PAGE);
+      final body = (await t.$('body'))!;
+      final promise = body.waitForSelector(
+          'iframe >> $enter >> button:has-text("Hello nested iframe")');
+      await reattach(page);
+      await promise;
+    });
 
-    test('waitForSelector should survive iframe navigation (handle)',
-        () async {},
-        skip: _handleApi);
+    test('waitForSelector should survive iframe navigation (handle)', () async {
+      final page = t.page;
+      await routeIframe(page);
+      await page.goto(t.server.EMPTY_PAGE);
+      final body = (await t.$('body'))!;
+      final promise = body.waitForSelector(
+          'iframe >> $enter >> button:has-text("Hello nested iframe")');
+      unawaited(page
+          .locator('iframe')
+          .evaluate("e => e.src = 'iframe-2.html'")
+          .catchError((_) {}));
+      await promise;
+    });
 
     test('click should survive frame reattach', () async {
       final page = t.page;

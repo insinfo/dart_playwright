@@ -42,7 +42,7 @@ void main() {
         () async {
       final page = t.page;
       await page.setContent('<button id=clickme>Clickable</button>');
-      await t.evalOnSelector('#clickme',
+      await t.$eval('#clickme',
           "element => element.addEventListener('pointerup', () => element.remove(), false)");
       await page.locator('#clickme').click();
     });
@@ -51,7 +51,7 @@ void main() {
         () async {
       final page = t.page;
       await page.setContent('<button id=clickme>Clickable</button>');
-      await t.evalOnSelector('#clickme',
+      await t.$eval('#clickme',
           "element => element.addEventListener('pointerdown', () => element.remove(), false)");
       await page.locator('#clickme').click();
     });

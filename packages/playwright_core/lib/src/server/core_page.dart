@@ -11,10 +11,13 @@ import 'core_coverage.dart';
 import 'core_events.dart';
 import 'core_file_chooser.dart';
 import 'core_screenshot.dart';
+import 'core_timeout_settings.dart';
 import 'dialog.dart';
 import 'trace/trace_utils.dart';
 import 'keyboard.dart';
 import 'core_js_handle.dart';
+import 'core_request.dart';
+import 'core_response.dart';
 import 'core_route.dart';
 import 'frames.dart';
 import 'mouse.dart';
@@ -40,6 +43,7 @@ export 'core_web_socket_route.dart'
         CoreWebSocketRouteManager;
 export 'video/core_video.dart' show CoreVideo;
 export 'core_download.dart' show CoreDownload;
+export 'core_timeout_settings.dart';
 export 'core_file_chooser.dart' show CoreFileChooser;
 export 'core_screenshot.dart'
     show CoreRect, CoreScreenshotMask, CoreScreenshotOptions;
@@ -92,6 +96,17 @@ abstract class CorePage extends EventEmitter {
 
   CoreFrame get mainFrame;
   List<CoreFrame> get frames;
+
+  /// The `reason` given to `page.close`, or null.
+  String? get closeReason;
+  set closeReason(String? value);
+
+  /// This page's default timeouts, falling back to its context's.
+  ///
+  /// The engines read the navigation timeout from here when a navigation
+  /// does not pass one, so `context.setDefaultNavigationTimeout` reaches
+  /// every page.
+  CoreTimeoutSettings get timeoutSettings;
 
   /// The context this page belongs to, assigned when the context registers
   /// the page. Null only for a page that was built outside a context.
@@ -379,7 +394,10 @@ abstract class CorePage extends EventEmitter {
   /// `page.coverage` on the Chromium page alone. See [CoreCoverage].
   CoreCoverage get coverage;
 
-  Future<void> close();
+  /// Closes the page. With [runBeforeUnload] the page's `beforeunload`
+  /// handlers run first and may keep it open (a `beforeunload` dialog);
+  /// without, it closes unconditionally — upstream's two modes.
+  Future<void> close({bool runBeforeUnload = false});
 
   // ------------------------------------------------------- page API tail
 
@@ -631,6 +649,36 @@ mixin CorePageOwnership {
 
   /// See [CorePage.guid].
   final String guid = 'page@${createGuid()}';
+
+  /// The `reason` given to `page.close`, reported by what the closure
+  /// interrupts. Null when nobody gave one.
+  String? closeReason;
+
+  /// See [CorePage.timeoutSettings].
+  late final CoreTimeoutSettings timeoutSettings =
+      CoreTimeoutSettings(parent: () => browserContext?.timeoutSettings);
+
+  /// The headers `page.setExtraHTTPHeaders` asked for, kept so a change on
+  /// the context can be merged with them instead of replacing them.
+  Map<String, String>? pageExtraHTTPHeaders;
+
+  /// The context's extra headers with this page's on top, which is what
+  /// upstream sends (`network.mergeHeaders`). Names compare
+  /// case-insensitively; the later spelling wins.
+  Map<String, String> mergedExtraHTTPHeaders() =>
+      mergeHeaders([browserContext?.extraHTTPHeaders, pageExtraHTTPHeaders]);
+}
+
+/// Merges header maps, later ones winning; names compare case-insensitively.
+Map<String, String> mergeHeaders(Iterable<Map<String, String>?> sources) {
+  final merged = <String, MapEntry<String, String>>{};
+  for (final source in sources) {
+    if (source == null) continue;
+    for (final entry in source.entries) {
+      merged[entry.key.toLowerCase()] = entry;
+    }
+  }
+  return {for (final entry in merged.values) entry.key: entry.value};
 }
 
 /// Dialog dispatch shared by the engine pages.
@@ -1048,6 +1096,12 @@ mixin CorePageRoutes on CorePageOwnership {
   /// Runs the matching handlers for [route]: the page's own first, newest
   /// first, then the context's, newest first.
   void dispatchRoute(CoreRoute route) {
+    final routed = route.request;
+    if (routed is CoreRequestState && this is CorePage) {
+      final state = routed as CoreRequestState;
+      state.page ??= this as CorePage;
+      state.resolveFrame();
+    }
     final matching = routeEntries
         .where((entry) => matchesPattern(entry.pattern, route.request.url,
             baseURL: routeBaseURL))
@@ -1061,9 +1115,20 @@ mixin CorePageRoutes on CorePageOwnership {
     void runNext() {
       if (index >= handlers.length) {
         route.onFallback = null;
-        // Nobody claimed it. Fire-and-forget: the page may be closing and the
+        // Nobody claimed it, so it goes out — with whatever the handlers that
+        // fell back rewrote. Fire-and-forget: the page may be closing and the
         // session already gone, which must not surface as an unhandled error.
-        route.continue_().catchError((Object _) {});
+        final request = route.request;
+        final overrides =
+            request is CoreRequestState ? request as CoreRequestState : null;
+        route
+            .continue_(
+              url: overrides?.overrideUrl,
+              method: overrides?.overrideMethod,
+              headers: overrides?.overrideHeaders,
+              postData: overrides?.overridePostData,
+            )
+            .catchError((Object _) {});
         return;
       }
       final handler = handlers[index++];
@@ -1174,6 +1239,17 @@ String describeConsoleArgs(dynamic args) {
   return args.map(describeRemoteObject).join(' ');
 }
 
+/// Waits for a navigation: the engine's navigate command, then [loaded].
+///
+/// The navigate command itself can stall — Chromium answers `Page.navigate`
+/// only once the response headers arrived — so [loaded], which carries the
+/// navigation timeout, is raced against it: a slow server fails the call at
+/// the deadline instead of whenever it answers.
+Future<void> raceNavigation(Future<dynamic> navigate, Future<void> loaded) {
+  final navigated = navigate.then((_) => loaded);
+  return Future.any([navigated, loaded.then((_) => navigated)]);
+}
+
 /// Re-emits the engine network manager's events on the page, where the
 /// public API streams (onRequest/onResponse/...) listen.
 void forwardNetworkEvents(EventEmitter networkManager, EventEmitter page) {
@@ -1183,7 +1259,17 @@ void forwardNetworkEvents(EventEmitter networkManager, EventEmitter page) {
     'requestFinished',
     'requestFailed'
   ]) {
-    networkManager.on(event, (dynamic payload) => page.emit(event, payload));
+    networkManager.on(event, (dynamic payload) {
+      // The request learns its page here, which is what lets it find its
+      // frame (resolved now, while the frame is surely still attached) and,
+      // through the page, its context.
+      final request = payload is CoreResponse ? payload.request : payload;
+      if (request is CoreRequestState && page is CorePage) {
+        request.page ??= page;
+        request.resolveFrame();
+      }
+      page.emit(event, payload);
+    });
   }
 }
 

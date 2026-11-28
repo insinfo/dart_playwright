@@ -2313,12 +2313,6 @@ esta rodada.
 
 ### Skips e por que
 
-- `API ausente: playwright.selectors.register` (`count() should not throw during
-  navigation`).
-- `API ausente: ElementHandle.$/$$/$eval/$$eval/waitForSelector`: 7 testes
-  "(handle)" de `selectors-frame` e `should skip head, script and style`. Nos
-  outros specs as consultas a partir de um handle passam por um shim de teste
-  (`handleEval`) que roda o motor do porte com o handle como raiz.
 - `sem comparador de snapshot`: `should take screenshot` (`toMatchSnapshot`).
 - `sem equivalente em Dart`: RegExp com flag `v`.
 - `locator-frame` COEP/COOP: `fixme` do upstream no Firefox; no Chromium o
@@ -2326,15 +2320,161 @@ esta rodada.
 - `should scroll into view` no Firefox: o Firefox deste ambiente reverte
   `window.scrollTo(0, 0)` de forma assincrona, reproduzido com JS puro.
 
+Depois da fusao com as frentes de Page/Frame e de contexto, os skips
+`API ausente: ElementHandle.$/$$/$eval/$$eval/waitForSelector` (8 testes) e
+`API ausente: playwright.selectors.register` (1) cairam: os testes usam as APIs
+reais, e o shim `handleEval` do harness saiu. `Frame.evalOnSelector` (e
+`page.$eval`) deixou de esperar o elemento, como o upstream; `count()` passou a
+ser retentado quando uma navegacao derruba o contexto no meio da consulta.
+Resultado depois da fusao: chromium 262/3/0, webkit 263/2/0, firefox 261/4/0
+(passa/skip/falha).
+
 ### Divergencias que ficaram
 
-- `page.$eval`/`$$eval`/`$`/`$$` sao helpers do harness (o `Frame.evalOnSelector`
-  do porte espera o elemento como um locator, o upstream nao); o `page.isVisible`
-  e afins com seletor sao chamados no `mainFrame()` (a Page do porte nao os
-  tem).
+- As mensagens de erro do porte nao levam o prefixo com o nome da API
+  (`page.$eval: ...`); os testes conferem so o texto.
 - `boundingBox`/screenshot de elemento em iframe de outra origem ainda usam o
   `window.frameElement`, que e null ali.
-- `Frame.evalOnSelector` espera o elemento; o upstream falha na hora.
+
+## Progresso da rodada de 2026-11-28 (cauda da API de contexto)
+
+Fecha a diferenca sistematica entre `types.d.ts` e as classes `Browser`,
+`BrowserContext`, `BrowserType`, `Request`, `Response`, `Route`, `Worker`,
+`APIRequest`/`APIRequestContext`/`APIResponse` e `Selectors`. `WebSocket`,
+`Tracing` e `Clock` ja estavam completas e nao mudaram.
+
+A suite nova e
+`packages/playwright/test/integration/context_api_tail_test.dart`:
+**97 testes verdes** — 4 sem navegador e 31 por motor, rodados de fato em
+Chromium, Firefox e WebKit nesta maquina (o Firefox ja com o fix de
+`MOZ_APP_DATA`).
+
+### O que foi portado
+
+- **Browser**: `newPage` (contexto dono da pagina, que fecha com ela),
+  `browserType`, evento `context`, `startTracing`/`stopTracing` (trace de
+  performance do Chromium por `Tracing.start` com `ReturnAsStream`) e
+  `newBrowserCDPSession`. **BrowserType**: `executablePath`.
+- **Opcoes de contexto**: `storageState` (mapa ou arquivo), `ignoreHTTPSErrors`
+  (`Security.setIgnoreCertificateErrors` por pagina no Chromium,
+  `Browser.setIgnoreHTTPSErrors` no Juggler,
+  `Playwright.setIgnoreCertificateErrors` no WebKit) e `serviceWorkers:
+  'block'` (o init script do upstream, literal).
+- **BrowserContext**: `browser`, `backgroundPages` (sempre vazia, como o
+  upstream atual), `serviceWorkers` e o evento `serviceworker`,
+  `grantPermissions`/`clearPermissions`, `setOffline`, `setGeolocation`,
+  `setExtraHTTPHeaders`, `setHTTPCredentials`, `setDefaultTimeout`,
+  `setDefaultNavigationTimeout`, `clearCookies` com filtros, `cookies(urls)`
+  filtrando de verdade, `storageState({path, indexedDB})`,
+  `setStorageState`, `routeFromHAR` (inclusive `update: true`),
+  `route(times:)`, `unrouteAll(behavior:)`, `newCDPSession` e os eventos
+  `weberror`, `pageclose`, `pageload`, `frameattached`, `framedetached`,
+  `framenavigated`.
+- **Request/Response/Route**: `Request.frame` (era `UnimplementedError`),
+  `serviceWorker`, `existingResponse`; `Response.frame`, `httpVersion`;
+  `Route.fallback` com sobrescritas (que o proximo handler ve e que valem no
+  `continue_` final), `Route.fetch`, `Route.fulfill(path:, response:)`.
+- **APIRequest**: `failOnStatusCode`, `maxRedirects`, `maxRetries`,
+  `multipart`, `ignoreHTTPSErrors` por chamada, credenciais (`send:
+  unauthorized|always`), `userAgent`, `proxy`, pote de cookies proprio no
+  contexto autonomo, `storageState` de ida e volta, `dispose(reason:)`;
+  `APIResponse.serverAddr`, `securityDetails` e `timing`.
+- **Worker**: evento `console`, para worker dedicado e service worker.
+- **Selectors**: `playwright.selectors.register` (motor customizado; a fonte
+  viaja dentro da parte do seletor e e avaliada uma vez por documento) e
+  `setTestIdAttribute`.
+
+### Como ficou por dentro
+
+- **O estado mutavel do contexto mora no core.** `offline`, `geolocation`,
+  `extraHTTPHeaders`, `httpCredentials` e as permissoes por origem ficam no
+  mixin `BrowserContextStorage`, comecam com o que as opcoes diziam, e os
+  motores passaram a ler dali ao preparar cada pagina nova. Cada motor
+  implementa so os ganchos `doUpdate*`/`doGrantPermissions`: o Juggler aplica
+  tudo no contexto; Chromium e WebKit reaplicam pagina por pagina.
+- **Credenciais HTTP no Chromium** usam o dominio Fetch com
+  `handleAuthRequests`, como o `crNetworkManager` do upstream: o Fetch liga
+  quando ha rota *ou* credenciais. Antes deste trabalho o Chromium ignorava
+  `httpCredentials` silenciosamente.
+- **Cabecalhos extras** de contexto e de pagina agora se somam
+  (`mergeHeaders`), em vez de o da pagina apagar o do contexto.
+- **`storageState`** e o `storageScript.ts` portado
+  (`injected_storage_script_source.dart`), com o serializador do upstream para
+  valores de IndexedDB que nao sao JSON puro (um `Date` sobrevive a ida e
+  volta). As origens visitadas sao lembradas, e uma origem sem pagina aberta e
+  lida numa pagina em branco que responde `<html></html>` a tudo — a mesma
+  estrategia do upstream; essa pagina nao e anunciada no evento `page`.
+- **Timeouts**: `CoreTimeoutSettings` e o `TimeoutSettings` do upstream, com o
+  do contexto como pai do da pagina. A navegacao passou a correr o comando de
+  navegacao contra o prazo (`raceNavigation`): antes, um servidor lento
+  segurava `goto` ate responder, porque o `Page.navigate` do Chromium so
+  volta com os cabecalhos.
+- **Service workers no Chromium**: alvo `service_worker` do auto-attach de
+  nivel de browser, com sessao, contexto de execucao e network manager
+  proprios (`cr_service_worker.dart`); as requisicoes dele saem no contexto
+  com `serviceWorker()` preenchido e sem frame.
+- **`routeFromHAR`**: o `harBackend.ts` foi para o core
+  (`har_backend.dart`, le `.har` e `.zip`) e o `harRouter.ts` para o pacote
+  publico (`HarRouter`), instalavel tanto pelo contexto quanto pela pagina.
+
+### Divergencias que o teste afirma
+
+1. **Redirecionamento de navegacao vindo do HAR.** O upstream aborta e
+   reinicia a navegacao na URL final. Aqui o Chromium recebe um `302`
+   sintetico e muda a URL do documento como o upstream; no Firefox a
+   requisicao seguinte a um redirect sintetico escapa da interceptacao e o
+   WebKit nao segue um redirect sintetico, entao nesses dois o documento final
+   e servido sob a URL pedida.
+2. **`setHTTPCredentials` recebe uma credencial**, nao a lista que o upstream
+   novo aceita.
+3. **Um `goto` abortado por rota no WebKit nao falha: estoura o prazo.** O
+   driver do WebKit nao observa falha de navegacao; e anterior a esta rodada,
+   e o teste de `notFound: 'abort'` usa `fetch` por isso.
+4. **O HAR gravado pelo WebKit sai sem corpo** (`content.size: -1`). E do
+   gravador, nao do `routeFromHAR`; o teste de reproducao usa um HAR escrito
+   a mao para medir um so.
+
+### O que ficou de fora, e por que
+
+- **`browser.bind`/`unbind`, `context.debugger`, `context.credentials`
+  (WebAuthn)**: API nova do upstream que depende do servidor/dispatcher ou de
+  um autenticador virtual que este porte nao tem.
+- **Evento `dialogclosed`**: e do pipeline de dialogo da pagina, de outra
+  frente.
+- **`storageState({opfs})`**: o OPFS tem uma peculiaridade por motor e nada
+  aqui precisa dele ainda.
+- **`clientCertificates`** em contexto e em `APIRequest`, e o `tracing` de um
+  `APIRequestContext` autonomo.
+- **Rotear as requisicoes do service worker** pelo `context.route`: sao
+  sempre continuadas.
+- **Fechar a pagina de `browser.newPage` fecha o contexto pelo evento
+  `close`**, nao dentro do proprio `page.close()` como no upstream: o
+  `close()` volta um instante antes de o contexto terminar de fechar.
+- **BrowserServer/`launchServer`/`connect`, Android, Electron e BiDi**: fora
+  do escopo desta rodada.
+
+### Depois do merge com a frente de Page
+
+A frente de Page deixou tres pontas para esta, que foram fechadas aqui:
+
+- **`page.routeFromHAR`**, pelo mesmo `HarRouter` do contexto (com
+  `update: true` gravando pelo `tracing.startHar` do contexto, porque o
+  gravador deste porte e do contexto).
+- **`page.close({runBeforeUnload, reason})`**: sem `runBeforeUnload` o
+  Chromium fecha o alvo (`Target.closeTarget`, que pula o `beforeunload`,
+  como o `_closePage` do upstream) e os tres motores esperam o fechamento;
+  com ele, `Page.close`/`Playwright.closePage` rodam o `beforeunload` e a
+  chamada volta sem esperar. Como `close()` agora so volta com a pagina
+  fechada, `screencast.start()` numa pagina ja fechada deixou de lancar
+  `Screencast ja parado` e so devolve o stream fechado, que e o que o teste
+  `Deve fechar o stream quando a pagina ja estava fechada` sempre pediu.
+- **`waitForRequest`/`waitForResponse(url:)`**: glob (resolvido contra o
+  `baseURL`) ou `RegExp`, alem do predicado.
+
+E `BrowserContext.setDefaultTimeout`/`setDefaultNavigationTimeout` passaram a
+escrever tambem em `timeoutSettingsForContext(core)`, que e o que as paginas
+leem: locators, esperas e navegacoes de todas as paginas do contexto seguem o
+valor.
 
 ## Progresso da rodada de 2026-11-28 (cauda da API de Page, Frame e handles)
 
