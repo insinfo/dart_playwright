@@ -346,6 +346,11 @@ class WkPage extends EventEmitter
 
   Future<void> initialize() async {
     await session.send('Dialog.enable');
+    // wkPage.ts#_initializePageProxySession: the page behaves as the active,
+    // focused window whatever the OS thinks. Without it a page in a window
+    // that is not in the foreground (any headless WebKit on Windows) never
+    // fires focus/blur, and an input focused from script keeps no caret.
+    await session.send('Emulation.setActiveAndFocused', {'active': true});
     await session.sendToTarget('Page.enable');
     await session.sendToTarget('Runtime.enable');
     await session.sendToTarget('Console.enable');
