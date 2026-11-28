@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 /// Kills the process tree rooted at [pid].
@@ -43,7 +44,7 @@ class BrowserProcessRegistry {
   BrowserProcessRegistry._();
 
   static final _live = <int, void Function()>{};
-  static final _watched = <ProcessSignal>{};
+  static final _watched = <ProcessSignal, StreamSubscription<ProcessSignal>>{};
   static var _shuttingDown = false;
 
   /// Browser processes currently registered. Exposed for tests.
@@ -65,7 +66,15 @@ class BrowserProcessRegistry {
   }
 
   /// Forgets [pid]; the process has already been reaped.
-  static void unregister(int pid) => _live.remove(pid);
+  ///
+  /// The last browser to go also takes the signal handlers with it, as
+  /// upstream's `removeProcessHandlersIfNeeded` does: a live
+  /// `ProcessSignal.watch` subscription keeps the Dart VM running, so a
+  /// program that closed every browser would otherwise never exit.
+  static void unregister(int pid) {
+    _live.remove(pid);
+    _unwatchIfIdle();
+  }
 
   /// Kills every registered browser. Safe to call more than once.
   static void killAll() {
@@ -77,7 +86,20 @@ class BrowserProcessRegistry {
     }
     _live.clear();
     _shuttingDown = false;
+    _unwatchIfIdle();
   }
+
+  static void _unwatchIfIdle() {
+    if (_live.isNotEmpty) return;
+    final subscriptions = _watched.values.toList();
+    _watched.clear();
+    for (final subscription in subscriptions) {
+      subscription.cancel();
+    }
+  }
+
+  /// Signals currently watched. Exposed for tests.
+  static Iterable<ProcessSignal> get watchedSignals => _watched.keys;
 
   /// Windows has no POSIX signals: the VM maps Ctrl+C onto SIGINT and
   /// nothing onto SIGTERM or SIGHUP. Asking for those fails — and under the
@@ -88,9 +110,9 @@ class BrowserProcessRegistry {
 
   static void _watch(ProcessSignal signal, int exitCode) {
     if (!_isWatchable(signal)) return;
-    if (!_watched.add(signal)) return;
+    if (_watched.containsKey(signal)) return;
     try {
-      signal.watch().listen(
+      _watched[signal] = signal.watch().listen(
         (_) {
           if (_shuttingDown) return;
           killAll();
