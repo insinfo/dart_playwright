@@ -267,8 +267,10 @@ Future<void> main() async {
                 "userAgent: 'codegen-agent/1.0', locale: 'pt-BR', "
                 "timezoneId: 'Europe/Rome', colorScheme: 'dark', "
                 'geolocation: (latitude: 37.819722, longitude: -122.478611, '
-                "accuracy: 0.0), permissions: ['geolocation'])"));
-        expect(code, contains('This port has no routeFromHAR'));
+                "accuracy: 0.0), permissions: ['geolocation'], "
+                "serviceWorkers: 'block')"));
+        // O HAR gravado e o que o codigo gerado reproduz.
+        expect(code, contains("await context.routeFromHAR('$harPath');"));
         expect(
             code,
             contains("await File('$storagePath').writeAsString("
@@ -336,6 +338,87 @@ Future<void> main() async {
       expect(analyze.exitCode, 0,
           reason: 'dart analyze recusou o codigo gerado:\n'
               '${analyze.stdout}\n${analyze.stderr}\n\n$code');
+    }, timeout: const Timeout(Duration(minutes: 4)));
+
+    // As tres opcoes que o porte recusava ate o newContext ganhar
+    // storageState, ignoreHTTPSErrors e serviceWorkers, e o --timeout como
+    // timeout padrao do contexto -- antes ele so chegava ao primeiro goto.
+    test(
+        '[chromium] --load-storage, --block-service-workers, '
+        '--ignore-https-errors e --timeout valem na sessao', () async {
+      final outDir = Directory.systemTemp.createTempSync('codegen-carga');
+      addTearDown(() => outDir.deleteSync(recursive: true));
+      final loadPath = '${outDir.path}/load.json';
+      final origin = Uri.parse(server.url('/')).origin;
+      File(loadPath).writeAsStringSync(jsonEncode({
+        'cookies': [
+          {
+            'name': 'carregado',
+            'value': 'sim',
+            'domain': '127.0.0.1',
+            'path': '/',
+            'expires': -1,
+            'httpOnly': false,
+            'secure': false,
+            'sameSite': 'Lax',
+          }
+        ],
+        'origins': [
+          {
+            'origin': origin,
+            'localStorage': [
+              {'name': 'chave', 'value': 'do-arquivo'}
+            ],
+          }
+        ],
+      }));
+
+      late Map<String, Object?> seen;
+      late Duration waited;
+      final code = await runCodegen(
+        options: OpenOptions(
+          loadStorage: loadPath,
+          blockServiceWorkers: true,
+          ignoreHttpsErrors: true,
+          timeout: '700',
+        ),
+        target: 'dart',
+        url: server.url('/recorder-page'),
+        headless: true,
+        quiet: true,
+        isUnderTest: true,
+        exitAfter: const Duration(seconds: 60),
+        onReady: (page) async {
+          await _waitForRecordingMode(page);
+          seen = Map<String, Object?>.from(await page.evaluate('''async () => ({
+            cookie: document.cookie,
+            stored: localStorage.getItem('chave'),
+            registration: String(await navigator.serviceWorker
+                .register('/nao-existe-sw.js')
+                .then(r => r, () => 'rejeitado')),
+          })''') as Map);
+          final started = DateTime.now();
+          try {
+            await page.locator('#nao-existe').click();
+          } on Object {
+            // O que importa e quanto tempo levou para desistir.
+          }
+          waited = DateTime.now().difference(started);
+          await page.close();
+        },
+      );
+
+      expect(seen['cookie'], contains('carregado=sim'));
+      expect(seen['stored'], 'do-arquivo');
+      // Bloqueado, o register resolve sem registrar nada; liberado, um
+      // script que nao existe faria a promessa rejeitar.
+      expect(seen['registration'], 'undefined');
+      // 700 ms do --timeout, e nao os 30 s do padrao da biblioteca.
+      expect(waited, lessThan(const Duration(seconds: 10)));
+      expect(
+          code,
+          contains('newContext(ignoreHTTPSErrors: true, '
+              "storageState: '$loadPath', serviceWorkers: 'block')"));
     }, timeout: const Timeout(Duration(minutes: 4)));
 
     test('[chromium] --user-data-dir grava num perfil persistente', () async {

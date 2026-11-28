@@ -88,11 +88,18 @@ First release on pub.dev.
   `-b/--browser` (with the `cr`, `ff` and `wk` aliases), `--channel`,
   `--device`, `--viewport-size`, `--lang`, `--timezone`, `--color-scheme`,
   `--geolocation`, `--user-agent`, `--http-credentials`, `--proxy-server`,
-  `--proxy-bypass`, `--user-data-dir`, `--save-storage`, `--save-har`,
+  `--proxy-bypass`, `--user-data-dir`, `--ignore-https-errors`,
+  `--load-storage`, `--block-service-workers`, `--save-storage`, `--save-har`,
   `--save-har-glob`, `--save-trace` and `--timeout`. The generated header
   carries them, as upstream's does, in every target language.
-- **Breaking:** `codegen --timeout` is now upstream's action timeout in
-  milliseconds. The session deadline it used to be is the
+- `--ignore-https-errors`, `--load-storage` (the file path, which
+  `newContext(storageState:)` reads) and `--block-service-workers` reach the
+  session's context; `--save-har` also blocks service workers, as upstream, so
+  their requests land in the HAR.
+- **Breaking:** `codegen --timeout` is now upstream's timeout in milliseconds:
+  the context's default for actions and navigations
+  (`setDefaultTimeout`/`setDefaultNavigationTimeout`), and no timeout at all
+  when it is absent or 0. The session deadline it used to be is the
   `PWTEST_CLI_EXIT_AFTER_TIMEOUT` environment variable, as upstream, and
   `runCodegen(timeout:)` is now `runCodegen(exitAfter:)`; `runCodegen` takes
   an `OpenOptions` instead of `browserName`.
@@ -104,13 +111,10 @@ First release on pub.dev.
 - The Dart generator prints the context options: the library flavour passes
   them to `newContext`, the test flavour puts the ones it can in
   `PlaywrightTestOptions` and otherwise creates its own context from
-  `t.browser`. An option `newContext` does not have and the HAR replay are
-  named in a comment instead of being dropped.
+  `t.browser`. A HAR recorded with `--save-har` is replayed with
+  `routeFromHAR`, as upstream's generators do.
 - The session now ends when its last page closes, as upstream; storage, trace
   and HAR are saved before the browser goes.
-- `--ignore-https-errors`, `--load-storage` and `--block-service-workers` are
-  accepted and then refused with a message: the recorder does not hand them
-  to the context yet.
 
 ### Page, Frame and handles: the rest of upstream's surface
 

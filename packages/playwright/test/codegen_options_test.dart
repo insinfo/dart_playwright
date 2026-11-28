@@ -143,6 +143,28 @@ void main() {
 })();'''));
     });
 
+    test('should print load/save storageState', () {
+      expect(
+          _header(['--load-storage=/tmp/load.json'],
+              JavaScriptLanguageGenerator(false)),
+          contains('''  const context = await browser.newContext({
+    storageState: '/tmp/load.json'
+  });'''));
+    });
+
+    test('should print load storageState (test runner)', () {
+      expect(
+          _header(['--load-storage=/tmp/load.json'],
+              JavaScriptLanguageGenerator(true)),
+          startsWith('''import { test, expect } from '@playwright/test';
+
+test.use({
+  storageState: '/tmp/load.json'
+});
+
+test('test', async ({ page }) => {'''));
+    });
+
     test('test runner: device and additional options', () {
       expect(
           _header(['--color-scheme=light', '--device=iPhone 13'],
@@ -195,6 +217,14 @@ test('test', async ({ page }) => {'''));
               PythonLanguageGenerator(false, false)),
           contains('''    browser = playwright.webkit.launch(headless=False)
     context = browser.new_context(**playwright.devices["iPhone 13"], color_scheme="light")'''));
+    });
+
+    test('should print load/save storage_state', () {
+      expect(
+          _header(['--load-storage=/tmp/load.json'],
+              PythonLanguageGenerator(false, false)),
+          contains('    context = browser.new_context('
+              'storage_state="/tmp/load.json")'));
     });
 
     test('pytest: device and lang', () {
@@ -383,8 +413,10 @@ void main() {
 }''');
     });
 
-    test('--save-har: routeFromHAR and serviceWorkers are named, not dropped',
+    test('--save-har: routeFromHAR replays it, with service workers blocked',
         () {
+      // serviceWorkers is not a PlaywrightTestOptions field, so the test
+      // makes the context itself, as it does for a device.
       expect(
           _header(['--save-har=/tmp/har.har', '--save-har-glob=**/*.js'],
               DartLanguageGenerator(DartLanguageMode.test)),
@@ -392,12 +424,33 @@ void main() {
 
 void main() {
   playwrightTest('test', (t) async {
-    // Not supported by this port's newContext: serviceWorkers: 'block'
-    final page = t.page;
-    // This port has no routeFromHAR: the HAR at '/tmp/har.har' (url '**/*.js') is not replayed.
+    final context = await t.browser.newContext(serviceWorkers: 'block');
+    final page = await context.newPage();
+    await page.routeFromHAR('/tmp/har.har', url: '**/*.js');
 
+    await context.close();
   });
 }''');
+      expect(
+          _header(['--save-har=/tmp/har.har'],
+              DartLanguageGenerator(DartLanguageMode.library)),
+          contains("  final context = await browser.newContext("
+              "serviceWorkers: 'block');\n"
+              "  await context.routeFromHAR('/tmp/har.har');\n"));
+    });
+
+    test(
+        'library: --ignore-https-errors, --load-storage, '
+        '--block-service-workers', () {
+      expect(
+          _header([
+            '--ignore-https-errors',
+            '--load-storage=auth.json',
+            '--block-service-workers',
+          ], DartLanguageGenerator(DartLanguageMode.library)),
+          contains('  final context = await browser.newContext('
+              "ignoreHTTPSErrors: true, storageState: 'auth.json', "
+              "serviceWorkers: 'block');"));
     });
   });
 
@@ -435,7 +488,7 @@ void main() {
           {'width': 1280, 'height': 720});
     });
 
-    test('--timeout e o timeout das acoes, em milissegundos', () {
+    test('--timeout e o timeout padrao do contexto, em milissegundos', () {
       expect(resolve(['--timeout=1500']).timeout,
           const Duration(milliseconds: 1500));
       expect(resolve(['--timeout=0']).timeout, isNull);
@@ -478,13 +531,26 @@ void main() {
                   'available devices are:\n  "Desktop Chrome"'))));
     });
 
-    test('opcoes que este porte ainda nao sabe aplicar sao recusadas', () {
-      expect(() => resolve(['--ignore-https-errors']),
-          throwsA(isA<FormatException>()));
-      expect(() => resolve(['--load-storage=state.json']),
-          throwsA(isA<FormatException>()));
-      expect(() => resolve(['--block-service-workers']),
-          throwsA(isA<FormatException>()));
+    test(
+        '--ignore-https-errors, --load-storage e --block-service-workers '
+        'viram opcoes do contexto, como no launchContext do upstream', () {
+      expect(resolve(['--ignore-https-errors']).contextOptions,
+          containsPair('ignoreHTTPSErrors', true));
+      // O caminho fica como veio: o newContext le o arquivo, e o codigo
+      // gerado aponta para o mesmo arquivo.
+      expect(resolve(['--load-storage=state.json']).contextOptions,
+          containsPair('storageState', 'state.json'));
+      expect(resolve(['--block-service-workers']).contextOptions,
+          containsPair('serviceWorkers', 'block'));
+      expect(
+          resolve([]).contextOptions,
+          isNot(anyOf(contains('ignoreHTTPSErrors'), contains('storageState'),
+              contains('serviceWorkers'))));
+    });
+
+    test('--save-har bloqueia os service workers, como o upstream', () {
+      expect(resolve(['--save-har=out.har']).contextOptions,
+          containsPair('serviceWorkers', 'block'));
     });
   });
 

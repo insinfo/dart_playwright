@@ -58,12 +58,6 @@ class Recorder implements ProcessorDelegate {
 
   final bool hideToolbar;
 
-  /// The timeout of the actions the page asks the driver to perform, null
-  /// for the library's default. Upstream gets the same effect from the
-  /// context's default timeout, which `codegen --timeout` sets; this port's
-  /// context has no default timeout to set, so it is handed down here.
-  final Duration? actionTimeout;
-
   final _actions = StreamController<ActionInContext>.broadcast();
   final _signals = StreamController<SignalInContext>.broadcast();
   final _elementPicked = StreamController<ElementInfo>.broadcast();
@@ -88,7 +82,6 @@ class Recorder implements ProcessorDelegate {
     this.testIdAttributeName = 'data-testid',
     this.isUnderTest = false,
     this.hideToolbar = false,
-    this.actionTimeout,
   }) {
     // Most test pages put their elements at the top left, where the floating
     // toolbar would sit; get out of the way, as upstream does.
@@ -306,8 +299,9 @@ class Recorder implements ProcessorDelegate {
     final frame = source.frame;
     if (frame == null) return;
     final selector = await buildFullSelectorForFrame(frame, action.selector);
-    await performClick(source.page.mainFrame(), action, selector,
-        timeout: actionTimeout);
+    // No timeout of its own: the click waits as long as the context's default
+    // says, which is what `codegen --timeout` sets.
+    await performClick(source.page.mainFrame(), action, selector);
   }
 }
 
