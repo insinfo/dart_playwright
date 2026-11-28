@@ -341,9 +341,85 @@ class Selectors {
     return result;
   }
 
+  /// The engines `selectors.register` added, by name, with the JavaScript
+  /// expression that builds each one.
+  ///
+  /// Process-wide, like upstream's: an engine is a property of the code under
+  /// test, not of one page.
+  static final Map<String, String> customEngines = <String, String>{};
+
+  /// The names a custom engine may not take.
+  static const _builtinEngines = {
+    'css',
+    'css:light',
+    'xpath',
+    'xpath:light',
+    'text',
+    'text:light',
+    'id',
+    'id:light',
+    'data-testid',
+    'data-testid:light',
+    'data-test-id',
+    'data-test-id:light',
+    'data-test',
+    'data-test:light',
+    'nth',
+    'visible',
+    'internal:control',
+    'internal:has',
+    'internal:has-not',
+    'internal:has-text',
+    'internal:has-not-text',
+    'internal:and',
+    'internal:or',
+    'internal:chain',
+    'internal:label',
+    'internal:text',
+    'internal:attr',
+    'internal:testid',
+    'internal:role',
+    'internal:describe',
+    'aria-ref',
+    'role',
+  };
+
+  /// Port of upstream's `Selectors.register` validation, then records the
+  /// engine. [source] is a JavaScript expression that evaluates to an object
+  /// with `query(root, selector)` and/or `queryAll(root, selector)`.
+  static void registerEngine(String name, String source) {
+    if (!RegExp(r'^[a-zA-Z_0-9-]+$').hasMatch(name)) {
+      throw ArgumentError(
+          'Selector engine name may only contain [a-zA-Z0-9_] characters');
+    }
+    if (_builtinEngines.contains(name)) {
+      throw ArgumentError('"$name" is a predefined selector engine');
+    }
+    if (customEngines.containsKey(name)) {
+      throw ArgumentError(
+          '"$name" selector engine has been already registered');
+    }
+    customEngines[name] = source;
+  }
+
   static Map<String, dynamic> _parsePart(String body) {
     if (body.isEmpty) {
       throw ArgumentError('Selector part must not be empty');
+    }
+    if (customEngines.isNotEmpty) {
+      final equals = body.indexOf('=');
+      if (equals > 0) {
+        final name = body.substring(0, equals).trim();
+        final source = customEngines[name];
+        if (source != null) {
+          return {
+            'engine': 'custom',
+            'name': name,
+            'body': body.substring(equals + 1),
+            'source': source,
+          };
+        }
+      }
     }
     if (body.startsWith('internal:')) return _parseInternalPart(body);
     if (body.startsWith('css=')) return css(body.substring(4));

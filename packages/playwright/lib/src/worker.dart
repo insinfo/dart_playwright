@@ -1,5 +1,6 @@
 import 'package:playwright_core/src/server/core_page.dart';
 
+import 'console_message.dart';
 import 'js_handle.dart';
 import 'waiter.dart';
 
@@ -26,6 +27,12 @@ abstract class Worker {
 
   /// Fires once, when the worker terminates.
   Stream<Worker> get onClose;
+
+  /// Every console message the worker's script logs.
+  ///
+  /// The same messages also reach `page.onConsole` (for a dedicated worker)
+  /// or `context.onConsole` (for a service worker), as upstream does.
+  Stream<ConsoleMessage> get onConsole;
 
   /// Waits for the worker to terminate.
   Future<Worker> waitForClose({Duration? timeout});
@@ -60,6 +67,11 @@ class WorkerImpl implements Worker {
   @override
   Stream<Worker> get onClose =>
       _coreWorker.stream<CoreWorker>('close').map((_) => this);
+
+  @override
+  Stream<ConsoleMessage> get onConsole => _coreWorker
+      .stream<CoreConsoleMessage>('console')
+      .map((message) => ConsoleMessageImpl(message));
 
   @override
   Future<Worker> waitForClose({Duration? timeout}) =>

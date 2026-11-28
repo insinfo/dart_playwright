@@ -232,6 +232,33 @@ class WkBrowser extends EventEmitter implements CoreBrowser {
   @override
   bool get isConnected => !_isClosed;
 
+  /// `Playwright.setGeolocationOverride`; leaving the geolocation off clears
+  /// it.
+  Future<void> sendGeolocation(
+      String? browserContextId, CoreGeolocation? geolocation) async {
+    await connection.send('Playwright.setGeolocationOverride', {
+      if (browserContextId != null) 'browserContextId': browserContextId,
+      if (geolocation != null)
+        'geolocation': {
+          // WebKit is the only engine that demands a timestamp.
+          'timestamp': DateTime.now().millisecondsSinceEpoch,
+          'latitude': geolocation.latitude,
+          'longitude': geolocation.longitude,
+          'accuracy': geolocation.accuracy,
+        },
+    });
+  }
+
+  @override
+  Future<void> startTracing(
+          {CorePage? page,
+          bool screenshots = false,
+          List<String>? categories}) =>
+      Future.error(chromiumOnly('Tracing'));
+
+  @override
+  Future<List<int>> stopTracing() => Future.error(chromiumOnly('Tracing'));
+
   @override
   Future<CoreBrowserContext> createBrowserContext(
       {CoreContextOptions options = const CoreContextOptions()}) async {
@@ -279,17 +306,13 @@ class WkBrowser extends EventEmitter implements CoreBrowser {
         'languages': [options.locale],
       });
     }
-    final geolocation = options.geolocation;
-    if (geolocation != null) {
-      await connection.send('Playwright.setGeolocationOverride', {
+    if (context.geolocation != null) {
+      await sendGeolocation(context.browserContextId, context.geolocation);
+    }
+    if (options.ignoreHTTPSErrors) {
+      await connection.send('Playwright.setIgnoreCertificateErrors', {
         ...ctx,
-        'geolocation': {
-          // WebKit is the only engine that demands a timestamp.
-          'timestamp': DateTime.now().millisecondsSinceEpoch,
-          'latitude': geolocation.latitude,
-          'longitude': geolocation.longitude,
-          'accuracy': geolocation.accuracy,
-        },
+        'ignore': true,
       });
     }
     await connection.send('Playwright.setDownloadBehavior', {
@@ -340,6 +363,9 @@ class WkBrowserContext extends EventEmitter
 
   @override
   String get engineName => 'webkit';
+
+  @override
+  bool get isPersistent => browserContextId == null;
 
   /// Whether this is the profile's own context rather than one we created.
   bool get isDefault => browserContextId == null;
@@ -420,7 +446,7 @@ class WkBrowserContext extends EventEmitter
     }
     await session.sendToTarget(
         'Page.setTouchEmulationEnabled', {'enabled': options.hasTouch});
-    if (options.offline) {
+    if (offline) {
       await session
           .sendToTarget('Network.setEmulateOfflineState', {'offline': true});
     }
@@ -428,30 +454,87 @@ class WkBrowserContext extends EventEmitter
     // Accept-Language header, so upstream sends that one itself
     // (wkPage.ts:678). Without this, a context with a locale asks the server
     // in the browser's own language.
-    final headers = <String, String>{
-      if (options.locale != null) 'Accept-Language': options.locale!,
-      ...?options.extraHTTPHeaders,
-    };
+    final headers = mergeHeaders([
+      if (options.locale != null) {'Accept-Language': options.locale!},
+      extraHTTPHeaders,
+    ]);
     if (headers.isNotEmpty) {
       await session
           .sendToTarget('Network.setExtraHTTPHeaders', {'headers': headers});
     }
-    final credentials = options.httpCredentials;
-    if (credentials != null) {
-      await session.send('Emulation.setAuthCredentials', {
-        'username': credentials.username,
-        'password': credentials.password,
-        'origin': credentials.origin ?? '',
-      });
+    if (httpCredentials != null) {
+      await _sendAuthCredentials(session);
     }
-    final permissions = options.permissions;
-    if (permissions != null && permissions.isNotEmpty) {
-      // Permissions are per page in WebKit, so every new page replays them.
-      await session.send('Emulation.grantPermissions', {
-        'origin': '*',
-        'permissions':
-            CorePermissions.resolve(CorePermissions.webkit, permissions),
-      });
+    // Permissions are per page in WebKit, so every new page replays them.
+    for (final entry in grantedPermissions.entries) {
+      await _sendGrantPermissions(session, entry.key, entry.value);
+    }
+  }
+
+  Future<void> _sendAuthCredentials(WkPageProxySession session) async {
+    final credentials = httpCredentials;
+    await session.send('Emulation.setAuthCredentials', {
+      'username': credentials?.username ?? '',
+      'password': credentials?.password ?? '',
+      'origin': credentials?.origin ?? '',
+    });
+  }
+
+  Future<void> _sendGrantPermissions(WkPageProxySession session, String origin,
+      List<String> permissions) async {
+    await session.send('Emulation.grantPermissions', {
+      'origin': origin,
+      'permissions':
+          CorePermissions.resolve(CorePermissions.webkit, permissions),
+    });
+  }
+
+  Iterable<WkPage> get _livePages =>
+      trackedPages.whereType<WkPage>().where((page) => !page.isClosed);
+
+  // Ports of `wkBrowser.ts`/`wkPage.ts`: everything but geolocation is a
+  // per-page command in WebKit, so each one is replayed on every live page.
+
+  @override
+  Future<void> doUpdateOffline() async {
+    for (final page in _livePages) {
+      await page.session
+          .sendToTarget('Network.setEmulateOfflineState', {'offline': offline});
+    }
+  }
+
+  @override
+  Future<void> doUpdateGeolocation() =>
+      browser.sendGeolocation(browserContextId, geolocation);
+
+  @override
+  Future<void> doUpdateExtraHTTPHeaders() async {
+    for (final page in _livePages) {
+      await page.updateExtraHTTPHeaders();
+    }
+  }
+
+  @override
+  Future<void> doUpdateHttpCredentials() async {
+    for (final page in _livePages) {
+      await _sendAuthCredentials(page.session);
+    }
+  }
+
+  @override
+  Future<void> doGrantPermissions(
+      String origin, List<String> permissions) async {
+    // Validate before touching any page, so a bad name fails even with none.
+    CorePermissions.resolve(CorePermissions.webkit, permissions);
+    for (final page in _livePages) {
+      await _sendGrantPermissions(page.session, origin, permissions);
+    }
+  }
+
+  @override
+  Future<void> doClearPermissions() async {
+    for (final page in _livePages) {
+      await page.session.send('Emulation.resetPermissions', {});
     }
   }
 
@@ -507,7 +590,8 @@ class WkBrowserContext extends EventEmitter
   }
 
   @override
-  Future<Map<String, dynamic>> storageState() => collectStorageState();
+  Future<Map<String, dynamic>> storageState({bool indexedDB = false}) =>
+      collectStorageState(indexedDB: indexedDB);
 
   @override
   Future<void> close() async {

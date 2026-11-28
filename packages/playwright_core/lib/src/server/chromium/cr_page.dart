@@ -502,18 +502,21 @@ class CrPage extends EventEmitter
   Future<void> gotoFrame(CoreFrame frame, String url,
       {WaitUntilState? waitUntil, Duration? timeout, String? referer}) async {
     final loaded = frame.waitForNavigation(
-        waitUntil: waitUntil, timeout: timeout ?? const Duration(seconds: 30));
+        waitUntil: waitUntil,
+        timeout: timeout ?? timeoutSettings.navigationTimeoutOrNull());
     loaded.catchError((_) {});
-    final result = await session.send('Page.navigate', {
-      'url': url,
-      'frameId': frame.id,
-      if (referer != null) 'referrer': referer,
-    });
-    if (result['errorText'] != null) {
-      throw PlaywrightException(
-          'Navigation to $url failed: ${result['errorText']}');
-    }
-    await loaded;
+    await raceNavigation(
+        session.send('Page.navigate', {
+          'url': url,
+          'frameId': frame.id,
+          if (referer != null) 'referrer': referer,
+        }).then((dynamic result) {
+          if (result['errorText'] != null) {
+            throw PlaywrightException(
+                'Navigation to $url failed: ${result['errorText']}');
+          }
+        }),
+        loaded);
   }
 
   @override
@@ -544,24 +547,30 @@ class CrPage extends EventEmitter
       {WaitUntilState? waitUntil, Duration? timeout, String? referer}) async {
     final frame = await frameManager.waitForMainFrame();
     final loaded = frame.waitForNavigation(
-        waitUntil: waitUntil, timeout: timeout ?? const Duration(seconds: 30));
+        waitUntil: waitUntil,
+        timeout: timeout ?? timeoutSettings.navigationTimeoutOrNull());
     // Keep the waiter's timeout handled even while Page.navigate stalls on a
     // slow server; the awaited rethrow below still surfaces it.
     loaded.catchError((_) {});
-    final result = await session.send('Page.navigate',
-        {'url': url, if (referer != null) 'referrer': referer});
-    if (result['errorText'] != null) {
-      throw PlaywrightException(
-          'Navigation to $url failed: ${result['errorText']}');
-    }
-    await loaded;
+    await raceNavigation(
+        session.send('Page.navigate', {
+          'url': url,
+          if (referer != null) 'referrer': referer
+        }).then((dynamic result) {
+          if (result['errorText'] != null) {
+            throw PlaywrightException(
+                'Navigation to $url failed: ${result['errorText']}');
+          }
+        }),
+        loaded);
   }
 
   @override
   Future<void> reload({WaitUntilState? waitUntil}) async {
     final frame = await frameManager.waitForMainFrame();
     final loaded = frame.waitForNavigation(
-        waitUntil: waitUntil, timeout: const Duration(seconds: 30));
+        waitUntil: waitUntil,
+        timeout: timeoutSettings.navigationTimeoutOrNull());
     await session.send('Page.reload');
     await loaded;
   }
@@ -581,7 +590,8 @@ class CrPage extends EventEmitter
     final entry = entries[targetIndex] as Map<String, dynamic>;
     final frame = await frameManager.waitForMainFrame();
     final loaded = frame.waitForNavigation(
-        waitUntil: waitUntil, timeout: const Duration(seconds: 30));
+        waitUntil: waitUntil,
+        timeout: timeoutSettings.navigationTimeoutOrNull());
     await session.send('Page.navigateToHistoryEntry', {'entryId': entry['id']});
     await loaded;
     return true;
@@ -714,29 +724,46 @@ class CrPage extends EventEmitter
   }
 
   bool _routeListenerInstalled = false;
+  bool _fetchEnabled = false;
+  final _attemptedAuthentications = <String>{};
 
   /// Add a route interception handler.
   @override
   Future<void> route(Object urlPattern, void Function(CoreRoute) handler,
       {bool fromContext = false}) async {
-    if (!_routeListenerInstalled) {
-      _routeListenerInstalled = true;
-      session.on('Fetch.requestPaused', _onRequestPaused);
-    }
-    if (!hasRoutes) {
-      await session.send('Fetch.enable', {
-        'patterns': [
-          {'requestStage': 'Request'}
-        ]
-      });
-    }
     addRouteEntry(urlPattern, handler, fromContext: fromContext);
+    await updateRequestInterception();
   }
 
   @override
   Future<void> unroute(Object urlPattern, {bool fromContext = false}) async {
     removeRouteEntry(urlPattern, fromContext: fromContext);
-    if (!hasRoutes) {
+    await updateRequestInterception();
+  }
+
+  /// Turns the Fetch domain on while anything needs it: a route handler, or
+  /// HTTP credentials to answer `Fetch.authRequired` with. Port of
+  /// `crNetworkManager._updateProtocolRequestInterception`.
+  Future<void> updateRequestInterception() async {
+    if (!_routeListenerInstalled) {
+      _routeListenerInstalled = true;
+      session.on('Fetch.requestPaused', _onRequestPaused);
+      session.on('Fetch.authRequired', (Map<String, dynamic> params) {
+        continueWithAuth(session, params, browserContext?.httpCredentials,
+            _attemptedAuthentications);
+      });
+    }
+    final wanted = hasRoutes || browserContext?.httpCredentials != null;
+    if (wanted == _fetchEnabled) return;
+    _fetchEnabled = wanted;
+    if (wanted) {
+      await session.send('Fetch.enable', {
+        'handleAuthRequests': true,
+        'patterns': [
+          {'requestStage': 'Request'}
+        ]
+      });
+    } else {
       await session.send('Fetch.disable');
     }
   }
@@ -837,8 +864,16 @@ class CrPage extends EventEmitter
 
   @override
   Future<void> setExtraHTTPHeaders(Map<String, String> headers) async {
+    pageExtraHTTPHeaders = headers;
+    await updateExtraHTTPHeaders();
+  }
+
+  /// Sends the context's extra headers merged with this page's. CDP keeps one
+  /// set per page, so a change on either side resends both.
+  Future<void> updateExtraHTTPHeaders() async {
     // CDP takes a plain object and upstream does not lower-case the names.
-    await session.send('Network.setExtraHTTPHeaders', {'headers': headers});
+    await session.send(
+        'Network.setExtraHTTPHeaders', {'headers': mergedExtraHTTPHeaders()});
   }
 
   @override

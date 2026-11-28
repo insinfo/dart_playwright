@@ -2129,3 +2129,127 @@ conferido a olho:
   `--timezone`, `--lang`, `--geolocation`, `--color-scheme`, `--proxy-server`
   e `--save-trace`. Nenhuma delas e do recorder; sao opcoes de contexto que o
   comando repassaria.
+
+## Progresso da rodada de 2026-11-28 (cauda da API de contexto)
+
+Fecha a diferenca sistematica entre `types.d.ts` e as classes `Browser`,
+`BrowserContext`, `BrowserType`, `Request`, `Response`, `Route`, `Worker`,
+`APIRequest`/`APIRequestContext`/`APIResponse` e `Selectors`. `WebSocket`,
+`Tracing` e `Clock` ja estavam completas e nao mudaram.
+
+A suite nova e
+`packages/playwright/test/integration/context_api_tail_test.dart`:
+**88 testes verdes** — 4 sem navegador e 28 por motor, rodados de fato em
+Chromium, Firefox e WebKit nesta maquina.
+
+### O que foi portado
+
+- **Browser**: `newPage` (contexto dono da pagina, que fecha com ela),
+  `browserType`, evento `context`, `startTracing`/`stopTracing` (trace de
+  performance do Chromium por `Tracing.start` com `ReturnAsStream`) e
+  `newBrowserCDPSession`. **BrowserType**: `executablePath`.
+- **Opcoes de contexto**: `storageState` (mapa ou arquivo), `ignoreHTTPSErrors`
+  (`Security.setIgnoreCertificateErrors` por pagina no Chromium,
+  `Browser.setIgnoreHTTPSErrors` no Juggler,
+  `Playwright.setIgnoreCertificateErrors` no WebKit) e `serviceWorkers:
+  'block'` (o init script do upstream, literal).
+- **BrowserContext**: `browser`, `backgroundPages` (sempre vazia, como o
+  upstream atual), `serviceWorkers` e o evento `serviceworker`,
+  `grantPermissions`/`clearPermissions`, `setOffline`, `setGeolocation`,
+  `setExtraHTTPHeaders`, `setHTTPCredentials`, `setDefaultTimeout`,
+  `setDefaultNavigationTimeout`, `clearCookies` com filtros, `cookies(urls)`
+  filtrando de verdade, `storageState({path, indexedDB})`,
+  `setStorageState`, `routeFromHAR` (inclusive `update: true`),
+  `route(times:)`, `unrouteAll(behavior:)`, `newCDPSession` e os eventos
+  `weberror`, `pageclose`, `pageload`, `frameattached`, `framedetached`,
+  `framenavigated`.
+- **Request/Response/Route**: `Request.frame` (era `UnimplementedError`),
+  `serviceWorker`, `existingResponse`; `Response.frame`, `httpVersion`;
+  `Route.fallback` com sobrescritas (que o proximo handler ve e que valem no
+  `continue_` final), `Route.fetch`, `Route.fulfill(path:, response:)`.
+- **APIRequest**: `failOnStatusCode`, `maxRedirects`, `maxRetries`,
+  `multipart`, `ignoreHTTPSErrors` por chamada, credenciais (`send:
+  unauthorized|always`), `userAgent`, `proxy`, pote de cookies proprio no
+  contexto autonomo, `storageState` de ida e volta, `dispose(reason:)`;
+  `APIResponse.serverAddr`, `securityDetails` e `timing`.
+- **Worker**: evento `console`, para worker dedicado e service worker.
+- **Selectors**: `playwright.selectors.register` (motor customizado; a fonte
+  viaja dentro da parte do seletor e e avaliada uma vez por documento) e
+  `setTestIdAttribute`.
+
+### Como ficou por dentro
+
+- **O estado mutavel do contexto mora no core.** `offline`, `geolocation`,
+  `extraHTTPHeaders`, `httpCredentials` e as permissoes por origem ficam no
+  mixin `BrowserContextStorage`, comecam com o que as opcoes diziam, e os
+  motores passaram a ler dali ao preparar cada pagina nova. Cada motor
+  implementa so os ganchos `doUpdate*`/`doGrantPermissions`: o Juggler aplica
+  tudo no contexto; Chromium e WebKit reaplicam pagina por pagina.
+- **Credenciais HTTP no Chromium** usam o dominio Fetch com
+  `handleAuthRequests`, como o `crNetworkManager` do upstream: o Fetch liga
+  quando ha rota *ou* credenciais. Antes deste trabalho o Chromium ignorava
+  `httpCredentials` silenciosamente.
+- **Cabecalhos extras** de contexto e de pagina agora se somam
+  (`mergeHeaders`), em vez de o da pagina apagar o do contexto.
+- **`storageState`** e o `storageScript.ts` portado
+  (`injected_storage_script_source.dart`), com o serializador do upstream para
+  valores de IndexedDB que nao sao JSON puro (um `Date` sobrevive a ida e
+  volta). As origens visitadas sao lembradas, e uma origem sem pagina aberta e
+  lida numa pagina em branco que responde `<html></html>` a tudo — a mesma
+  estrategia do upstream; essa pagina nao e anunciada no evento `page`.
+- **Timeouts**: `CoreTimeoutSettings` e o `TimeoutSettings` do upstream, com o
+  do contexto como pai do da pagina. A navegacao passou a correr o comando de
+  navegacao contra o prazo (`raceNavigation`): antes, um servidor lento
+  segurava `goto` ate responder, porque o `Page.navigate` do Chromium so
+  volta com os cabecalhos.
+- **Service workers no Chromium**: alvo `service_worker` do auto-attach de
+  nivel de browser, com sessao, contexto de execucao e network manager
+  proprios (`cr_service_worker.dart`); as requisicoes dele saem no contexto
+  com `serviceWorker()` preenchido e sem frame.
+- **`routeFromHAR`**: o `harBackend.ts` foi para o core
+  (`har_backend.dart`, le `.har` e `.zip`) e o `harRouter.ts` para o pacote
+  publico (`HarRouter`), instalavel tanto pelo contexto quanto pela pagina.
+
+### Divergencias que o teste afirma
+
+1. **Redirecionamento de navegacao vindo do HAR.** O upstream aborta e
+   reinicia a navegacao na URL final. Aqui o Chromium recebe um `302`
+   sintetico e muda a URL do documento como o upstream; no Firefox a
+   requisicao seguinte a um redirect sintetico escapa da interceptacao e o
+   WebKit nao segue um redirect sintetico, entao nesses dois o documento final
+   e servido sob a URL pedida.
+2. **`setHTTPCredentials` recebe uma credencial**, nao a lista que o upstream
+   novo aceita.
+3. **Um `goto` abortado por rota no WebKit nao falha: estoura o prazo.** O
+   driver do WebKit nao observa falha de navegacao; e anterior a esta rodada,
+   e o teste de `notFound: 'abort'` usa `fetch` por isso.
+4. **O HAR gravado pelo WebKit sai sem corpo** (`content.size: -1`). E do
+   gravador, nao do `routeFromHAR`; o teste de reproducao usa um HAR escrito
+   a mao para medir um so.
+
+### O que ficou de fora, e por que
+
+- **`browser.bind`/`unbind`, `context.debugger`, `context.credentials`
+  (WebAuthn)**: API nova do upstream que depende do servidor/dispatcher ou de
+  um autenticador virtual que este porte nao tem.
+- **Evento `dialogclosed`**: e do pipeline de dialogo da pagina, de outra
+  frente.
+- **`storageState({opfs})`**: o OPFS tem uma peculiaridade por motor e nada
+  aqui precisa dele ainda.
+- **`clientCertificates`** em contexto e em `APIRequest`, e o `tracing` de um
+  `APIRequestContext` autonomo.
+- **Rotear as requisicoes do service worker** pelo `context.route`: sao
+  sempre continuadas.
+- **`setDefaultTimeout` para acoes de locator.** O contexto guarda o valor e
+  a pagina core herda (`corePage.timeoutSettings`), mas o `locator.dart` usa
+  a constante `kDefaultLocatorTimeout`. O gancho que falta, na frente de
+  Page/Locator, e trocar `timeout ?? kDefaultLocatorTimeout` por
+  `timeout ?? corePage.timeoutSettings.timeout()` (e `Page.setDefaultTimeout`
+  / `setDefaultNavigationTimeout` chamarem os setters de
+  `corePage.timeoutSettings`).
+- **`page.routeFromHAR`**: o gancho de uma linha para a frente de Page e
+  `await (await HarRouter.open(har, notFound: notFound, url: url)).install(
+  (pattern, handler) => route(pattern, handler));` (com `update: true`
+  delegando a `context.tracing.startHar`).
+- **BrowserServer/`launchServer`/`connect`, Android, Electron e BiDi**: fora
+  do escopo desta rodada.

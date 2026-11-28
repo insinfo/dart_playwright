@@ -1,7 +1,41 @@
 import 'dart:convert';
 import 'package:playwright_protocol/playwright_protocol.dart';
+import '../core_browser.dart' show CoreHttpCredentials;
 import '../core_request.dart';
 import '../core_response.dart';
+
+/// Answers a `Fetch.authRequired`, port of `crNetworkManager._onAuthRequired`.
+///
+/// Credentials are offered once per request: a second challenge for the same
+/// request means they were wrong, and it is cancelled rather than looped.
+/// Credentials scoped to another origin are not offered at all.
+void continueWithAuth(dynamic session, Map<String, dynamic> params,
+    CoreHttpCredentials? credentials, Set<String> attempted) {
+  final requestId = params['requestId'] as String;
+  final url = (params['request'] as Map?)?['url'] as String? ?? '';
+  final matching = credentials != null &&
+          (credentials.origin == null ||
+              credentials.origin!.toLowerCase() ==
+                  Uri.tryParse(url)?.origin.toLowerCase())
+      ? credentials
+      : null;
+  var response = 'Default';
+  if (attempted.contains(requestId)) {
+    response = 'CancelAuth';
+  } else if (matching != null) {
+    response = 'ProvideCredentials';
+    attempted.add(requestId);
+  }
+  (session.send('Fetch.continueWithAuth', {
+    'requestId': requestId,
+    'authChallengeResponse': {
+      'response': response,
+      if (response == 'ProvideCredentials') 'username': matching!.username,
+      if (response == 'ProvideCredentials') 'password': matching!.password,
+    },
+  }) as Future<dynamic>)
+      .catchError((Object _) => <String, dynamic>{});
+}
 
 class CrRequest with CoreRequestState implements CoreRequest {
   final Map<String, dynamic> params;
@@ -111,8 +145,11 @@ class CrNetworkManager extends EventEmitter {
     if (params['redirectResponse'] != null && requestId != null) {
       previous = _requests.remove(requestId);
       if (previous != null) {
-        previous.response = CrResponse(session,
+        final redirect = CrResponse(session,
             {...params, 'response': params['redirectResponse']}, previous);
+        redirect.setHttpVersion((params['redirectResponse']
+            as Map<String, dynamic>?)?['protocol'] as String?);
+        previous.response = redirect;
         emit('response', previous.response);
         previous.markFinished();
         emit('requestFinished', previous);
@@ -148,6 +185,7 @@ class CrNetworkManager extends EventEmitter {
       );
     }
     res.fromServiceWorker = response['fromServiceWorker'] == true;
+    res.setHttpVersion(response['protocol'] as String?);
 
     req.timing = _timingFrom(response, req);
     req.response = res;

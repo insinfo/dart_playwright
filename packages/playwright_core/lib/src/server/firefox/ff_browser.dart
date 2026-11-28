@@ -194,6 +194,16 @@ class FfBrowser extends EventEmitter implements CoreBrowser {
   bool get isConnected => !_isClosed;
 
   @override
+  Future<void> startTracing(
+          {CorePage? page,
+          bool screenshots = false,
+          List<String>? categories}) =>
+      Future.error(chromiumOnly('Tracing'));
+
+  @override
+  Future<List<int>> stopTracing() => Future.error(chromiumOnly('Tracing'));
+
+  @override
   Future<CoreBrowserContext> createBrowserContext(
       {CoreContextOptions options = const CoreContextOptions()}) async {
     final result = await session.send('Browser.createBrowserContext', {
@@ -242,6 +252,12 @@ class FfBrowser extends EventEmitter implements CoreBrowser {
     final ctx = <String, dynamic>{
       if (browserContextId != null) 'browserContextId': browserContextId,
     };
+    if (options.ignoreHTTPSErrors) {
+      await session.send('Browser.setIgnoreHTTPSErrors', {
+        ...ctx,
+        'ignoreHTTPSErrors': true,
+      });
+    }
     // Juggler applies all of these context-wide, before any page exists,
     // which is why Firefox needs no per-page emulation at all.
     if (options.userAgent != null) {
@@ -443,6 +459,9 @@ class FfBrowserContext extends EventEmitter
   @override
   String get engineName => 'firefox';
 
+  @override
+  bool get isPersistent => browserContextId == null;
+
   /// Whether this is the profile's own context rather than one we created.
   bool get isDefault => browserContextId == null;
 
@@ -486,7 +505,17 @@ class FfBrowserContext extends EventEmitter
   Future<void> addCookies(List<Map<String, dynamic>> cookies) async {
     await browser.connection.send('Browser.setCookies', {
       if (browserContextId != null) 'browserContextId': browserContextId,
-      'cookies': rewriteCookies(cookies),
+      // Juggler drops a cookie whose `expires` is -1 instead of keeping it
+      // for the session; upstream leaves the field off for those
+      // (`ffBrowser.ts` doAddCookies), and so does this. That is the shape
+      // `storageState` writes, so the round trip depends on it.
+      'cookies': [
+        for (final cookie in rewriteCookies(cookies))
+          if (cookie['expires'] == null || cookie['expires'] == -1)
+            ({...cookie}..remove('expires'))
+          else
+            cookie,
+      ],
     });
   }
 
@@ -498,7 +527,80 @@ class FfBrowserContext extends EventEmitter
   }
 
   @override
-  Future<Map<String, dynamic>> storageState() => collectStorageState();
+  Future<Map<String, dynamic>> storageState({bool indexedDB = false}) =>
+      collectStorageState(indexedDB: indexedDB);
+
+  Map<String, dynamic> get _ctx => {
+        if (browserContextId != null) 'browserContextId': browserContextId,
+      };
+
+  // Juggler takes every one of these context-wide, so unlike Chromium and
+  // WebKit there is no per-page replay. Ports of `ffBrowser.ts`.
+
+  @override
+  Future<void> doUpdateOffline() async {
+    await browser.session.send('Browser.setOnlineOverride', {
+      ..._ctx,
+      'override': offline ? 'offline' : 'online',
+    });
+  }
+
+  @override
+  Future<void> doUpdateGeolocation() async {
+    final value = geolocation;
+    await browser.session.send('Browser.setGeolocationOverride', {
+      ..._ctx,
+      'geolocation': value == null
+          ? null
+          : {
+              'latitude': value.latitude,
+              'longitude': value.longitude,
+              'accuracy': value.accuracy,
+            },
+    });
+  }
+
+  @override
+  Future<void> doUpdateExtraHTTPHeaders() async {
+    await browser.session.send('Browser.setExtraHTTPHeaders', {
+      ..._ctx,
+      'headers': [
+        for (final entry in extraHTTPHeaders.entries)
+          {'name': entry.key, 'value': entry.value},
+      ],
+    });
+  }
+
+  @override
+  Future<void> doUpdateHttpCredentials() async {
+    final value = httpCredentials;
+    await browser.session.send('Browser.setHTTPCredentials', {
+      ..._ctx,
+      'credentials': value == null
+          ? null
+          : {
+              'username': value.username,
+              'password': value.password,
+              if (value.origin != null) 'origin': value.origin,
+            },
+    });
+  }
+
+  @override
+  Future<void> doGrantPermissions(
+      String origin, List<String> permissions) async {
+    await browser.session.send('Browser.grantPermissions', {
+      ..._ctx,
+      'origin': origin,
+      'permissions':
+          CorePermissions.resolve(CorePermissions.firefox, permissions),
+    });
+  }
+
+  @override
+  Future<void> doClearPermissions() async {
+    await browser.session.send('Browser.resetPermissions', _ctx);
+  }
 
   @override
   Future<void> close() async {

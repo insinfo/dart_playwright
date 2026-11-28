@@ -219,8 +219,27 @@ function queryEngine(cache, scope, part) {
     case 'attr': return queryAttr(scope, part.name, part.text);
     case 'testid': return queryTestId(scope, part.names, part.text);
     case 'role': return queryRole(scope, part);
+    case 'custom': return queryCustom(scope, part);
     default: throw new Error('Unknown selector engine: ' + part.engine);
   }
+}
+
+// A `selectors.register` engine. The part carries the engine's source, so
+// nothing has to be installed ahead of time: the engine is built the first
+// time a document meets it and kept for the life of the document.
+function queryCustom(scope, part) {
+  const engines = globalThis.__pwDartCustomEngines ||
+      (globalThis.__pwDartCustomEngines = new Map());
+  let entry = engines.get(part.name);
+  if (!entry || entry.source !== part.source) {
+    entry = { source: part.source, engine: (0, eval)('(' + part.source + ')') };
+    engines.set(part.name, entry);
+  }
+  const engine = entry.engine;
+  if (typeof engine.queryAll === 'function')
+    return Array.from(engine.queryAll(scope, part.body) || []);
+  const single = engine.query(scope, part.body);
+  return single ? [single] : [];
 }
 
 function queryParts(root, parts) {
@@ -331,6 +350,7 @@ function describeSelector(parts) {
       case 'label': return 'internal:label=' + describeText(part.text);
       case 'attr': return 'internal:attr=[' + part.name + '=' + describeText(part.text) + ']';
       case 'testid': return 'internal:testid=[' + part.names.join(',') + '=' + describeText(part.text) + ']';
+      case 'custom': return part.name + '=' + part.body;
       case 'role': return 'internal:role=' + part.role + (part.name ? '[name=' + describeText(part.name) + ']' : '');
       case 'nth': return 'nth=' + part.index;
       case 'visible': return 'visible=' + part.value;

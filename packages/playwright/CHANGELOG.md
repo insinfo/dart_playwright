@@ -1,5 +1,70 @@
 # Changelog
 
+## Unreleased
+
+### Browser, BrowserType
+
+- `browser.newPage(...)`: a page in a context of its own, closed with the
+  page; `newPage` on that context throws `Please use browser.newContext()`.
+- `browser.browserType()`, `browser.onContext`, `browserType.executablePath()`.
+- `browser.startTracing({page, path, screenshots, categories})` /
+  `stopTracing()` (Chromium performance trace; the other engines throw
+  `Tracing is only available in Chromium`, as upstream).
+- `browser.newBrowserCDPSession()` and `context.newCDPSession(page)`, with a
+  public `CDPSession` (`send`, `on`, `detach`). Chromium only.
+- `newContext`/`newPage` take `storageState` (map or JSON file path),
+  `ignoreHTTPSErrors` and `serviceWorkers: 'allow' | 'block'`;
+  `launchPersistentContext` takes the last two as well.
+
+### BrowserContext
+
+- `browser()`, `backgroundPages()` (always empty, as upstream),
+  `serviceWorkers()`, `onServiceWorker`, `waitForServiceWorker` (Chromium).
+- `grantPermissions(permissions, origin:)`, `clearPermissions()`,
+  `setOffline`, `setGeolocation`, `setExtraHTTPHeaders`, `setHTTPCredentials`
+  at runtime, on the three engines. Chromium now honors `httpCredentials`
+  (it silently ignored them before).
+- `setDefaultTimeout` / `setDefaultNavigationTimeout`. Navigations honor them
+  on every page; a navigation now fails at its deadline even while the
+  server has not answered yet.
+- `cookies(urls)` filters by URL; `clearCookies(name:, domain:, path:)`
+  takes String or RegExp filters.
+- `storageState({path, indexedDB})` also collects origins whose pages are
+  already closed, and IndexedDB; `setStorageState(state)`.
+- `routeFromHAR(har, {url, notFound, update, updateContent, updateMode})`,
+  shared through `HarRouter`.
+- `route(..., times:)`, `unrouteAll(behavior: 'wait' | 'ignoreErrors')`.
+- Events `onWebError`, `onPageClose`, `onPageLoad`, `onFrameAttached`,
+  `onFrameDetached`, `onFrameNavigated`, `onBackgroundPage` (never fires).
+- `context.request` now uses the context's `baseURL`, extra headers,
+  credentials, user agent and `ignoreHTTPSErrors`.
+
+### Network
+
+- `Request.frame()` (was `UnimplementedError`), `serviceWorker()`,
+  `existingResponse()`; `Response.frame()`, `httpVersion()`.
+- `route.fallback(url:, method:, headers:, postData:)`, `route.fetch(...)`,
+  `route.fulfill(path:, response:)`.
+
+### APIRequest
+
+- Every verb takes `failOnStatusCode`, `maxRedirects`, `maxRetries`,
+  `ignoreHTTPSErrors` and `multipart`. Redirects are followed by hand, so
+  `Set-Cookie` on a redirect is kept.
+- `APIRequestContext.storageState({path})`, `dispose(reason:)`; a standalone
+  context keeps a cookie jar of its own and takes `storageState`,
+  `httpCredentials`, `userAgent`, `proxy`, `failOnStatusCode` and
+  `maxRedirects`.
+- `APIResponse.serverAddr()`, `securityDetails()`, `timing()`; reading the
+  body after `dispose()` throws.
+
+### Worker, Selectors
+
+- `worker.onConsole`, for dedicated and service workers.
+- `playwright.selectors.register(name, script)` (custom engines) and
+  `playwright.selectors.setTestIdAttribute`. The core selector builders are
+  no longer exported as `Selectors` from `package:playwright`.
+
 ## 0.1.0
 
 First release. Milestone 2 of 5 of the port; see the README for what is

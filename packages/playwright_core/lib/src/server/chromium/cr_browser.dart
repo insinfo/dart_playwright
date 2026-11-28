@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:path/path.dart' as p;
@@ -7,6 +8,7 @@ import '../core_browser.dart';
 import '../core_page.dart';
 import 'cr_connection.dart';
 import 'cr_page.dart';
+import 'cr_service_worker.dart';
 
 /// Represents a Chromium browser instance.
 class CrBrowser extends EventEmitter implements CoreBrowser {
@@ -73,7 +75,7 @@ class CrBrowser extends EventEmitter implements CoreBrowser {
       await context.applyDownloadBehavior();
       final permissions = contextOptions.permissions;
       if (permissions != null && permissions.isNotEmpty) {
-        await context.grantPermissions(permissions);
+        await context.doGrantPermissions('*', permissions);
       }
     }
     return browser;
@@ -105,8 +107,19 @@ class CrBrowser extends EventEmitter implements CoreBrowser {
     });
   }
 
+  /// Service workers by target id; see [CrServiceWorker].
+  final _serviceWorkers = <String, CrServiceWorker>{};
+
+  /// The service workers of [context].
+  Iterable<CrServiceWorker> serviceWorkersOf(CrBrowserContext context) =>
+      _serviceWorkers.values.where((worker) => worker.context == context);
+
   void _onAttachedToTarget(Map<String, dynamic> params) {
     final targetInfo = params['targetInfo'] as Map<String, dynamic>?;
+    if (targetInfo != null && targetInfo['type'] == 'service_worker') {
+      _adoptServiceWorker(params['sessionId'] as String, targetInfo);
+      return;
+    }
     if (targetInfo == null || targetInfo['type'] != 'page') return;
     final targetId = targetInfo['targetId'] as String;
     if (_pagesByTarget.containsKey(targetId)) return;
@@ -131,6 +144,10 @@ class CrBrowser extends EventEmitter implements CoreBrowser {
       // anyone can navigate it.
       page.browserContext = context;
       await context.initializePage(page);
+      // HTTP credentials are answered through the Fetch domain.
+      if (context.httpCredentials != null) {
+        await page.updateRequestInterception();
+      }
 
       final openerId = targetInfo['openerId'] as String?;
       _pagesByTarget[targetId] = page;
@@ -154,11 +171,160 @@ class CrBrowser extends EventEmitter implements CoreBrowser {
     }
   }
 
+  /// Port of the `service_worker` branch of upstream's `_onAttachedToTarget`.
+  void _adoptServiceWorker(String sessionId, Map<String, dynamic> targetInfo) {
+    final targetId = targetInfo['targetId'] as String;
+    if (_serviceWorkers.containsKey(targetId)) return;
+    final context = _contextFor(targetInfo['browserContextId'] as String?);
+    if (context == null) return;
+    final session = connection.createSession(sessionId, 'service_worker');
+    final worker = CrServiceWorker(
+        context, session, targetId, targetInfo['url'] as String? ?? '');
+    _serviceWorkers[targetId] = worker;
+    context.serviceWorkers.add(worker);
+    context.emit('serviceworker', worker);
+    worker.initialize().catchError((Object _) {});
+  }
+
   void _onDetachedFromTarget(Map<String, dynamic> params) {
     final sessionId = params['sessionId'] as String?;
     if (sessionId != null) connection.closeSession(sessionId);
     final targetId = params['targetId'] as String?;
-    if (targetId != null) _pagesByTarget.remove(targetId);
+    if (targetId == null) return;
+    // A CDP session the user opened on a page (`newCDPSession`) detaching
+    // must not make the browser forget the page itself.
+    final page = _pagesByTarget[targetId];
+    if (page != null &&
+        (sessionId == null ||
+            (page.session as CDPSession).sessionId == sessionId)) {
+      _pagesByTarget.remove(targetId);
+    }
+    final worker = _serviceWorkers[targetId];
+    if (worker != null && worker.session.sessionId == sessionId) {
+      _serviceWorkers.remove(targetId);
+      worker.context.serviceWorkers.remove(worker);
+      worker.didClose();
+    }
+  }
+
+  // ------------------------------------------------------------ CDP sessions
+
+  /// A raw CDP session on the browser target. Port of
+  /// `CRBrowser.newBrowserCDPSession`.
+  Future<CDPSession> newBrowserCDPSession() async {
+    final result = await connection.send('Target.attachToBrowserTarget');
+    return connection.createSession(result['sessionId'] as String, 'browser');
+  }
+
+  /// A raw CDP session of its own on [page]'s target, independent of the one
+  /// the driver uses.
+  Future<CDPSession> newCDPSession(CrPage page) async {
+    final targetId = page.targetId;
+    if (targetId == null) {
+      throw PlaywrightException('This page has no CDP target of its own');
+    }
+    final result = await connection
+        .send('Target.attachToTarget', {'targetId': targetId, 'flatten': true});
+    return connection.createSession(result['sessionId'] as String, 'page');
+  }
+
+  /// Detaches a session made by [newCDPSession] or [newBrowserCDPSession].
+  Future<void> detachCDPSession(CDPSession session) async {
+    await connection
+        .send('Target.detachFromTarget', {'sessionId': session.sessionId});
+    connection.closeSession(session.sessionId);
+  }
+
+  // ----------------------------------------------------------------- tracing
+
+  /// The session the running trace was started on: a page's, or null for the
+  /// browser itself.
+  CDPSession? _tracingSession;
+  bool _tracingRecording = false;
+
+  static const _defaultTracingCategories = [
+    '-*',
+    'devtools.timeline',
+    'v8.execute',
+    'disabled-by-default-devtools.timeline',
+    'disabled-by-default-devtools.timeline.frame',
+    'toplevel',
+    'blink.console',
+    'blink.user_timing',
+    'latencyInfo',
+    'disabled-by-default-devtools.timeline.stack',
+    'disabled-by-default-v8.cpu_profiler',
+    'disabled-by-default-v8.cpu_profiler.hires',
+  ];
+
+  Future<Map<String, dynamic>> _tracingSend(String method,
+          [Map<String, dynamic>? params]) =>
+      _tracingSession?.send(method, params) ?? connection.send(method, params);
+
+  /// Port of `CRBrowser.startTracing`.
+  @override
+  Future<void> startTracing(
+      {CorePage? page,
+      bool screenshots = false,
+      List<String>? categories}) async {
+    if (_tracingRecording) {
+      throw PlaywrightException(
+          'Cannot start recording trace while already recording trace.');
+    }
+    _tracingSession =
+        page == null ? null : (page as CrPage).session as CDPSession;
+    final effective = [...(categories ?? _defaultTracingCategories)];
+    if (screenshots) effective.add('disabled-by-default-devtools.screenshot');
+    _tracingRecording = true;
+    try {
+      await _tracingSend('Tracing.start', {
+        'transferMode': 'ReturnAsStream',
+        'categories': effective.join(','),
+      });
+    } catch (_) {
+      _tracingRecording = false;
+      _tracingSession = null;
+      rethrow;
+    }
+  }
+
+  /// Port of `CRBrowser.stopTracing`: the trace comes back as a protocol
+  /// stream, read to the end here.
+  @override
+  Future<List<int>> stopTracing() async {
+    if (!_tracingRecording) {
+      throw PlaywrightException('Tracing was not started.');
+    }
+    final completer = Completer<Map<String, dynamic>>();
+    void onComplete(dynamic params) {
+      if (!completer.isCompleted) {
+        completer.complete(Map<String, dynamic>.from(params as Map));
+      }
+    }
+
+    final session = _tracingSession;
+    if (session != null) {
+      session.once('Tracing.tracingComplete', onComplete);
+    } else {
+      connection.once('Tracing.tracingComplete', onComplete);
+    }
+    await _tracingSend('Tracing.end');
+    final event = await completer.future;
+    final handle = event['stream'] as String;
+    final bytes = <int>[];
+    var eof = false;
+    while (!eof) {
+      final chunk = await _tracingSend('IO.read', {'handle': handle});
+      final data = chunk['data'] as String? ?? '';
+      bytes.addAll(chunk['base64Encoded'] == true
+          ? base64Decode(data)
+          : utf8.encode(data));
+      eof = chunk['eof'] == true;
+    }
+    await _tracingSend('IO.close', {'handle': handle});
+    _tracingRecording = false;
+    _tracingSession = null;
+    return bytes;
   }
 
   void _onDownloadWillBegin(Map<String, dynamic> params) {
@@ -293,7 +459,7 @@ class CrBrowser extends EventEmitter implements CoreBrowser {
     await context.applyDownloadBehavior();
     final permissions = options.permissions;
     if (permissions != null && permissions.isNotEmpty) {
-      await context.grantPermissions(permissions);
+      await context.doGrantPermissions('*', permissions);
     }
     return context;
   }
@@ -356,6 +522,10 @@ class CrBrowser extends EventEmitter implements CoreBrowser {
         Directory(downloads).deleteSync(recursive: true);
       } catch (_) {}
     }
+    for (final worker in _serviceWorkers.values.toList()) {
+      worker.didClose();
+    }
+    _serviceWorkers.clear();
     for (final context in _contexts.toList()) {
       context.notifyClosed();
     }
@@ -385,6 +555,9 @@ class CrBrowserContext extends EventEmitter
 
   @override
   String get engineName => 'chromium';
+
+  @override
+  bool get isPersistent => browserContextId == null;
 
   @override
   bool get isClosed => _closed;
@@ -424,6 +597,11 @@ class CrBrowserContext extends EventEmitter
   /// Chromium has no context-wide viewport or user agent, so both are set per
   /// page - including pages the context did not create, such as popups.
   Future<void> applyContextOptions(CDPSession session) async {
+    if (options.ignoreHTTPSErrors) {
+      // Per page in Chromium, as upstream's FrameSession does it.
+      await session
+          .send('Security.setIgnoreCertificateErrors', {'ignore': true});
+    }
     final viewport = options.viewport;
     if (viewport != null) {
       final landscape = viewport.width > viewport.height;
@@ -500,26 +678,17 @@ class CrBrowserContext extends EventEmitter
       await session
           .send('Emulation.setTouchEmulationEnabled', {'enabled': true});
     }
-    if (options.offline) {
-      await session.send('Network.emulateNetworkConditions', {
-        'offline': true,
-        // Zeroes and -1 mean "no throttling", only offline.
-        'latency': 0,
-        'downloadThroughput': -1,
-        'uploadThroughput': -1,
-      });
+    if (offline) {
+      await session.send(
+          'Network.emulateNetworkConditions', networkConditions(true));
     }
-    final headers = options.extraHTTPHeaders;
-    if (headers != null && headers.isNotEmpty) {
+    final headers = extraHTTPHeaders;
+    if (headers.isNotEmpty) {
       await session.send('Network.setExtraHTTPHeaders', {'headers': headers});
     }
-    final geolocation = options.geolocation;
     if (geolocation != null) {
-      await session.send('Emulation.setGeolocationOverride', {
-        'latitude': geolocation.latitude,
-        'longitude': geolocation.longitude,
-        'accuracy': geolocation.accuracy,
-      });
+      await session.send(
+          'Emulation.setGeolocationOverride', geolocationOverride());
     }
   }
 
@@ -527,10 +696,11 @@ class CrBrowserContext extends EventEmitter
   ///
   /// Chromium is the only engine where permissions are a context-level
   /// concept, so this is a single browser command.
-  Future<void> grantPermissions(List<String> permissions,
-      {String? origin}) async {
+  @override
+  Future<void> doGrantPermissions(
+      String origin, List<String> permissions) async {
     await browser.connection.send('Browser.grantPermissions', {
-      if (origin != null && origin != '*') 'origin': origin,
+      if (origin != '*') 'origin': origin,
       if (browserContextId != null) 'browserContextId': browserContextId,
       'permissions':
           CorePermissions.resolve(CorePermissions.chromium, permissions),
@@ -538,10 +708,78 @@ class CrBrowserContext extends EventEmitter
   }
 
   /// Revokes every permission this context granted.
-  Future<void> clearPermissions() async {
+  @override
+  Future<void> doClearPermissions() async {
     await browser.connection.send('Browser.resetPermissions', {
       if (browserContextId != null) 'browserContextId': browserContextId,
     });
+  }
+
+  Iterable<CrPage> get _livePages =>
+      trackedPages.whereType<CrPage>().where((page) => !page.isClosed);
+
+  /// Upstream's `crPage.updateOffline`, for every page: Chromium has no
+  /// context-wide switch.
+  @override
+  Future<void> doUpdateOffline() async {
+    for (final page in _livePages) {
+      await page.session
+          .send('Network.emulateNetworkConditions', networkConditions(offline));
+    }
+    for (final worker in browser.serviceWorkersOf(this)) {
+      await worker.updateOffline();
+    }
+  }
+
+  /// The `Network.emulateNetworkConditions` payload: zeroes and -1 mean "no
+  /// throttling", so only the offline flag changes anything.
+  static Map<String, dynamic> networkConditions(bool offline) => {
+        'offline': offline,
+        'latency': 0,
+        'downloadThroughput': -1,
+        'uploadThroughput': -1,
+      };
+
+  @override
+  Future<void> doUpdateGeolocation() async {
+    for (final page in _livePages) {
+      await page.session
+          .send('Emulation.setGeolocationOverride', geolocationOverride());
+    }
+  }
+
+  /// An empty override clears it, which is how upstream unsets it.
+  Map<String, dynamic> geolocationOverride() {
+    final value = geolocation;
+    if (value == null) return const {};
+    return {
+      'latitude': value.latitude,
+      'longitude': value.longitude,
+      'accuracy': value.accuracy,
+    };
+  }
+
+  @override
+  Future<void> doUpdateExtraHTTPHeaders() async {
+    for (final page in _livePages) {
+      await page.updateExtraHTTPHeaders();
+    }
+    for (final worker in browser.serviceWorkersOf(this)) {
+      await worker.updateExtraHTTPHeaders();
+    }
+  }
+
+  /// Credentials are answered from `Fetch.authRequired`, which needs the
+  /// Fetch domain on with `handleAuthRequests`; see
+  /// [CrPage.updateRequestInterception].
+  @override
+  Future<void> doUpdateHttpCredentials() async {
+    for (final page in _livePages) {
+      await page.updateRequestInterception();
+    }
+    for (final worker in browser.serviceWorkersOf(this)) {
+      await worker.updateRequestInterception();
+    }
   }
 
   @override
@@ -568,7 +806,8 @@ class CrBrowserContext extends EventEmitter
   }
 
   @override
-  Future<Map<String, dynamic>> storageState() => collectStorageState();
+  Future<Map<String, dynamic>> storageState({bool indexedDB = false}) =>
+      collectStorageState(indexedDB: indexedDB);
 
   @override
   Future<void> close() async {

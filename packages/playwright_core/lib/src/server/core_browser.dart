@@ -1,8 +1,10 @@
 import 'dart:async';
+import 'dart:convert';
 import 'package:playwright_protocol/playwright_protocol.dart';
 import 'core_clock.dart';
 import 'core_page.dart';
 import 'core_route.dart';
+import 'injected/injected_storage_script_source.dart';
 import 'launch_options.dart';
 import 'trace/har_recorder.dart';
 import 'trace/instrumentation.dart';
@@ -102,6 +104,18 @@ class CoreContextOptions {
   /// written when the context closes. Null records nothing.
   final CoreRecordHarOptions? recordHar;
 
+  /// Cookies and per-origin storage to start from, in the shape
+  /// [CoreBrowserContext.storageState] produces. Applied before the context
+  /// is handed out.
+  final Map<String, dynamic>? storageState;
+
+  /// Accepts invalid TLS certificates on every page of the context.
+  final bool ignoreHTTPSErrors;
+
+  /// `allow` (the default) or `block`: with `block`, pages cannot register
+  /// service workers at all, which is upstream's init script verbatim.
+  final String? serviceWorkers;
+
   const CoreContextOptions({
     this.viewport,
     this.userAgent,
@@ -124,6 +138,9 @@ class CoreContextOptions {
     this.baseURL,
     this.recordVideo,
     this.recordHar,
+    this.storageState,
+    this.ignoreHTTPSErrors = false,
+    this.serviceWorkers,
   });
 
   /// Whether anything here needs emulation applied at all.
@@ -234,9 +251,23 @@ abstract class CoreBrowser extends EventEmitter {
   Future<CoreBrowserContext> createBrowserContext(
       {CoreContextOptions options = const CoreContextOptions()});
 
+  /// Starts a Chromium performance trace (the `chrome://tracing` kind, not a
+  /// Playwright trace), of [page] alone or of the whole browser.
+  ///
+  /// Chromium only; the other engines throw, as upstream's dispatcher does.
+  Future<void> startTracing(
+      {CorePage? page, bool screenshots = false, List<String>? categories});
+
+  /// Stops the trace [startTracing] began and returns its JSON bytes.
+  Future<List<int>> stopTracing();
+
   /// Closes the browser.
   Future<void> close();
 }
+
+/// The error the non-Chromium engines give for Chromium-only features.
+PlaywrightException chromiumOnly(String feature) =>
+    PlaywrightException('$feature is only available in Chromium');
 
 /// An isolated browser context owned by a [CoreBrowser].
 ///
@@ -290,9 +321,54 @@ abstract class CoreBrowserContext extends EventEmitter {
   /// Removes all cookies from this context.
   Future<void> clearCookies();
 
-  /// Captures cookies and per-origin localStorage as a portable snapshot:
-  /// `{ 'cookies': [...], 'origins': [{ 'origin': ..., 'localStorage': [...] }] }`.
-  Future<Map<String, dynamic>> storageState();
+  /// Removes the cookies matching every filter given; see
+  /// [BrowserContextStorage.clearCookiesMatching].
+  Future<void> clearCookiesMatching(
+      {Object? name, Object? domain, Object? path});
+
+  /// Captures cookies and per-origin storage as a portable snapshot:
+  /// `{ 'cookies': [...], 'origins': [{ 'origin': ..., 'localStorage': [...] }] }`,
+  /// plus each origin's `indexedDB` when [indexedDB] is set.
+  Future<Map<String, dynamic>> storageState({bool indexedDB = false});
+
+  /// Replaces cookies and per-origin storage with [state]; see
+  /// [BrowserContextStorage.setStorageState].
+  Future<void> setStorageState(Map<String, dynamic>? state,
+      {bool initial = false});
+
+  /// This context's default timeouts, the parent of every page's.
+  CoreTimeoutSettings get timeoutSettings;
+
+  /// Whether the pages are cut off the network. Changed by [setOffline].
+  bool get offline;
+
+  /// What `navigator.geolocation` reports, or null.
+  CoreGeolocation? get geolocation;
+
+  /// Headers added to every request of this context.
+  Map<String, String> get extraHTTPHeaders;
+
+  /// Credentials answering HTTP basic auth challenges, or null.
+  CoreHttpCredentials? get httpCredentials;
+
+  /// Permissions granted so far, by origin (`*` for every origin).
+  Map<String, List<String>> get grantedPermissions;
+
+  Future<void> setOffline(bool offline);
+  Future<void> setGeolocation(CoreGeolocation? geolocation);
+  Future<void> setExtraHTTPHeaders(Map<String, String> headers);
+  Future<void> setHTTPCredentials(CoreHttpCredentials? credentials);
+
+  /// Grants [permissions] to [origin] (every origin when null), adding to
+  /// what that origin already had.
+  Future<void> grantPermissions(List<String> permissions, {String? origin});
+
+  /// Revokes every permission granted so far, the initial ones included.
+  Future<void> clearPermissions();
+
+  /// The service workers running for this context's pages. Only Chromium
+  /// reports them, as upstream; the list stays empty on the other engines.
+  List<CoreWorker> get serviceWorkers;
 
   /// Adds [source] to the scripts every new document of every page of this
   /// context runs before any of its own. See
@@ -319,6 +395,9 @@ abstract class CoreBrowserContext extends EventEmitter {
 
   /// The engine this context belongs to: `chromium`, `firefox` or `webkit`.
   String get engineName;
+
+  /// Whether this is the profile's own context of a persistent launch.
+  bool get isPersistent;
 
   /// Deterministic time for every page of this context.
   CoreClock get clock;
@@ -384,8 +463,119 @@ mixin BrowserContextStorage on EventEmitter {
     await recorder.flush();
   }
 
+  CoreBrowserContext get _self => this as CoreBrowserContext;
+
   /// Pages opened by this context, used to snapshot localStorage per origin.
   final List<CorePage> trackedPages = [];
+
+  /// See [CoreBrowserContext.timeoutSettings].
+  final CoreTimeoutSettings timeoutSettings = CoreTimeoutSettings();
+
+  /// See [CoreBrowserContext.serviceWorkers]. Filled by the Chromium driver.
+  final List<CoreWorker> serviceWorkers = [];
+
+  // The context options that can change after creation. They start as the
+  // options said and the engines read them from here, never from `options`,
+  // so a page created after `setOffline(true)` is offline too.
+
+  /// See [CoreBrowserContext.offline].
+  late bool offline = _self.options.offline;
+
+  /// See [CoreBrowserContext.geolocation].
+  late CoreGeolocation? geolocation = _self.options.geolocation;
+
+  /// See [CoreBrowserContext.extraHTTPHeaders].
+  late Map<String, String> extraHTTPHeaders = {
+    ...?_self.options.extraHTTPHeaders
+  };
+
+  /// See [CoreBrowserContext.httpCredentials].
+  late CoreHttpCredentials? httpCredentials = _self.options.httpCredentials;
+
+  /// See [CoreBrowserContext.grantedPermissions]. The `permissions` option
+  /// is the `*` entry, as upstream's `_initialize` grants it.
+  late final Map<String, List<String>> grantedPermissions = {
+    if (_self.options.permissions?.isNotEmpty ?? false)
+      '*': [..._self.options.permissions!],
+  };
+
+  // Engine hooks: push the current value of the matching field above to the
+  // engine. Each runs against every page the engine applies it to.
+  Future<void> doUpdateOffline();
+  Future<void> doUpdateGeolocation();
+  Future<void> doUpdateExtraHTTPHeaders();
+  Future<void> doUpdateHttpCredentials();
+  Future<void> doGrantPermissions(String origin, List<String> permissions);
+  Future<void> doClearPermissions();
+
+  /// Port of upstream's `setOffline`: the old value comes back if the engine
+  /// refuses the new one.
+  Future<void> setOffline(bool value) async {
+    final old = offline;
+    offline = value;
+    try {
+      await doUpdateOffline();
+    } catch (_) {
+      offline = old;
+      unawaited(doUpdateOffline().catchError((Object _) {}));
+      rethrow;
+    }
+  }
+
+  Future<void> setGeolocation(CoreGeolocation? value) async {
+    verifyGeolocation(value);
+    geolocation = value;
+    await doUpdateGeolocation();
+  }
+
+  Future<void> setExtraHTTPHeaders(Map<String, String> headers) async {
+    final old = extraHTTPHeaders;
+    extraHTTPHeaders = {...headers};
+    try {
+      await doUpdateExtraHTTPHeaders();
+    } catch (_) {
+      extraHTTPHeaders = old;
+      unawaited(doUpdateExtraHTTPHeaders().catchError((Object _) {}));
+      rethrow;
+    }
+  }
+
+  Future<void> setHTTPCredentials(CoreHttpCredentials? credentials) async {
+    httpCredentials = credentials;
+    await doUpdateHttpCredentials();
+  }
+
+  /// Port of upstream's `grantPermissions`: an origin is normalized to its
+  /// `scheme://host:port`, and the new names are added to what it had.
+  Future<void> grantPermissions(List<String> permissions,
+      {String? origin}) async {
+    var resolved = '*';
+    if (origin != null) {
+      final uri = Uri.parse(origin);
+      if (!uri.hasScheme || uri.host.isEmpty) {
+        throw ArgumentError.value(origin, 'origin', 'Invalid URL');
+      }
+      resolved = uri.origin;
+    }
+    final list =
+        <String>{...?grantedPermissions[resolved], ...permissions}.toList();
+    await doGrantPermissions(resolved, list);
+    grantedPermissions[resolved] = list;
+  }
+
+  Future<void> clearPermissions() async {
+    grantedPermissions.clear();
+    await doClearPermissions();
+  }
+
+  /// Origins the pages of this context navigated to, which is where
+  /// [collectStorageState] looks for storage once the pages are gone.
+  /// Upstream's `_origins`.
+  final Set<String> visitedOrigins = <String>{};
+
+  /// Set while a page is being opened only to read or write storage: that
+  /// page is nobody's business, so it is not announced.
+  bool _creatingStorageStatePage = false;
 
   /// Every video this context started, closed pages included: `saveAs` has to
   /// work long after the page that was filmed is gone, so the artifact cannot
@@ -428,10 +618,37 @@ mixin BrowserContextStorage on EventEmitter {
     // that the first painted frame is already being captured.
     _startVideoRecording(page);
 
+    // Every origin a main frame commits to is remembered, so storageState
+    // can still reach it after the page is gone.
+    page.on('frameNavigated', (dynamic frame) {
+      if (frame is CoreFrame && frame.parentId == null) _visit(frame.url);
+    });
+
+    // Upstream's 'pageclose', 'pageload', frame and 'weberror' context
+    // events: the page's own, re-emitted with the page attached where the
+    // payload does not already carry it.
+    page.once('close', ([dynamic _]) => emit('pageclose', page));
+    page.on('load', ([dynamic _]) => emit('pageload', page));
+    page.on('frameAttached', (dynamic frame) => emit('frameattached', frame));
+    page.on('frameDetached', (dynamic frame) => emit('framedetached', frame));
+    page.on('frameNavigated', (dynamic frame) => emit('framenavigated', frame));
+    page.on('pageerror',
+        (dynamic error) => emit('weberror', (page: page, error: error)));
+
+    if (_creatingStorageStatePage) return;
+
     // The opener sees the popup first: upstream resolves `waitForPopup`
     // before the context's `page` event listeners run.
     if (opener != null) opener.emit('popup', page);
     emit('page', page);
+  }
+
+  void _visit(String url) {
+    final uri = Uri.tryParse(url);
+    if (uri == null || !(uri.scheme == 'http' || uri.scheme == 'https')) {
+      return;
+    }
+    visitedOrigins.add(uri.origin);
   }
 
   /// Downloads in flight or finished, by engine id.
@@ -491,41 +708,169 @@ mixin BrowserContextStorage on EventEmitter {
   }
 
   Future<List<Map<String, dynamic>>> cookies([List<String>? urls]);
+  Future<void> addCookies(List<Map<String, dynamic>> cookies);
+  Future<void> clearCookies();
+  Future<CorePage> newPage();
 
-  Future<Map<String, dynamic>> collectStorageState() async {
-    final cookieList = await cookies();
+  /// Port of upstream's filtered `clearCookies`: with no filter everything
+  /// goes; otherwise the cookies matching every filter given are expired.
+  /// Each filter is a [String] compared exactly or a [RegExp].
+  Future<void> clearCookiesMatching(
+      {Object? name, Object? domain, Object? path}) async {
+    if (name == null && domain == null && path == null) {
+      await clearCookies();
+      return;
+    }
+    bool matches(Map<String, dynamic> cookie, String field, Object? filter) {
+      if (filter == null) return true;
+      final value = '${cookie[field] ?? ''}';
+      if (filter is RegExp) return filter.hasMatch(value);
+      return value == '$filter';
+    }
+
+    final expired = [
+      for (final cookie in await cookies())
+        if (matches(cookie, 'name', name) &&
+            matches(cookie, 'domain', domain) &&
+            matches(cookie, 'path', path))
+          {...normalizeCookie(cookie), 'value': '', 'expires': 0},
+    ];
+    if (expired.isEmpty) return;
+    await addCookies(expired);
+  }
+
+  /// A cookie reduced to the fields upstream's `NetworkCookie` has, which is
+  /// what [collectStorageState] writes and what every engine's `addCookies`
+  /// takes back.
+  static Map<String, dynamic> normalizeCookie(Map<String, dynamic> cookie) => {
+        'name': cookie['name'],
+        'value': cookie['value'],
+        'domain': cookie['domain'],
+        'path': cookie['path'] ?? '/',
+        'expires': (cookie['expires'] as num?) ?? -1,
+        'httpOnly': cookie['httpOnly'] ?? false,
+        'secure': cookie['secure'] ?? false,
+        'sameSite': cookie['sameSite'] ?? 'Lax',
+      };
+
+  /// The in-page call of the storage script, bound to this engine's name.
+  String _storageCall(String body) => '''async () => {
+    const script = ($kStorageScriptSource)(${jsonEncode(_self.engineName)});
+    return await $body;
+  }''';
+
+  static bool _hasStorage(Map<dynamic, dynamic> storage) =>
+      (storage['localStorage'] as List? ?? const []).isNotEmpty ||
+      (storage['indexedDB'] as List? ?? const []).isNotEmpty;
+
+  /// Opens a page that answers every request with an empty document, which
+  /// is how upstream visits an origin only to touch its storage: the real
+  /// site never loads and nothing of it runs.
+  Future<CorePage> _storagePage() async {
+    _creatingStorageStatePage = true;
+    final CorePage page;
+    try {
+      page = await newPage();
+    } finally {
+      _creatingStorageStatePage = false;
+    }
+    await page.route('**/*', (route) {
+      route
+          .fulfill(
+            status: 200,
+            headers: const {'content-type': 'text/html'},
+            bodyBytes: utf8.encode('<html></html>'),
+          )
+          .catchError((Object _) {});
+    });
+    return page;
+  }
+
+  /// Port of upstream's `storageState`.
+  ///
+  /// The live pages are asked first; an origin a page visited but no page is
+  /// on any more is reached through a blank page that never loads the site.
+  Future<Map<String, dynamic>> collectStorageState(
+      {bool indexedDB = false}) async {
+    final cookieList = [for (final c in await cookies()) normalizeCookie(c)];
     final origins = <Map<String, dynamic>>[];
-    final seen = <String>{};
+    final pending = {...visitedOrigins};
+    final collect = _storageCall('script.collect({ indexedDB: $indexedDB })');
 
-    for (final page in trackedPages) {
+    for (final page in trackedPages.toList()) {
+      if (page.isClosed) continue;
+      final uri = Uri.tryParse(page.mainFrame.url);
+      if (uri == null || !(uri.scheme == 'http' || uri.scheme == 'https')) {
+        continue;
+      }
+      final origin = uri.origin;
+      if (!pending.contains(origin)) continue;
       try {
-        final result = await page.evaluate('''
-          () => {
-            const origin = window.location.origin;
-            if (!origin || origin === 'null') return null;
-            const items = [];
-            for (let i = 0; i < localStorage.length; i++) {
-              const name = localStorage.key(i);
-              items.push({ name, value: localStorage.getItem(name) });
-            }
-            return { origin, localStorage: items };
-          }
-        ''');
-        if (result is Map && result['origin'] != null) {
-          final origin = result['origin'] as String;
-          if (seen.add(origin) && (result['localStorage'] as List).isNotEmpty) {
-            origins.add({
-              'origin': origin,
-              'localStorage': result['localStorage'],
-            });
-          }
+        final storage = await page.evaluate(collect);
+        if (storage is Map && _hasStorage(storage)) {
+          origins.add({'origin': origin, ...storage.cast<String, dynamic>()});
         }
+        pending.remove(origin);
       } catch (_) {
-        // Page may have been closed; skip it.
+        // A page that cannot answer is retried on the blank page below.
       }
     }
 
+    if (pending.isNotEmpty) {
+      final page = await _storagePage();
+      try {
+        for (final origin in pending) {
+          await page.goto(origin);
+          final storage = await page.evaluate(collect);
+          if (storage is Map && _hasStorage(storage)) {
+            origins.add({'origin': origin, ...storage.cast<String, dynamic>()});
+          }
+        }
+      } finally {
+        await page.close();
+      }
+    }
     return {'cookies': cookieList, 'origins': origins};
+  }
+
+  /// Port of upstream's `setStorageState`.
+  ///
+  /// Outside of [initial] (the `storageState` option of `newContext`) this
+  /// replaces what the context had: cookies are cleared, and every origin the
+  /// context visited is emptied along with the ones [state] fills.
+  Future<void> setStorageState(Map<String, dynamic>? state,
+      {bool initial = false}) async {
+    try {
+      if (!initial) await clearCookies();
+      final cookieList = (state?['cookies'] as List?)
+          ?.map((c) => Map<String, dynamic>.from(c as Map))
+          .toList();
+      if (cookieList != null && cookieList.isNotEmpty) {
+        await addCookies(cookieList);
+      }
+      final newOrigins = <String, Map<String, dynamic>>{
+        for (final entry in (state?['origins'] as List? ?? const []))
+          (entry as Map)['origin'] as String: Map<String, dynamic>.from(entry),
+      };
+      final allOrigins = {...visitedOrigins, ...newOrigins.keys};
+      if (allOrigins.isNotEmpty) {
+        final page = await _storagePage();
+        try {
+          for (final origin in allOrigins) {
+            await page.goto(origin);
+            await page.evaluate(_storageCall(
+                'script.restore(${jsonEncode(newOrigins[origin])})'));
+          }
+        } finally {
+          await page.close();
+        }
+      }
+      visitedOrigins
+        ..clear()
+        ..addAll(newOrigins.keys);
+    } catch (error) {
+      throw PlaywrightException('Error setting storage state:\n$error');
+    }
   }
 
   /// Transforms 'url' into 'domain', 'path', and 'secure' fields as required by the engines.
@@ -542,5 +887,22 @@ mixin BrowserContextStorage on EventEmitter {
       }
       return copy;
     }).toList();
+  }
+}
+
+/// Port of upstream's `verifyGeolocation`.
+void verifyGeolocation(CoreGeolocation? geolocation) {
+  if (geolocation == null) return;
+  if (geolocation.longitude < -180 || geolocation.longitude > 180) {
+    throw ArgumentError(
+        'geolocation.longitude: precondition -180 <= LONGITUDE <= 180 failed.');
+  }
+  if (geolocation.latitude < -90 || geolocation.latitude > 90) {
+    throw ArgumentError(
+        'geolocation.latitude: precondition -90 <= LATITUDE <= 90 failed.');
+  }
+  if (geolocation.accuracy < 0) {
+    throw ArgumentError(
+        'geolocation.accuracy: precondition 0 <= ACCURACY failed.');
   }
 }

@@ -79,11 +79,18 @@ class WkRoute implements CoreRoute {
       {int status = 200,
       Map<String, String>? headers,
       List<int>? bodyBytes}) async {
+    // WebKit derives the response's content type from `mimeType`, so it has
+    // to follow the header whatever its casing (upstream:
+    // `wkInterceptableRequest.ts`, which takes the part before `;`).
+    String? contentType;
+    headers?.forEach((name, value) {
+      if (name.toLowerCase() == 'content-type') contentType = value;
+    });
     await session.sendToTarget('Network.interceptRequestWithResponse', {
       'requestId': requestId,
       'status': status,
       'statusText': 'OK',
-      'mimeType': headers?['Content-Type'] ?? 'text/html',
+      'mimeType': contentType?.split(';').first.trim() ?? 'text/html',
       'headers': headers ?? <String, String>{},
       'base64Encoded': true,
       'content': base64Encode(bodyBytes ?? const <int>[]),
