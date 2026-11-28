@@ -263,7 +263,7 @@ class DartLanguageGenerator implements LanguageGenerator {
     } else {
       formatter.add('final page = t.page;');
     }
-    if (setup.harComment != null) formatter.add(setup.harComment!);
+    if (setup.harLine != null) formatter.add(setup.harLine!('page'));
     return formatter.format();
   }
 
@@ -282,7 +282,7 @@ class DartLanguageGenerator implements LanguageGenerator {
     if (setup.deviceLine != null) formatter.add(setup.deviceLine!);
     formatter
         .add('final context = await browser.newContext(${setup.arguments});');
-    if (setup.harComment != null) formatter.add(setup.harComment!);
+    if (setup.harLine != null) formatter.add(setup.harLine!('context'));
     return formatter.format();
   }
 
@@ -344,14 +344,16 @@ class _DartContextSetup {
   /// The `newContext` arguments.
   final String arguments;
 
-  /// Upstream replaces `recordHar` with `routeFromHAR` in the generated code.
-  /// This port has no `routeFromHAR`, so the line says so instead.
-  final String? harComment;
+  /// Upstream replaces `recordHar` with `routeFromHAR` in the generated code:
+  /// the recording wrote the HAR, and the generated code replays it. Given
+  /// the receiver — `page` in the test flavour, `context` in the library one,
+  /// as upstream's JavaScript generator does — it returns the line.
+  final String Function(String receiver)? harLine;
 
   final Map<String, Object?> _rest;
 
   _DartContextSetup._(this.unsupportedComment, this.deviceLine, this.arguments,
-      this.harComment, this._rest);
+      this.harLine, this._rest);
 
   factory _DartContextSetup.from(LanguageGeneratorOptions options) {
     final contextOptions = <String, Object?>{...options.contextOptions};
@@ -379,15 +381,19 @@ class _DartContextSetup {
     final formatted = formatDartContextOptions(rest);
     if (formatted.isNotEmpty) args.add(formatted);
 
-    String? harComment;
+    String Function(String receiver)? harLine;
     if (recordHar != null) {
       final url = recordHar['urlFilter'];
-      harComment = '// This port has no routeFromHAR: the HAR at '
-          '${_quote('${recordHar['path']}')}'
-          '${url is String ? ' (url ${_quote(url)})' : ''} is not replayed.';
+      final path = _quote('${recordHar['path']}');
+      // The url filter is kept in both flavours, as the Java generator does;
+      // upstream's JavaScript library flavour drops it, which replays more
+      // than was recorded.
+      final urlArgument = url is String ? ', url: ${_quote(url)}' : '';
+      harLine =
+          (receiver) => 'await $receiver.routeFromHAR($path$urlArgument);';
     }
     return _DartContextSetup._(
-        unsupportedComment, deviceLine, args.join(', '), harComment, rest);
+        unsupportedComment, deviceLine, args.join(', '), harLine, rest);
   }
 
   /// The `PlaywrightTestOptions` arguments that reproduce this context, or
@@ -472,7 +478,14 @@ String? _formatDartContextOption(String key, Object? value) {
     case 'isMobile':
     case 'hasTouch':
     case 'offline':
+    case 'ignoreHTTPSErrors':
       return value is bool ? '$key: $value' : null;
+    case 'serviceWorkers':
+      return value is String ? 'serviceWorkers: ${_quote(value)}' : null;
+    case 'storageState':
+      // `newContext` takes the path of a saved state as well as the map, so
+      // `--load-storage` stays a path in the generated code, as upstream's.
+      return value is String ? 'storageState: ${_quote(value)}' : null;
     case 'deviceScaleFactor':
       return value is num ? 'deviceScaleFactor: ${_double(value)}' : null;
     case 'geolocation':
@@ -526,6 +539,9 @@ const List<String> _contextOptionOrder = [
   'extraHTTPHeaders',
   'proxy',
   'baseURL',
+  'ignoreHTTPSErrors',
+  'storageState',
+  'serviceWorkers',
 ];
 
 /// The context options this port's `Browser.newContext` understands.
@@ -544,8 +560,8 @@ String formatDartContextOptions(Map<String, Object?> options) {
 
 /// The options [formatDartContextOptions] leaves out, as `key: value`, so the
 /// header can say what the recording ran with instead of dropping it
-/// silently. `ignoreHTTPSErrors`, `serviceWorkers` and `storageState` are the
-/// ones upstream's CLI produces that this port's `newContext` lacks.
+/// silently. Every option upstream's CLI produces has a spelling now; this
+/// is for a map that carries something else, or a value of the wrong shape.
 List<String> unsupportedDartContextOptions(Map<String, Object?> options) => [
       for (final entry in options.entries)
         if (_formatDartContextOption(entry.key, entry.value) == null)

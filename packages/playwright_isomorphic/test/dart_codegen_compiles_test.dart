@@ -53,6 +53,7 @@ List<ActionInContext> _actions() {
         modifiers: 9)),
     at(ClickAction(selector: 'div', clickCount: 2)),
     at(HoverAction(selector: 'internal:text="Hover me"i')),
+    at(ClickAction(selector: 'nav >> internal:chain="internal:role=link"')),
     at(HoverAction(selector: 'span', position: const Point(1, 2))),
     at(CheckAction(selector: 'internal:label="I agree"i')),
     at(UncheckAction(selector: '#news')),
@@ -118,9 +119,10 @@ void main() {
           saveStorage: 'state.json',
         )).text;
 
-    // What `codegen --device ... --proxy-server ... --save-har ...` hands the
-    // generator: a device expanded field by field, options on top of it, an
-    // option this port's newContext lacks and a HAR it cannot replay.
+    // What `codegen --device ... --proxy-server ... --save-har ...
+    // --ignore-https-errors --load-storage ...` hands the generator: a device
+    // expanded field by field, options on top of it, and a HAR that the
+    // generated code replays with routeFromHAR.
     deviceDescriptors.putIfAbsent(
         'iPhone 13',
         () => {
@@ -150,8 +152,14 @@ void main() {
         'locale': 'es',
         'timezoneId': 'Europe/Rome',
         'colorScheme': 'dark',
-        'recordHar': {'path': '/tmp/a.har', 'mode': 'minimal'},
+        'recordHar': {
+          'path': '/tmp/a.har',
+          'mode': 'minimal',
+          'urlFilter': '**/api/**',
+        },
         'serviceWorkers': 'block',
+        'ignoreHTTPSErrors': true,
+        'storageState': 'auth.json',
       },
       deviceName: 'iPhone 13',
       saveStorage: 'state.json',
@@ -180,6 +188,12 @@ void main() {
     };
     expect(sources['generated_rich_library_mode.dart'],
         contains("final device = devices['iPhone 13']!;"));
+    expect(
+        sources['generated_rich_library_mode.dart'],
+        contains(
+            "await context.routeFromHAR('/tmp/a.har', url: '**/api/**');"));
+    expect(sources['generated_rich_test_mode.dart'],
+        contains("await page.routeFromHAR('/tmp/a.har', url: '**/api/**');"));
     expect(sources['generated_fixture_options_test_mode.dart'],
         contains('options: const PlaywrightTestOptions('));
     sources.forEach((name, source) =>
