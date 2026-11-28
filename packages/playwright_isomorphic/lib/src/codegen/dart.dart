@@ -8,6 +8,8 @@
 // `dart_codegen_compiles_test.dart` writes a generated file into a temporary
 // package and runs `dart analyze` over it.
 
+import 'dart:convert';
+
 import '../locator_generators.dart';
 import 'actions.dart';
 import 'javascript.dart' show JavaScriptFormatter;
@@ -205,47 +207,95 @@ class DartLanguageGenerator implements LanguageGenerator {
 
   String _asLocator(String selector) => asLocator(Languages.dart, selector);
 
+  /// How the test flavour gets its page, decided by [generateHeader] and read
+  /// back by [generateFooter] — the generator contract hands the footer only
+  /// the storage path.
+  var _ownTestContext = false;
+
+  /// The `options:` argument of `playwrightTest`, empty when the defaults do.
+  var _testOptionsArgument = '';
+
   @override
   String generateHeader(LanguageGeneratorOptions options) =>
       _isTest ? _generateTestHeader(options) : _generateLibraryHeader(options);
 
-  String _generateTestHeader(LanguageGeneratorOptions options) {
-    final formatter = JavaScriptFormatter();
+  String _imports(LanguageGeneratorOptions options, String package) {
     final storageImports = options.saveStorage != null
         ? "import 'dart:convert';\nimport 'dart:io';\n\n"
         : '';
+    return "${storageImports}import 'package:$package/$package.dart';";
+  }
+
+  /// Upstream's test flavour puts the context options in `test.use()`. The
+  /// Dart equivalent is `PlaywrightTestOptions`, which only carries a few of
+  /// them; when the recording used anything else — a device, a user agent,
+  /// geolocation — the test creates its own context from `t.browser` with the
+  /// same arguments the library flavour passes, and closes it at the end.
+  String _generateTestHeader(LanguageGeneratorOptions options) {
+    final setup = _DartContextSetup.from(options);
+    final fixtureArguments = setup.testOptionsArguments();
+    _ownTestContext = fixtureArguments == null;
+    final testOptions = [
+      // There is no project configuration to pick the engine from, so a
+      // recording made in another browser says which one.
+      if (options.browserName != 'chromium')
+        'browsers: [${_quote(options.browserName)}]',
+      ...?fixtureArguments,
+    ];
+    _testOptionsArgument = testOptions.isEmpty
+        ? ''
+        : ', options: const PlaywrightTestOptions(${testOptions.join(', ')})';
+
+    final formatter = JavaScriptFormatter();
     formatter.add('''
-      ${storageImports}import 'package:playwright_test/playwright_test.dart';
+      ${_imports(options, 'playwright_test')}
 
       void main() {
-        playwrightTest('test', (t) async {
-          final page = t.page;''');
+        playwrightTest('test', (t) async {''');
+    if (setup.unsupportedComment != null) {
+      formatter.add(setup.unsupportedComment!);
+    }
+    if (_ownTestContext) {
+      if (setup.deviceLine != null) formatter.add(setup.deviceLine!);
+      formatter
+        ..add('final context = await t.browser.newContext(${setup.arguments});')
+        ..add('final page = await context.newPage();');
+    } else {
+      formatter.add('final page = t.page;');
+    }
+    if (setup.harComment != null) formatter.add(setup.harComment!);
     return formatter.format();
   }
 
   String _generateLibraryHeader(LanguageGeneratorOptions options) {
+    final setup = _DartContextSetup.from(options);
     final formatter = JavaScriptFormatter();
-    final storageImports = options.saveStorage != null
-        ? "import 'dart:convert';\nimport 'dart:io';\n\n"
-        : '';
     formatter.add('''
-      ${storageImports}import 'package:playwright/playwright.dart';
+      ${_imports(options, 'playwright')}
 
       Future<void> main() async {
         final playwright = await Playwright.create();
-        final browser = await playwright.${options.browserName}.launch(${formatDartLaunchOptions(options.launchOptions)});
-        final context = await browser.newContext(${formatDartContextOptions(options.contextOptions)});''');
+        final browser = await playwright.${options.browserName}.launch(${formatDartLaunchOptions(options.launchOptions)});''');
+    if (setup.unsupportedComment != null) {
+      formatter.add(setup.unsupportedComment!);
+    }
+    if (setup.deviceLine != null) formatter.add(setup.deviceLine!);
+    formatter
+        .add('final context = await browser.newContext(${setup.arguments});');
+    if (setup.harComment != null) formatter.add(setup.harComment!);
     return formatter.format();
   }
 
   @override
   String generateFooter(String? saveStorage) {
     if (_isTest) {
+      final contextName = _ownTestContext ? 'context' : 't.context';
       final storageStateLine = saveStorage != null
           ? '\n    await File(${_quote(saveStorage)}).writeAsString('
-              'jsonEncode(await t.context.storageState()));'
+              'jsonEncode(await $contextName.storageState()));'
           : '';
-      return '$storageStateLine\n  });\n}';
+      final closeLine = _ownTestContext ? '\n    await context.close();' : '';
+      return '$storageStateLine$closeLine\n  }$_testOptionsArgument);\n}';
     }
     final storageStateLine = saveStorage != null
         ? '\n  await File(${_quote(saveStorage)}).writeAsString('
@@ -255,6 +305,109 @@ class DartLanguageGenerator implements LanguageGenerator {
         '  await context.close();\n'
         '  await browser.close();\n'
         '}';
+  }
+}
+
+/// The device fields `devices[name]` carries, in the order they are passed.
+const List<String> _deviceFields = [
+  'viewport',
+  'userAgent',
+  'deviceScaleFactor',
+  'isMobile',
+  'hasTouch',
+];
+
+/// The keys `PlaywrightTestOptions` of `package:playwright_test` takes.
+const Set<String> _testOptionKeys = {
+  'viewport',
+  'locale',
+  'timezoneId',
+  'colorScheme',
+  'hasTouch',
+  'baseURL',
+};
+
+/// What the header needs to recreate the context the recording ran in.
+///
+/// Upstream spreads the device into the options object
+/// (`...devices['iPhone 13']`). Dart has no spread for named arguments, so
+/// the device is bound to a local and its fields are passed one by one; an
+/// option the user set on top of the device replaces the field, exactly as a
+/// later key wins in the JavaScript spread.
+class _DartContextSetup {
+  /// A comment naming the options that have no Dart spelling, if any.
+  final String? unsupportedComment;
+
+  /// The local the device descriptor is bound to, if there is a device.
+  final String? deviceLine;
+
+  /// The `newContext` arguments.
+  final String arguments;
+
+  /// Upstream replaces `recordHar` with `routeFromHAR` in the generated code.
+  /// This port has no `routeFromHAR`, so the line says so instead.
+  final String? harComment;
+
+  final Map<String, Object?> _rest;
+
+  _DartContextSetup._(this.unsupportedComment, this.deviceLine, this.arguments,
+      this.harComment, this._rest);
+
+  factory _DartContextSetup.from(LanguageGeneratorOptions options) {
+    final contextOptions = <String, Object?>{...options.contextOptions};
+    final recordHar = contextOptions.remove('recordHar') as Map?;
+    final deviceName = options.deviceName;
+    final device = deviceName != null ? deviceDescriptors[deviceName] : null;
+    final rest = device == null
+        ? contextOptions
+        : sanitizeDeviceOptions(device, contextOptions);
+    rest.remove('defaultBrowserType');
+
+    final unsupported = unsupportedDartContextOptions(rest);
+    final unsupportedComment = unsupported.isEmpty
+        ? null
+        : "// Not supported by this port's newContext: "
+            '${unsupported.join(', ')}';
+    final args = <String>[];
+    String? deviceLine;
+    if (device != null) {
+      deviceLine = 'final device = devices[${_quote(deviceName!)}]!;';
+      for (final field in _deviceFields) {
+        if (!rest.containsKey(field)) args.add('$field: device.$field');
+      }
+    }
+    final formatted = formatDartContextOptions(rest);
+    if (formatted.isNotEmpty) args.add(formatted);
+
+    String? harComment;
+    if (recordHar != null) {
+      final url = recordHar['urlFilter'];
+      harComment = '// This port has no routeFromHAR: the HAR at '
+          '${_quote('${recordHar['path']}')}'
+          '${url is String ? ' (url ${_quote(url)})' : ''} is not replayed.';
+    }
+    return _DartContextSetup._(
+        unsupportedComment, deviceLine, args.join(', '), harComment, rest);
+  }
+
+  /// The `PlaywrightTestOptions` arguments that reproduce this context, or
+  /// null when the test has to create the context itself.
+  ///
+  /// An option with no Dart spelling at all does not force a context of the
+  /// test's own: `newContext` would leave it out too, and the comment names
+  /// it either way.
+  List<String>? testOptionsArguments() {
+    if (deviceLine != null) return null;
+    final supported = {
+      for (final entry in _rest.entries)
+        if (_formatDartContextOption(entry.key, entry.value) != null)
+          entry.key: entry.value,
+    };
+    if (supported.keys.any((key) => !_testOptionKeys.contains(key))) {
+      return null;
+    }
+    final formatted = formatDartContextOptions(supported);
+    return formatted.isEmpty ? const [] : [formatted];
   }
 }
 
@@ -269,6 +422,18 @@ String _double(num value) => value is int ? '$value.0' : '$value';
 
 String _stringList(List<String> values) => '[${values.map(_quote).join(', ')}]';
 
+/// This port's `ProxySettings` is a record, so every field is spelled out,
+/// the absent ones as `null`.
+String? _proxy(Object? value) {
+  if (value is! Map || value['server'] is! String) return null;
+  final args = ['server: ${_quote(value['server'] as String)}'];
+  for (final key in const ['bypass', 'username', 'password']) {
+    final field = value[key];
+    args.add('$key: ${field is String ? _quote(field) : 'null'}');
+  }
+  return '(${args.join(', ')})';
+}
+
 /// The launch options this port's `BrowserType.launch` understands.
 ///
 /// The recorder sends a JSON-ish map; only the keys the Dart API has are
@@ -282,49 +447,110 @@ String formatDartLaunchOptions(Map<String, Object?> options) {
   if (options['executablePath'] is String) {
     args.add('executablePath: ${_quote(options['executablePath'] as String)}');
   }
+  final proxy = _proxy(options['proxy']);
+  if (proxy != null) args.add('proxy: $proxy');
   return args.join(', ');
 }
 
+/// Formats one context option as a `Browser.newContext` argument, or returns
+/// null when this port's `newContext` has no way to say it.
+String? _formatDartContextOption(String key, Object? value) {
+  switch (key) {
+    case 'viewport':
+      if (value is! Map) return null;
+      return 'viewport: (width: ${value['width']}, height: ${value['height']})';
+    case 'userAgent':
+    case 'locale':
+    case 'timezoneId':
+    case 'colorScheme':
+    case 'reducedMotion':
+    case 'forcedColors':
+    case 'downloadsPath':
+    case 'baseURL':
+      return value is String ? '$key: ${_quote(value)}' : null;
+    case 'acceptDownloads':
+    case 'isMobile':
+    case 'hasTouch':
+    case 'offline':
+      return value is bool ? '$key: $value' : null;
+    case 'deviceScaleFactor':
+      return value is num ? 'deviceScaleFactor: ${_double(value)}' : null;
+    case 'geolocation':
+      if (value is! Map) return null;
+      return 'geolocation: (latitude: '
+          '${_double(value['latitude'] as num)}, longitude: '
+          '${_double(value['longitude'] as num)}, accuracy: '
+          '${_double((value['accuracy'] as num?) ?? 0)})';
+    case 'permissions':
+      return value is List
+          ? 'permissions: ${_stringList(value.cast<String>())}'
+          : null;
+    case 'httpCredentials':
+      if (value is! Map) return null;
+      final origin = value['origin'];
+      return 'httpCredentials: (username: '
+          '${_quote('${value['username']}')}, password: '
+          '${_quote('${value['password']}')}, origin: '
+          '${origin is String ? _quote(origin) : 'null'})';
+    case 'extraHTTPHeaders':
+      if (value is! Map) return null;
+      final entries = value.entries
+          .map((e) => '${_quote('${e.key}')}: ${_quote('${e.value}')}')
+          .join(', ');
+      return 'extraHTTPHeaders: {$entries}';
+    case 'proxy':
+      final proxy = _proxy(value);
+      return proxy == null ? null : 'proxy: $proxy';
+  }
+  return null;
+}
+
+/// The order the arguments are printed in.
+const List<String> _contextOptionOrder = [
+  'viewport',
+  'userAgent',
+  'locale',
+  'timezoneId',
+  'colorScheme',
+  'reducedMotion',
+  'forcedColors',
+  'acceptDownloads',
+  'downloadsPath',
+  'isMobile',
+  'hasTouch',
+  'offline',
+  'deviceScaleFactor',
+  'geolocation',
+  'permissions',
+  'httpCredentials',
+  'extraHTTPHeaders',
+  'proxy',
+  'baseURL',
+];
+
 /// The context options this port's `Browser.newContext` understands.
+///
+/// Options it does not are left out, because an unknown named argument would
+/// not compile; [unsupportedDartContextOptions] names them.
 String formatDartContextOptions(Map<String, Object?> options) {
   final args = <String>[];
-  final viewport = options['viewport'] as Map?;
-  if (viewport != null) {
-    args.add('viewport: (width: ${viewport['width']}, '
-        'height: ${viewport['height']})');
-  }
-  for (final key in const [
-    'userAgent',
-    'locale',
-    'timezoneId',
-    'colorScheme'
-  ]) {
-    final value = options[key];
-    if (value is String) args.add('$key: ${_quote(value)}');
-  }
-  for (final key in const [
-    'acceptDownloads',
-    'isMobile',
-    'hasTouch',
-    'offline'
-  ]) {
-    final value = options[key];
-    if (value is bool) args.add('$key: $value');
-  }
-  final deviceScaleFactor = options['deviceScaleFactor'];
-  if (deviceScaleFactor is num) {
-    args.add('deviceScaleFactor: ${_double(deviceScaleFactor)}');
-  }
-  final geolocation = options['geolocation'] as Map?;
-  if (geolocation != null) {
-    args.add('geolocation: (latitude: '
-        '${_double(geolocation['latitude'] as num)}, longitude: '
-        '${_double(geolocation['longitude'] as num)}, accuracy: '
-        '${_double((geolocation['accuracy'] as num?) ?? 0)})');
-  }
-  final permissions = options['permissions'];
-  if (permissions is List) {
-    args.add('permissions: ${_stringList(permissions.cast<String>())}');
+  for (final key in _contextOptionOrder) {
+    if (!options.containsKey(key)) continue;
+    final formatted = _formatDartContextOption(key, options[key]);
+    if (formatted != null) args.add(formatted);
   }
   return args.join(', ');
 }
+
+/// The options [formatDartContextOptions] leaves out, as `key: value`, so the
+/// header can say what the recording ran with instead of dropping it
+/// silently. `ignoreHTTPSErrors`, `serviceWorkers` and `storageState` are the
+/// ones upstream's CLI produces that this port's `newContext` lacks.
+List<String> unsupportedDartContextOptions(Map<String, Object?> options) => [
+      for (final entry in options.entries)
+        if (_formatDartContextOption(entry.key, entry.value) == null)
+          '${entry.key}: ${_formatUnsupported(entry.value)}',
+    ];
+
+String _formatUnsupported(Object? value) =>
+    value is String ? _quote(value) : jsonEncode(value);

@@ -11,6 +11,7 @@ import 'dart:async';
 
 import 'package:playwright_isomorphic/playwright_isomorphic.dart';
 
+import 'device_descriptors.dart';
 import 'recorder.dart';
 import 'recorder_utils.dart';
 import 'throttled_file.dart';
@@ -73,6 +74,8 @@ class RecorderCollection {
     this.outputFile,
   })  : generator = generatorById(generatorId),
         _incrementalGenerator = generatorById(generatorId) {
+    // So that `options.deviceName` is expanded as `devices[...]`.
+    installDeviceDescriptors();
     _subscriptions.add(recorder.onAction.listen(_onActionAdded));
     _subscriptions.add(recorder.onSignal.listen(_onSignalAdded));
   }
