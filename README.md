@@ -82,11 +82,14 @@ dart analyze packages
 dart test packages/playwright/test packages/playwright_core/test packages/playwright_mcp/test packages/playwright_test/test packages/playwright_isomorphic/test packages/playwright_trace_viewer/test packages/playwright_trace_viewer_ui/test --timeout 180s
 ```
 
-Test an unpacked Chromium extension:
+Load an unpacked Chromium extension:
 
-```bash
-dart run examples/extension_smoke.dart path/to/extension
-dart run examples/web_canvas_smoke.dart http://localhost:8787 captura.png
+```dart
+final context = await playwright.chromium.launchPersistentContext(
+  '/tmp/profile',
+  headless: false,
+  extensionPaths: ['path/to/extension'],
+);
 ```
 
 The Chromium launcher exposes `ignoreDefaultArgs`, `executablePath`,
