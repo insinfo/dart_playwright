@@ -65,16 +65,22 @@ class Win32Process {
     // Closing a handle twice is undefined behaviour, and `kill` is reached
     // from both the transport's explicit close and its end-of-pipe handler.
     if (_killed) return;
+    // Read before `_killed` is set: [isAlive] answers false once it is.
+    final alive = isAlive;
     _killed = true;
     BrowserProcessRegistry.unregister(processId);
-    // Terminate first: the browser's death breaks the inspector pipe, which
-    // is what releases the reader isolate blocked in ReadFile. Closing that
-    // handle while a thread is still blocked on it never unblocks it, and a
-    // stuck isolate keeps the whole Dart VM from exiting.
-    TerminateProcess(processHandle, 0);
     // TerminateProcess reaches only the browser process itself; its renderer
-    // and GPU children stay alive and orphaned. taskkill /T walks the tree.
-    killProcessTree(processId);
+    // and GPU children stay alive and orphaned. taskkill /T walks the tree,
+    // but only from a parent that is still running -- it finds the children
+    // through the parent -- so it goes first, and it takes the parent down
+    // with them.
+    if (alive) killProcessTree(processId);
+    // Then the parent for certain (taskkill may be missing): the browser's
+    // death breaks the inspector pipe, which is what releases the reader
+    // isolate blocked in ReadFile. Closing that handle while a thread is
+    // still blocked on it never unblocks it, and a stuck isolate keeps the
+    // whole Dart VM from exiting.
+    TerminateProcess(processHandle, 0);
     CloseHandle(processHandle);
     CloseHandle(threadHandle);
     CloseHandle(jugglerWriteHandle);
