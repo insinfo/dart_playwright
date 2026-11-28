@@ -72,6 +72,27 @@ Future<dynamic> frameEvalOnSelector(Frame frame, String selector, String fn,
       arg: arg);
 }
 
+/// Stand-in for upstream's `elementHandle.$$eval(selector, fn)`, which this
+/// port does not have (API ausente: ElementHandle.$/$$/$eval/$$eval).
+///
+/// It runs the port's own selector engine scoped to the handle, which is what
+/// the missing API would do, so the specs about selector scoping still test
+/// the engine. [root] maps the handle to the query root, for upstream's
+/// handles to shadow roots.
+Future<dynamic> handleEvalAll(ElementHandle handle, String selector, String fn,
+    {String root = 'h => h'}) {
+  final parts = jsonEncode(Selectors.parse(selector).parts);
+  return handle.evaluate('(h) => { const r = ($root)(h); '
+      'return ($fn)(window.__pwDart.queryAll($parts, r)); }');
+}
+
+/// Stand-in for `elementHandle.$eval(selector, fn)`; null when nothing
+/// matches (upstream throws, and `elementHandle.$` returns null).
+Future<dynamic> handleEval(ElementHandle handle, String selector, String fn,
+        {String root = 'h => h'}) =>
+    handleEvalAll(handle, selector,
+        '(els) => els.length ? ($fn)(els[0]) : null', root: root);
+
 /// Upstream's `frame.$$eval(selector, fn, arg)`.
 Future<dynamic> frameEvalOnSelectorAll(Frame frame, String selector, String fn,
         [Object? arg]) =>
