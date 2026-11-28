@@ -33,3 +33,6 @@ packages/playwright_test/test/fixtures/web_app/main.dart.js.*
 
 # Diretorios de TEMP privados das execucoes de teste.
 .tmptest*/
+
+# Worktrees dos agentes do Claude Code.
+.claude/worktrees/
