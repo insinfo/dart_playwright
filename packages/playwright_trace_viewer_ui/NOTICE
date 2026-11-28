@@ -1,0 +1,78 @@
+Playwright for Dart
+Copyright (c) 2025 Isaque Neves
+
+This product is part of a derivative work of Playwright
+(https://github.com/microsoft/playwright), Copyright (c) Microsoft
+Corporation, licensed under the Apache License, Version 2.0.
+
+This is an independent reimplementation in Dart. It is not produced,
+endorsed, or supported by Microsoft Corporation.
+
+"Playwright" is a trademark of Microsoft Corporation. The Apache License,
+Version 2.0 does not grant permission to use it; this project uses the name
+only to describe what it is compatible with.
+--------------------------------------------------------------------------
+Files in this package derived from the upstream sources, and modified
+--------------------------------------------------------------------------
+
+The upstream trace viewer is a React application. This port renders the same
+panels with plain DOM code compiled by dart2js (lib/src/ui/dom.dart), so each
+file below follows its upstream counterpart's behaviour and markup rather
+than its code line by line.
+
+lib/src/ui/workbench.dart
+    Port of packages/trace-viewer/src/ui/workbench.tsx.
+
+lib/src/ui/action_list.dart
+    Port of packages/trace-viewer/src/ui/actionList.tsx.
+
+lib/src/ui/timeline.dart
+    Port of packages/trace-viewer/src/ui/timeline.tsx and filmStrip.tsx.
+
+lib/src/ui/snapshot_tab.dart
+    Port of packages/trace-viewer/src/ui/snapshotTab.tsx and browserFrame.tsx.
+
+lib/src/ui/source_tab.dart
+    Port of packages/trace-viewer/src/ui/sourceTab.tsx and stackTrace.tsx.
+
+lib/src/ui/network_tab.dart
+    Port of packages/trace-viewer/src/ui/networkTab.tsx, networkFilters.tsx
+    and networkResourceDetails.tsx.
+
+lib/src/ui/tabs.dart
+    Port of packages/trace-viewer/src/ui/callTab.tsx, logTab.tsx,
+    errorsTab.tsx, consoleTab.tsx, metadataView.tsx and attachmentsTab.tsx.
+
+lib/src/ui/playback_control.dart and lib/src/ui/playback_math.dart
+    Port of packages/trace-viewer/src/ui/playbackControl.tsx, with the time
+    arithmetic split into its own file so it can be tested without a DOM.
+
+lib/src/ui/components.dart
+    Port of packages/web/src/components/splitView.tsx, tabbedPane.tsx,
+    listView.tsx, treeView.tsx, gridView.tsx and expandable.tsx.
+
+lib/src/ui/format.dart
+    Port of packages/isomorphic/formatUtils.ts.
+
+lib/src/wire.dart and lib/src/server/trace_viewer_server.dart
+    Port of the request handling of packages/trace-viewer/src/sw/main.ts.
+    Upstream answers inside a service worker; here the same routes are also
+    served by an HttpServer of dart:io.
+
+web/viewer.css
+    Derived from packages/web/src/common.css and the stylesheets of the
+    upstream trace viewer components.
+
+--------------------------------------------------------------------------
+Third-party components
+--------------------------------------------------------------------------
+
+lib/src/third_party/devtools.dart
+    Port of packages/trace-viewer/src/third_party/devtools.ts, which is
+    Copyright 2014 The Chromium Authors, with modifications copyright
+    Microsoft Corporation, under the BSD 3-Clause license reproduced at the
+    top of that file.
+
+web/third_party/vscode/codicon.css, codicon.ttf and colors.css
+    From Visual Studio Code, Copyright (c) Microsoft Corporation, under the
+    MIT License (web/third_party/vscode/LICENSE.txt).
