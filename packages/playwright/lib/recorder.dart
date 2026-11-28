@@ -33,6 +33,8 @@ export 'package:playwright_isomorphic/playwright_isomorphic.dart'
         generateCode,
         languageSet;
 
+export 'src/recorder/device_descriptors.dart'
+    show deviceDescriptorToJson, installDeviceDescriptors;
 export 'src/recorder/recorder.dart' show Recorder, performClick;
 export 'src/recorder/recorder_app.dart'
     show
