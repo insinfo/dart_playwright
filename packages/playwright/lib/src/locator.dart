@@ -638,6 +638,9 @@ class LocatorImpl extends Locator {
       throw StrictModeViolation(map['message']?.toString() ??
           'strict mode violation: ${_selector.description}');
     }
+    if (map != null && map['error'] == 'fatal') {
+      throw _ActionError(map['message']?.toString() ?? 'action failed');
+    }
     return whenMissing;
   }
 
@@ -989,13 +992,18 @@ class LocatorImpl extends Locator {
           return left.isNegative ? Duration.zero : left;
         }
 
+        // Upstream's ElementHandle._setChecked: read the state, refuse to
+        // uncheck a radio, click, and check that the click took.
         final current = await _run(
-            'return window.__pwDart.elementState(el, "checked").matches;',
-            states: _clickStates,
+            'return window.__pwDart.elementState(el, "checked");',
             timeout: remaining(),
-            strict: strict,
-            force: force);
-        if (current == checked) return;
+            strict: strict) as Map;
+        if (current['matches'] == checked) return;
+        if (!checked && current['isRadio'] == true) {
+          throw _ActionError('Cannot uncheck radio button. Radio buttons can '
+              'only be unchecked by selecting another radio button in the '
+              'same group.');
+        }
         await click(timeout: remaining(), strict: strict, force: force);
         final after = await _run(
             'return window.__pwDart.elementState(el, "checked").matches;',
@@ -1004,8 +1012,7 @@ class LocatorImpl extends Locator {
             strict: strict,
             force: force);
         if (after != checked) {
-          throw StateError(
-              'Clicking the element did not change its checked state');
+          throw _ActionError('Clicking the checkbox did not change its state');
         }
       });
 

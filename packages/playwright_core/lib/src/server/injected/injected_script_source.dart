@@ -411,7 +411,7 @@ function elementState(node, state) {
     const disabled = getAriaDisabled(element);
     const readonly = getReadonly(element);
     if (readonly === 'error')
-      throw new Error('Element is not an <input>, <textarea>, <select> or [contenteditable] and does not have a role allowing [aria-readonly]');
+      throw fatalError('Element is not an <input>, <textarea>, <select> or [contenteditable] and does not have a role allowing [aria-readonly]');
     return {
       matches: !disabled && !readonly,
       received: disabled ? 'disabled' : (readonly ? 'readOnly' : 'editable'),
@@ -422,14 +422,15 @@ function elementState(node, state) {
     const need = state === 'checked';
     const checked = getCheckedWithoutMixed(element);
     if (checked === 'error')
-      throw new Error('Not a checkbox or radio button');
-    return { matches: need === checked, received: checked ? 'checked' : 'unchecked' };
+      throw fatalError('Not a checkbox or radio button');
+    const isRadio = element.nodeName === 'INPUT' && element.type === 'radio';
+    return { matches: need === checked, received: checked ? 'checked' : 'unchecked', isRadio };
   }
 
   if (state === 'indeterminate') {
     const checked = getCheckedAllowMixed(element);
     if (checked === 'error')
-      throw new Error('Not a checkbox or radio button');
+      throw fatalError('Not a checkbox or radio button');
     return {
       matches: checked === 'mixed',
       received: checked === true ? 'checked' : (checked === false ? 'unchecked' : 'mixed'),
