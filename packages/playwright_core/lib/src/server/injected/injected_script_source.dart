@@ -643,8 +643,14 @@ function clickablePoint(element, position) {
     const top = Math.max(r.top, 0);
     const right = Math.min(r.right, viewport.width);
     const bottom = Math.min(r.bottom, viewport.height);
-    if ((right - left) * (bottom - top) > 0.99)
-      return { x: (left + right) / 2, y: (top + bottom) / 2 };
+    if ((right - left) * (bottom - top) > 0.99) {
+      // Firefox takes integer coordinates and floors them: the centre of a
+      // 1px box at 20.23 would land at 20, outside. As upstream's
+      // findIntegerPointInsideQuad, nudge onto an integer inside the box when
+      // the floor would fall out (wide boxes keep their exact centre).
+      const inside = (c, lo, hi) => Math.floor(c) >= lo ? c : (Math.ceil(lo) < hi ? Math.ceil(lo) : c);
+      return { x: inside((left + right) / 2, left, right), y: inside((top + bottom) / 2, top, bottom) };
+    }
   }
   // A box with no area that still sits inside the viewport (a zero-sized
   // input) is aimed at directly; one outside of it is not reachable.

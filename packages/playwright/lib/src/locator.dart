@@ -803,7 +803,8 @@ class LocatorImpl extends Locator {
           final value = _unwrap(await resolved.frame.evaluateInjected('''
             () => window.__pwDart.run(${jsonEncode(resolved.parts)}, $strict,
                 ${jsonEncode(states)},
-                (el) => window.__pwDart.fill(el, ${jsonEncode(text)}))
+                (el) => { ($_markTargetJs)(el);
+                  return window.__pwDart.fill(el, ${jsonEncode(text)}); })
           '''));
           if (value == 'error:notconnected') {
             throw _NotResolved('element is not attached to the DOM');
