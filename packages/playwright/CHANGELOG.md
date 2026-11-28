@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Page.url() e sincrona
+
+- **Breaking:** `Page.url()` returns `String`, not `Future<String>`, as
+  upstream's `page.url()`. It reads the URL the main frame tracks instead of
+  evaluating `window.location.href` in the page, so a call left pending while
+  the page closed no longer surfaces later as an unhandled "User initiated
+  close". Existing `await page.url()` still compiles.
+
 ### Browser, BrowserType
 
 - `browser.newPage(...)`: a page in a context of its own, closed with the
