@@ -9,7 +9,7 @@ import 'package:playwright_core/src/server/core_element_handle.dart';
 import 'package:playwright_core/src/server/core_page.dart';
 import 'package:playwright_core/src/server/selectors.dart';
 import 'package:playwright_isomorphic/playwright_isomorphic.dart'
-    show asLocator, Languages;
+    show asLocator, asLocatorDescription, locatorCustomDescription, Languages;
 
 import 'element_handle.dart';
 import 'instrumented.dart';
@@ -53,6 +53,16 @@ class StrictModeViolation extends PlaywrightException {
 /// Mirrors upstream's `InvalidSelectorError`: a malformed selector is a bug in
 /// the test, so it is reported at once instead of being retried until the
 /// locator times out.
+/// The element was found but the call cannot apply to it: `inputValue` on a
+/// `<div>`, `isChecked` on something that is not a checkbox, or a page
+/// function that threw. Waiting cannot fix it, so it is not retried.
+class ElementError extends PlaywrightException {
+  ElementError(super.message);
+
+  @override
+  String toString() => 'Error: $message';
+}
+
 class InvalidSelectorError extends PlaywrightException {
   InvalidSelectorError(super.message);
   @override
@@ -288,6 +298,19 @@ abstract class Locator with LocatorFactory {
 
   /// The individual matches, as one locator each.
   Future<List<Locator>> all();
+
+  /// The same locator, labelled with [description] in traces, error
+  /// messages and [toString].
+  Locator describe(String description);
+
+  /// The label set by [describe], or null.
+  String? description();
+
+  /// The `textContent` of every match, without waiting.
+  Future<List<String>> allTextContents();
+
+  /// The `innerText` of every match, without waiting.
+  Future<List<String>> allInnerTexts();
 
   // ---------------------------------------------------------------- actions
 
@@ -538,7 +561,8 @@ class LocatorImpl extends Locator {
       LocatorImpl(_frame, _selector.append(parts));
 
   @override
-  String toString() => "Locator('${_selector.description}')";
+  String toString() =>
+      asLocatorDescription(Languages.javascript, _selector.description);
 
   // ------------------------------------------------------------ composition
 
@@ -598,6 +622,26 @@ class LocatorImpl extends Locator {
   Future<List<Locator>> all() async {
     final total = await count();
     return [for (var i = 0; i < total; i++) nth(i)];
+  }
+
+  @override
+  Locator describe(String description) => byParts([
+        {'engine': 'describe', 'description': jsonEncode(description)}
+      ]);
+
+  @override
+  String? description() => locatorCustomDescription(_selector.description);
+
+  @override
+  Future<List<String>> allTextContents() async {
+    final texts = await evaluateAll('els => els.map(e => e.textContent || "")');
+    return [for (final text in texts as List) '$text'];
+  }
+
+  @override
+  Future<List<String>> allInnerTexts() async {
+    final texts = await evaluateAll('els => els.map(e => e.innerText)');
+    return [for (final text in texts as List) '$text'];
   }
 
   // ------------------------------------------------------------- internals
@@ -689,6 +733,9 @@ class LocatorImpl extends Locator {
       } on InvalidSelectorError {
         // Neither is a selector that does not parse: waiting cannot fix it.
         rethrow;
+      } on ElementError {
+        // Nor an element that is the wrong kind for the call.
+        rethrow;
       } on _NotResolved catch (error) {
         lastReason = error.reason;
       } catch (error) {
@@ -697,9 +744,12 @@ class LocatorImpl extends Locator {
         lastReason = error;
       }
       if (!DateTime.now().isBefore(deadline)) {
+        // Upstream's shape: the timeout, then the call log.
         throw TimeoutException(
-            'Timeout ${timeout.inMilliseconds}ms exceeded waiting for '
-            '${_selector.description}: $lastReason',
+            'Timeout ${timeout.inMilliseconds}ms exceeded.\n'
+            'Call log:\n'
+            '  - waiting for $this\n'
+            '  - $lastReason',
             timeout: timeout);
       }
       await Future<void>.delayed(const Duration(milliseconds: 50));
@@ -737,6 +787,8 @@ class LocatorImpl extends Locator {
             'strict mode violation: ${_selector.description}');
       case 'notfound':
         throw _NotResolved('element not found');
+      case 'fatal':
+        throw ElementError('${map['message']}');
       case 'state':
         final state = '${map['state']}';
         // The hit-target check reports what is in the way, so the timeout can
@@ -781,6 +833,9 @@ class LocatorImpl extends Locator {
     if (map != null && map['error'] == 'strict') {
       throw StrictModeViolation(map['message']?.toString() ??
           'strict mode violation: ${_selector.description}');
+    }
+    if (map != null && map['error'] == 'fatal') {
+      throw ElementError('${map['message']}');
     }
     return whenMissing;
   }
@@ -1265,8 +1320,12 @@ class LocatorImpl extends Locator {
   @override
   Future<String> innerText({Duration? timeout, bool strict = true}) =>
       _call('innerText', {'selector': _selector.description}, () async {
-        final result = await _run('return el.innerText;',
-            timeout: timeout, strict: strict);
+        final result = await _run(
+            "if (el.namespaceURI !== 'http://www.w3.org/1999/xhtml') "
+            "throw new Error('Node is not an HTMLElement'); "
+            'return el.innerText;',
+            timeout: timeout,
+            strict: strict);
         return result?.toString() ?? '';
       });
 
@@ -1282,7 +1341,11 @@ class LocatorImpl extends Locator {
   Future<String> inputValue({Duration? timeout, bool strict = true}) =>
       _call('inputValue', {'selector': _selector.description}, () async {
         final result = await _run(
-            "const t = window.__pwDart.retarget(el, 'follow-label'); return t.value;",
+            "const t = window.__pwDart.retarget(el, 'follow-label'); "
+            "if (!t || t.nodeType !== 1 || (t.nodeName !== 'INPUT' && "
+            "t.nodeName !== 'TEXTAREA' && t.nodeName !== 'SELECT')) "
+            "throw new Error('Node is not an <input>, <textarea> or <select> element'); "
+            "return t.value;",
             timeout: timeout,
             strict: strict);
         return result?.toString() ?? '';
@@ -1341,13 +1404,10 @@ class LocatorImpl extends Locator {
   @override
   Future<bool> isEditable({Duration? timeout, bool strict = true}) =>
       _call('isEditable', {'selector': _selector.description}, () async {
-        final result = await _run('''
-        try {
-          return window.__pwDart.elementState(el, "editable").matches;
-        } catch (e) {
-          return false;
-        }
-      ''', timeout: timeout, strict: strict);
+        final result = await _run(
+            'return window.__pwDart.elementState(el, "editable").matches;',
+            timeout: timeout,
+            strict: strict);
         return result == true;
       });
 

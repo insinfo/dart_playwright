@@ -1318,12 +1318,19 @@ window.__pwDart = {
     }
     if (!element)
       return { error: 'notfound' };
-    if (states && states.length) {
-      const missing = checkStates(element, states, options);
-      if (missing)
-        return { error: 'state', state: missing };
+    // An exception past this point is about the element itself (wrong kind
+    // of node, a page function that threw): upstream fails the call at once
+    // instead of retrying, and so does the Dart side on `fatal`.
+    try {
+      if (states && states.length) {
+        const missing = checkStates(element, states, options);
+        if (missing)
+          return { error: 'state', state: missing };
+      }
+      return { ok: true, value: body(element) };
+    } catch (e) {
+      return { error: 'fatal', message: (e && e.message !== undefined) ? e.message : String(e) };
     }
-    return { ok: true, value: body(element) };
   },
 
   describe: describeSelector,
