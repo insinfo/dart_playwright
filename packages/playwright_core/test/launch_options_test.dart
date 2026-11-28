@@ -220,4 +220,27 @@ void main() {
       expect(options['bypass'], ['a.com', 'b.com']);
     });
   });
+
+  // macOS refuses ~/Library/Application Support/Firefox to the Playwright
+  // build, and without an app data root Firefox never reaches the profile.
+  group('[firefox] environment', () {
+    test('on macOS the app data root moves out of Application Support', () {
+      final env = firefox.amendEnvironment({'FOO': 'bar'}, isMacOS: true)!;
+      expect(env['FOO'], 'bar');
+      expect(env['MOZ_APP_DATA'], isNotNull);
+      expect(env['MOZ_APP_DATA'], isNot(contains('Application Support')));
+    });
+
+    test('a MOZ_APP_DATA the caller chose is kept', () {
+      final env =
+          firefox.amendEnvironment({'MOZ_APP_DATA': '/mine'}, isMacOS: true)!;
+      expect(env['MOZ_APP_DATA'], '/mine');
+    });
+
+    test('elsewhere the environment is passed through untouched', () {
+      expect(firefox.amendEnvironment(null, isMacOS: false), isNull);
+      final env = {'FOO': 'bar'};
+      expect(firefox.amendEnvironment(env, isMacOS: false), same(env));
+    });
+  });
 }
