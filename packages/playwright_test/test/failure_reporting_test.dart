@@ -23,7 +23,7 @@ void main() {
     try {
       final resultado = await Process.run(
         Platform.resolvedExecutable,
-        ['test', filho, '--concurrency=1', '-r', 'expanded'],
+        ['test', filho, '--concurrency=1', '-r', 'expanded', '--no-color'],
         workingDirectory: pacote.path,
         environment: {'PW_DART_MARCADORES': marcadores.path},
       );

@@ -119,7 +119,8 @@ Future<void> main(List<String> args) async {
 
   _say('DETAIL heading: ${detail['heading']}');
   for (final error in detail['errors'] as List) {
-    _say('DETAIL error: ${_oneLine('$error')}');
+    // Inteiro: a pilha vem depois da mensagem, e e ela que o teste confere.
+    _say('DETAIL error: ${_oneLine('$error', max: null)}');
   }
   for (final step in detail['steps'] as List) {
     _say('DETAIL step: $step');
@@ -174,8 +175,7 @@ Future<void> main(List<String> args) async {
       final row = step as Map;
       final extra =
           row['attachment'] == null ? '' : '  [+ ${row['attachment']}]';
-      stdout
-          .writeln('  ${'  ' * (row['depth'] as int)}- ${row['title']}$extra');
+      _say('  ${'  ' * (row['depth'] as int)}- ${row['title']}$extra');
     }
     if (steps.isEmpty) problems.add('the test "$withSteps" showed no step');
   } else {
@@ -195,11 +195,13 @@ Future<void> main(List<String> args) async {
   if (problems.isNotEmpty) exit(1);
 }
 
-String _oneLine(String text) {
+String _oneLine(String text, {int? max = 160}) {
   final flat = const LineSplitter()
       .convert(text)
       .map((line) => line.trim())
       .where((line) => line.isNotEmpty)
       .join(' / ');
-  return flat.length > 160 ? '${flat.substring(0, 160)}...' : flat;
+  return max != null && flat.length > max
+      ? '${flat.substring(0, max)}...'
+      : flat;
 }

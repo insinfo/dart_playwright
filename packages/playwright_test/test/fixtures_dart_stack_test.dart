@@ -24,6 +24,7 @@ void main() {
         'test/fixtures/falha_traduzida.dart',
         '--concurrency=1',
         '--reporter=expanded',
+        '--no-color',
       ],
       // A suite de fixture e nomeada relativamente, e um processo filho herda
       // o diretorio de quem o lancou -- que so era este pacote quando o
