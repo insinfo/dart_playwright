@@ -67,6 +67,12 @@ class WkPage extends EventEmitter
     });
     session.on('Page.frameNavigated', (params) {
       final frame = params['frame'] as Map<String, dynamic>;
+      // The document changed: the old context is gone (and never answers what
+      // was pending in it), and an evaluate issued from a framenavigated
+      // listener has to wait for the new one instead of landing in the old.
+      final previous = _contexts.contextFor(frame['id'] as String);
+      if (previous is WkExecutionContext) previous.markDestroyed();
+      _contexts.frameDetached(frame['id'] as String);
       // See the same call in cr_page: only the top document may clear it.
       if (frame['parentId'] == null) clearWebSockets();
       frameManager.frameNavigated(
