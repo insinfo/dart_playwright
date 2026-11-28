@@ -84,10 +84,26 @@ void main() {
         });
 
         /// O codigo das acoes gravadas, sem o cabecalho nem o rodape.
+        // O sinal da acao chega da pagina por binding, assincrono em relacao
+        // ao `click` que o disparou: uma espera fixa perdia a corrida de vez
+        // em quando. Le ate a lista parar de mudar por meio segundo.
         Future<List<String>> recordedActions() async {
-          recorder.flushPendingActions();
-          await Future<void>.delayed(const Duration(milliseconds: 100));
-          return collection.generate().actionTexts;
+          final deadline = DateTime.now().add(const Duration(seconds: 5));
+          var last = <String>[];
+          var stableSince = DateTime.now();
+          while (true) {
+            recorder.flushPendingActions();
+            await Future<void>.delayed(const Duration(milliseconds: 50));
+            final now = collection.generate().actionTexts;
+            if (now.join('\n') != last.join('\n')) {
+              last = now;
+              stableSince = DateTime.now();
+            } else if (DateTime.now().difference(stableSince) >
+                    const Duration(milliseconds: 500) ||
+                DateTime.now().isAfter(deadline)) {
+              return now;
+            }
+          }
         }
 
         test('Deve gravar um clique com o locator de role', () async {
