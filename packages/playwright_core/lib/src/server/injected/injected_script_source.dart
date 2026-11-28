@@ -615,8 +615,8 @@ function fill(node, value) {
       input.value = value;
       if (input.value !== value)
         throw fatalError('Malformed value');
-      element.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
-      element.dispatchEvent(new Event('change', { bubbles: true }));
+      element.dispatchEvent(newEvent(element.ownerDocument, 'input', { bubbles: true, composed: true }));
+      element.dispatchEvent(newEvent(element.ownerDocument, 'change', { bubbles: true }));
       return 'done';
     }
   } else if (element.nodeName.toLowerCase() === 'textarea') {
@@ -626,6 +626,65 @@ function fill(node, value) {
   }
   selectText(element);
   return 'needsinput';
+}
+
+// `new Event` must survive a page that redefines `window.Event`: the
+// interface object is still reachable from an event the document creates.
+function newEvent(doc, type, init) {
+  const Ctor = typeof Event === 'function' ? Event : doc.createEvent('Event').constructor;
+  return new Ctor(type, init);
+}
+
+// Ports injectedScript.ts#selectOptions. An option element handed over as a
+// handle arrives as `{ token }`: the Dart side stamped the element with
+// `__pwSelectToken` first, since injected calls take no handle arguments.
+function selectOptions(node, optionsToSelect) {
+  const element = retarget(node, 'follow-label');
+  if (!element)
+    return 'error:notconnected';
+  if (element.nodeName.toLowerCase() !== 'select')
+    throw fatalError('Element is not a <select> element');
+  const select = element;
+  const options = [...select.options];
+  const selectedOptions = [];
+  let remainingOptionsToSelect = optionsToSelect.slice();
+  for (let index = 0; index < options.length; index++) {
+    const option = options[index];
+    const normalizedOptionLabel = normalizeWhiteSpace(option.label);
+    const filter = optionToSelect => {
+      if (optionToSelect.token !== undefined)
+        return option.__pwSelectToken === optionToSelect.token;
+      const matchesLabel = label => label === option.label || normalizeWhiteSpace(label) === normalizedOptionLabel;
+      let matches = true;
+      if (optionToSelect.valueOrLabel !== undefined)
+        matches = matches && (optionToSelect.valueOrLabel === option.value || matchesLabel(optionToSelect.valueOrLabel));
+      if (optionToSelect.value !== undefined)
+        matches = matches && optionToSelect.value === option.value;
+      if (optionToSelect.label !== undefined)
+        matches = matches && matchesLabel(optionToSelect.label);
+      if (optionToSelect.index !== undefined)
+        matches = matches && optionToSelect.index === index;
+      return matches;
+    };
+    if (!remainingOptionsToSelect.some(filter))
+      continue;
+    if (!elementState(option, 'enabled').matches)
+      return 'error:optionnotenabled';
+    selectedOptions.push(option);
+    if (select.multiple) {
+      remainingOptionsToSelect = remainingOptionsToSelect.filter(o => !filter(o));
+    } else {
+      remainingOptionsToSelect = [];
+      break;
+    }
+  }
+  if (remainingOptionsToSelect.length)
+    return 'error:optionsnotfound';
+  select.value = undefined;
+  selectedOptions.forEach(option => option.selected = true);
+  select.dispatchEvent(newEvent(select.ownerDocument, 'input', { bubbles: true, composed: true }));
+  select.dispatchEvent(newEvent(select.ownerDocument, 'change', { bubbles: true }));
+  return selectedOptions.map(option => option.value);
 }
 
 // Ports injectedScript.ts#selectText.
@@ -1279,6 +1338,7 @@ window.__pwDart = {
   checkStates,
   fill,
   selectText,
+  selectOptions,
   fatalError,
   hitTargetAt,
 

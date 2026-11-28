@@ -1020,33 +1020,84 @@ class LocatorImpl extends Locator {
   Future<List<String>> selectOption(dynamic value,
           {Duration? timeout, bool strict = true, bool force = false}) =>
       _call('selectOption', {'selector': _selector.description}, () async {
-        final requested = value is List ? value : [value];
-        final encoded = jsonEncode(requested.map((v) => v.toString()).toList());
-        final result = await _run('''
-        const wanted = $encoded;
-        const select = window.__pwDart.retarget(el, 'follow-label');
-        if (!select || select.tagName !== 'SELECT')
-          throw new Error('Element is not a <select>');
-        const selected = [];
-        for (const option of select.options) {
-          const match = wanted.includes(option.value) ||
-              wanted.includes(option.label) ||
-              wanted.includes(option.textContent.trim());
-          option.selected = match;
-          if (match) selected.push(option.value);
-        }
-        if (selected.length !== wanted.length)
-          throw new Error('Option not found: ' + JSON.stringify(wanted));
-        select.dispatchEvent(new Event('input', { bubbles: true }));
-        select.dispatchEvent(new Event('change', { bubbles: true }));
-        return selected;
-      ''',
-            states: const ['visible', 'stable', 'enabled'],
-            timeout: timeout,
-            strict: strict,
-            force: force);
+        final options = await _selectOptionsArgument(value);
+        // Upstream's ElementHandle._selectOption: the states and the selection
+        // are one injected call, retried while the options are missing or
+        // disabled.
+        final states = force ? const <String>[] : const ['visible', 'enabled'];
+        final result = await _poll(timeout ?? kDefaultLocatorTimeout, () async {
+          final resolved = await _resolveFrames(strict);
+          final value = _unwrap(await resolved.frame.evaluateInjected('''
+            () => window.__pwDart.run(${jsonEncode(resolved.parts)}, $strict,
+                ${jsonEncode(states)},
+                (el) => window.__pwDart.selectOptions(el, ${jsonEncode(options)}))
+          '''));
+          switch (value) {
+            case 'error:notconnected':
+              throw _NotResolved('element is not attached to the DOM');
+            case 'error:optionsnotfound':
+              throw _NotResolved('did not find some options');
+            case 'error:optionnotenabled':
+              throw _NotResolved('option being selected is not enabled');
+          }
+          return value;
+        });
         return (result as List).map((e) => e.toString()).toList();
       });
+
+  static int _selectToken = 0;
+
+  /// Upstream's client-side `convertSelectOptionValues`: a string is a value
+  /// or a label, a map names `value`/`label`/`index`, null unselects, and an
+  /// [ElementHandle] is the option itself.
+  Future<List<Map<String, Object?>>> _selectOptionsArgument(
+      dynamic value) async {
+    if (value == null) return const [];
+    final items = value is List ? value : [value];
+    final result = <Map<String, Object?>>[];
+    for (var i = 0; i < items.length; i++) {
+      final item = items[i];
+      if (item is String) {
+        result.add({'valueOrLabel': item});
+      } else if (item is ElementHandle) {
+        final token = ++_selectToken;
+        await item.evaluate('(option) => { option.__pwSelectToken = $token; }');
+        result.add({'token': token});
+      } else if (item is Map) {
+        final entry = <String, Object?>{};
+        for (final key in ['value', 'label']) {
+          final v = item[key];
+          if (v == null) continue;
+          if (v is! String) {
+            throw ArgumentError('options[$i].$key: expected string, got '
+                '${_jsTypeName(v)}');
+          }
+          entry[key] = v;
+        }
+        final index = item['index'];
+        if (index != null) {
+          if (index is! int) {
+            throw ArgumentError('options[$i].index: expected integer, got '
+                '${_jsTypeName(index)}');
+          }
+          entry['index'] = index;
+        }
+        result.add(entry);
+      } else {
+        throw ArgumentError(
+            'options[$i]: expected object, got ${_jsTypeName(item)}');
+      }
+    }
+    return result;
+  }
+
+  static String _jsTypeName(Object? value) => switch (value) {
+        null => 'null',
+        num() => 'number',
+        String() => 'string',
+        bool() => 'boolean',
+        _ => 'object',
+      };
 
   @override
   Future<void> dragTo(Locator target,
