@@ -1051,11 +1051,8 @@ class PageImpl implements Page {
           () => _corePage.hover(selector, position: position));
 
   @override
-  Future<void> fill(String selector, String text) => _call(
-      'Frame',
-      'fill',
-      {'selector': selector, 'value': text},
-      () => _corePage.fill(selector, text));
+  Future<void> fill(String selector, String text) =>
+      _mainFrame.fill(selector, text);
 
   @override
   Future<String> content() => _call('Frame', 'content', const {}, () async {

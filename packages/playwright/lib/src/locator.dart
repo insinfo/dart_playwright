@@ -57,6 +57,16 @@ class InvalidSelectorError extends PlaywrightException {
   String toString() => 'InvalidSelectorError: $message';
 }
 
+/// An error the page reported as final: the action failed for a reason that
+/// waiting cannot fix (an input that cannot be filled, a malformed value).
+/// Upstream throws these from the injected script with
+/// `createStacklessError`; they surface at once, not at the timeout.
+class _ActionError extends PlaywrightException {
+  _ActionError(super.message);
+  @override
+  String toString() => 'Error: $message';
+}
+
 /// The `getBy*` family and `locator`, shared by [Page], [Frame], [Locator]
 /// and [FrameLocator].
 ///
@@ -531,6 +541,8 @@ class LocatorImpl extends Locator {
       } on InvalidSelectorError {
         // Neither is a selector that does not parse: waiting cannot fix it.
         rethrow;
+      } on _ActionError {
+        rethrow;
       } on _NotResolved catch (error) {
         lastReason = error.reason;
       } catch (error) {
@@ -579,6 +591,8 @@ class LocatorImpl extends Locator {
             'strict mode violation: ${_selector.description}');
       case 'notfound':
         throw _NotResolved('element not found');
+      case 'fatal':
+        throw _ActionError(map['message']?.toString() ?? 'action failed');
       case 'state':
         final state = '${map['state']}';
         // The hit-target check reports what is in the way, so the timeout can
@@ -767,12 +781,30 @@ class LocatorImpl extends Locator {
           {Duration? timeout, bool strict = true, bool force = false}) =>
       _call('fill', {'selector': _selector.description, 'value': text},
           () async {
-        final target = await _waitForActionable(
-            states: const ['visible', 'stable', 'enabled', 'editable'],
-            timeout: timeout,
-            strict: strict,
-            force: force);
-        await _corePage.fillTarget(target.frame, target.resolver, text);
+        // Upstream's ElementHandle._fill: one injected call checks the states
+        // and either sets the value itself (date, color, range...) or selects
+        // the current contents and answers 'needsinput'; the text then goes
+        // in through the keyboard, as one insertText.
+        final states =
+            force ? const <String>[] : const ['visible', 'enabled', 'editable'];
+        final result = await _poll(timeout ?? kDefaultLocatorTimeout, () async {
+          final resolved = await _resolveFrames(strict);
+          final value = _unwrap(await resolved.frame.evaluateInjected('''
+            () => window.__pwDart.run(${jsonEncode(resolved.parts)}, $strict,
+                ${jsonEncode(states)},
+                (el) => window.__pwDart.fill(el, ${jsonEncode(text)}))
+          '''));
+          if (value == 'error:notconnected') {
+            throw _NotResolved('element is not attached to the DOM');
+          }
+          return value;
+        });
+        if (result != 'needsinput') return;
+        if (text.isNotEmpty) {
+          await _corePage.keyboard.insertText(text);
+        } else {
+          await _corePage.keyboard.press('Delete');
+        }
       });
 
   @override

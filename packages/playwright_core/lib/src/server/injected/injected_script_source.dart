@@ -578,6 +578,82 @@ function checkStates(node, states, options) {
   return null;
 }
 
+// ------------------------------------------------------------ fill
+
+// An error the action must report as is, instead of retrying until the
+// timeout: upstream's createStacklessError. `run` turns it into
+// `{error: 'fatal'}`.
+function fatalError(message) {
+  const error = new Error(message);
+  error.__pwFatal = true;
+  return error;
+}
+
+// Ports injectedScript.ts#fill.
+function fill(node, value) {
+  const element = retarget(node, 'follow-label');
+  if (!element)
+    return 'error:notconnected';
+  if (element.nodeName.toLowerCase() === 'input') {
+    const input = element;
+    const type = input.type.toLowerCase();
+    const kInputTypesToSetValue = new Set(['color', 'date', 'time', 'datetime-local', 'month', 'range', 'week']);
+    const kInputTypesToTypeInto = new Set(['', 'email', 'number', 'password', 'search', 'tel', 'text', 'url']);
+    if (!kInputTypesToTypeInto.has(type) && !kInputTypesToSetValue.has(type))
+      throw fatalError('Input of type "' + type + '" cannot be filled');
+    if (type === 'number') {
+      value = value.trim();
+      if (isNaN(Number(value)))
+        throw fatalError('Cannot type text into input[type=number]');
+    }
+    if (type === 'color')
+      value = value.toLowerCase();
+    if (kInputTypesToSetValue.has(type)) {
+      value = value.trim();
+      input.focus();
+      input.value = value;
+      if (input.value !== value)
+        throw fatalError('Malformed value');
+      element.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+      element.dispatchEvent(new Event('change', { bubbles: true }));
+      return 'done';
+    }
+  } else if (element.nodeName.toLowerCase() === 'textarea') {
+    // Nothing to check here.
+  } else if (!element.isContentEditable) {
+    throw fatalError('Element is not an <input>, <textarea> or [contenteditable] element');
+  }
+  selectText(element);
+  return 'needsinput';
+}
+
+// Ports injectedScript.ts#selectText.
+function selectText(node) {
+  const element = retarget(node, 'follow-label');
+  if (!element)
+    return 'error:notconnected';
+  if (element.nodeName.toLowerCase() === 'input') {
+    element.select();
+    element.focus();
+    return 'done';
+  }
+  if (element.nodeName.toLowerCase() === 'textarea') {
+    element.selectionStart = 0;
+    element.selectionEnd = element.value.length;
+    element.focus();
+    return 'done';
+  }
+  element.focus();
+  const range = element.ownerDocument.createRange();
+  range.selectNodeContents(element);
+  const selection = element.ownerDocument.defaultView.getSelection();
+  if (selection) {
+    selection.removeAllRanges();
+    selection.addRange(range);
+  }
+  return 'done';
+}
+
 // ------------------------------------------------------------ aria snapshot
 //
 // Hand port of upstream `packages/injected/src/ariaSnapshot.ts` (tree building
@@ -1200,6 +1276,9 @@ window.__pwDart = {
   retarget,
   elementState,
   checkStates,
+  fill,
+  selectText,
+  fatalError,
   hitTargetAt,
 
   /// Resolves the selector, checks actionability and runs `body(el)`.
@@ -1222,7 +1301,13 @@ window.__pwDart = {
       if (missing)
         return { error: 'state', state: missing };
     }
-    return { ok: true, value: body(element) };
+    try {
+      return { ok: true, value: body(element) };
+    } catch (e) {
+      if (e && e.__pwFatal)
+        return { error: 'fatal', message: e.message };
+      throw e;
+    }
   },
 
   describe: describeSelector,
