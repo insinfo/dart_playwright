@@ -28,6 +28,37 @@ void main() {
       return '#${hex(pixel.r)}${hex(pixel.g)}${hex(pixel.b)}';
     }
 
+    /// Where two captures differ, for a failure message: the bounding box of
+    /// the changed pixels and the first change, or null when they are equal.
+    String? difference(List<int> a, List<int> b) {
+      final x = img.decodePng(Uint8List.fromList(a))!;
+      final y = img.decodePng(Uint8List.fromList(b))!;
+      if (x.width != y.width || x.height != y.height) {
+        return 'size ${x.width}x${x.height} -> ${y.width}x${y.height}';
+      }
+      String hex(img.Pixel p) => [p.r, p.g, p.b]
+          .map((v) => v.toInt().toRadixString(16).padLeft(2, '0'))
+          .join();
+      var count = 0;
+      int? left, top, right, bottom;
+      String? sample;
+      for (var j = 0; j < x.height; j++) {
+        for (var i = 0; i < x.width; i++) {
+          final p = x.getPixel(i, j);
+          final q = y.getPixel(i, j);
+          if (p.r == q.r && p.g == q.g && p.b == q.b && p.a == q.a) continue;
+          count++;
+          left = left == null || i < left ? i : left;
+          right = right == null || i > right ? i : right;
+          top ??= j;
+          bottom = j;
+          sample ??= '($i,$j) #${hex(p)} -> #${hex(q)}';
+        }
+      }
+      if (count == 0) return null;
+      return '$count pixels in ($left,$top)-($right,$bottom), first $sample';
+    }
+
     int alphaAt(List<int> png, int x, int y) {
       final decoded = img.decodePng(Uint8List.fromList(png))!;
       return decoded.getPixel(x, y).a.toInt();
@@ -189,10 +220,16 @@ void main() {
         // ----------------------------------------------------------- caret
 
         test('caret hide deixa a captura estavel', () async {
+          // spellcheck=false: "abc" is not a word, and a spell checker that
+          // marks it some time after the typing (Chromium on Windows uses the
+          // system's) would change the capture for a reason that is not the
+          // caret. Upstream's version of this test types real words ("foo
+          // bar").
           await page.setContent('''
             <html><body style="margin:0;background:#FFFFFF">
               <style>input { caret-color: #FF0000 !important; }</style>
-              <input id="field" style="position:absolute;left:0;top:0;
+              <input id="field" spellcheck="false"
+                     style="position:absolute;left:0;top:0;
                      width:200px;height:40px;font-size:20px">
             </body></html>
           ''');
@@ -205,7 +242,8 @@ void main() {
           for (var i = 0; i < 6; i++) {
             await page.waitForTimeout(const Duration(milliseconds: 170));
             final next = await page.screenshot(scale: 'css');
-            expect(next, equals(first), reason: 'captura $i mudou');
+            // Compared as pixels, so a failure says where the change is.
+            expect(difference(first, next), isNull, reason: 'captura $i mudou');
           }
 
           // The inline caret-color the capture set is removed afterwards.

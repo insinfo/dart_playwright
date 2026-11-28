@@ -47,6 +47,11 @@ void main() {
         frame.evaluateHandle('() => ($_trackEvents)'
             '(document.querySelector(${jsonEncode(selector)}))');
 
+    // The hover lands on the middle of the part of #target (y 200..500) that
+    // is inside the viewport, so a short viewport moves every y above.
+    Future<String> viewport() async =>
+        'viewport ${await page().evaluate('() => innerWidth + "x" + innerHeight')}';
+
     Future<void> hoverDownHoverUp(Frame from, Frame to,
         {bool escape = false}) async {
       await from.hover('#source');
@@ -68,16 +73,19 @@ void main() {
         await page().goto('${t.server.PREFIX}/drag-n-drop.html');
         final events = await trackEvents(main(), 'body');
         await hoverDownHoverUp(main(), main());
-        expect(await jsonValue(events), [
-          'mousemove at 120;86',
-          'mousedown at 120;86',
-          t.isFirefox ? 'dragstart at 120;86' : 'mousemove at 240;350',
-          t.isFirefox ? 'mousemove at 240;350' : 'dragstart at 120;86',
-          'dragenter at 240;350',
-          'dragover at 240;350',
-          'drop at 240;350',
-          'dragend',
-        ]);
+        expect(
+            await jsonValue(events),
+            [
+              'mousemove at 120;86',
+              'mousedown at 120;86',
+              t.isFirefox ? 'dragstart at 120;86' : 'mousemove at 240;350',
+              t.isFirefox ? 'mousemove at 240;350' : 'dragstart at 120;86',
+              'dragenter at 240;350',
+              'dragover at 240;350',
+              'drop at 240;350',
+              'dragend',
+            ],
+            reason: await viewport());
       }, skip: t.isChromium ? _noDragManager : null);
       test('should not send dragover on the first mousemove', () async {
         await page().goto('${t.server.PREFIX}/drag-n-drop.html');
@@ -141,7 +149,8 @@ void main() {
               t.isChromium ? null : 'dragover at 240;350',
               'dragend',
               'mouseup at 240;350',
-            ].whereType<String>().toList());
+            ].whereType<String>().toList(),
+            reason: await viewport());
       }, skip: t.isChromium ? _noDragManager : null);
       group('iframe', () {
         test('should drag into an iframe', () {},
