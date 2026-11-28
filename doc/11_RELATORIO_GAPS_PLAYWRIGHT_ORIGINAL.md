@@ -2552,3 +2552,174 @@ nos tres motores.
 - **`BrowserContext.setDefaultTimeout`** nao foi exposto aqui (arquivo da
   outra frente); o ponto de ligacao e `timeoutSettingsForContext(core)` em
   `timeout_settings.dart`, que as paginas ja leem.
+
+## Progresso da rodada de 2026-11-28 (specs `page-*` e `elementhandle-*` do upstream)
+
+Os specs de interacao e avaliacao de `tests/page/` foram transcritos para
+`packages/playwright/test/integration/upstream/`, um arquivo Dart por spec,
+com os titulos do upstream. O servidor e as fixtures ficam em
+`upstream/page_specs_server.dart` (imita o `TestServer` de
+`tests/config/testserver`: `PREFIX` em `localhost`, `CROSS_PROCESS_PREFIX` em
+`127.0.0.1` na mesma porta, `setRoute`, `setRedirect`, `waitForRequest`); os
+assets usados foram copiados para `packages/playwright/test/assets/`.
+
+### O que foi portado
+
+`page-fill`, `page-check`, `page-select-option`, `page-keyboard`,
+`page-mouse`, `page-click` (o maior; todo transcrito, com skips), `page-evaluate`,
+`page-evaluate-handle`, `page-wait-for-selector-1` e `-2`,
+`page-wait-for-function`, `page-goto`, `page-set-input-files`, `page-drag`,
+`page-dispatchevent`, `page-focus`, `page-set-content` e treze dos
+`elementhandle-*` (`bounding-box`, `click`, `content-frame`, `convenience`,
+`eval-on-selector`, `misc`, `owner-frame`, `press`, `query-selector`,
+`screenshot`, `select-text`, `type`, `wait-for-element-state`). O
+`elementhandle-scroll-into-view` ficou de fora.
+
+Os testes foram escritos antes de o `main` ganhar os atalhos de `Page`
+(`check`, `selectOption`, `focus`, `$`, `$eval`...), e chamam
+`page.mainFrame().X(seletor)`, que e exatamente o que o `page.X` do upstream
+faz (strict: false). Depois do merge do `main` (APIs de `ElementHandle`,
+`JSHandle.jsonValue`, `evaluate(arg:)`, timeouts padrao, `addStyleTag`,
+`requestGC`, `dragAndDrop`), os skips de "API ausente" que essas APIs
+resolviam viraram testes de verdade.
+
+### Numeros
+
+Medido em macOS (Apple Silicon), um arquivo por vez, com o `main` em
+`5ea7b56` ja mesclado. 30 arquivos, 702 testes por motor:
+
+| motor    | passam | pulados | falham |
+|----------|-------:|--------:|-------:|
+| chromium |    535 |     167 |      0 |
+| webkit   |    516 |     186 |      0 |
+| firefox  |    523 |     179 |      0 |
+
+Os maiores: `page-click` 74/19/0 (chromium), `page-evaluate` 72/25/0,
+`page-keyboard` 48/1/0, `page-fill` 45/1/0, `page-select-option` 33/0/0,
+`page-goto` 28/37/0 (a maioria dos pulados le a `Response` do goto, que o
+porte nao devolve). `page_api_tail_test` (66) e `context_api_tail_test` (97)
+continuam verdes depois do merge; o resto de `test/integration` passou no
+Chromium (o `tracing_test` reprovou uma vez pelo `fill` sem a marca de alvo e
+foi corrigido).
+
+Os skips tem tres origens: a condicao do proprio upstream (`it.skip`/
+`it.fixme` por motor ou plataforma, espelhados), `API ausente` (lista
+abaixo) e `fixme(porte)` (defeitos do porte achados e ainda nao corrigidos).
+Dart e tipado, entao os testes que conferem a validacao de argumento do JS
+(`fill(123)`, `state: 'foo'`, `polling: 'mutation'`) ficaram como
+`Dart e tipado`.
+
+### Defeitos do porte corrigidos
+
+- `locator.dart` / injetado `fill`: o fill agora e o `injectedScript.fill` do
+  upstream: recusa tipos de input que nao se preenchem, valida
+  `input[type=number]`, atribui o valor de date/time/color/range/month/week
+  com `Malformed value`, e so entao digita por `insertText`. Erros finais
+  ("Input of type ... cannot be filled", "Not a checkbox", "Cannot uncheck
+  radio button") saem na hora em vez de esperar 30s (envelope `fatal` no
+  `run` injetado).
+- `locator.dart` / injetado `selectOptions`: `{value, label, index}`,
+  ElementHandle da opcao, `null` para desmarcar, rotulo com espaco
+  normalizado, so a primeira opcao num select simples, espera opcao ausente
+  ou desabilitada, `input` composto, sobrevive a `window.Event = null`,
+  validacao de tipos do cliente.
+- `keyboard.dart`: `type` anda por code point (emoji ia em dois surrogates).
+- `cr_input.dart`: comandos de edicao do macOS no `dispatchKeyEvent`
+  (Meta+A/C/V/Z nao faziam nada no Chromium); pressao 0.5 com botao apertado.
+- `ff_input.dart`: `code`/`keyCode` proprios das teclas de volume.
+- `mouse.dart` e os tres `*_input.dart`: os eventos de mouse levam os
+  modificadores do teclado (clique com Shift nao tinha `shiftKey`); cliques
+  simultaneos na mesma pagina sao serializados (`Mouse.exclusive`).
+- injetado `clickablePoint`: o ponto do clique e o `_clickablePoint` do
+  upstream (primeira caixa visivel recortada pela viewport, ponto inteiro
+  quando o Firefox arredondaria para fora, no de texto por `Range`), o
+  `position` conta a partir da caixa de padding e a rolagem leva o ponto
+  pedido para a vista; `Element is not visible` com `force`.
+- injetado `checkStates`/`hitTargetAt`: alvo do hit test reapontado para o
+  botao/link (`button-link`), subida pelo `assignedSlot`, e rolagem
+  alternando alinhamento quando um cabecalho fixo cobre o alvo.
+- `cr_page.dart`: `Emulation.setFocusEmulationEnabled` (uma pagina atras de
+  um popup levava ~5s por clique); `Page.navigate` com
+  `referrerPolicy: unsafeUrl` e sem esperar `load` numa navegacao de ancora.
+- `ff_page.dart`: o goto do frame principal nao mandava o `referer`;
+  navegacao de ancora nao espera `load`.
+- `frames.dart`: frame destacado rejeita avaliacao e espera com
+  `Frame was detached`; `content()` inclui o doctype; timeout 0 de navegacao
+  espera para sempre.
+- `core_page.dart`: `waitForFunction` com timeout 0 sem prazo, intervalo
+  negativo recusado, sobrevive a navegacao, `Timeout Nms exceeded`;
+  `isFunctionExpression` nao confunde `(() => 1)()` com uma arrow; focus num
+  elemento nao focavel nao insiste.
+- `evaluation_serializer.dart` (novo): `Page.evaluate`/`Frame.evaluate`
+  devolvem NaN, -0, Infinity, BigInt, Date, URL, RegExp, Error, typed arrays
+  e ciclos com o serializador do upstream; `window`/`document`/no viram
+  `ref: <...>` em vez de quebrar com "Object reference chain is too long".
+- `cr_execution_context.dart`/`wk_execution_context.dart`: avaliacao como
+  gesto do usuario; no WebKit `evaluateHandle` espera a promise e uma
+  avaliacao pendente no documento antigo e rejeitada quando o frame ganha
+  contexto novo (antes ficava pendurada).
+- `element_handle.dart`: `boundingBox` devolve `null` sem caixa e soma os
+  iframes; `innerText` e `inputValue` com os erros do upstream. (O
+  `click`/`fill`/`focus` reais que esta frente escreveu foram substituidos no
+  merge pelos do `main`, que passam pelo locator.)
+- injetado `dispatchEvent`: o evento ganha a interface do tipo (MouseEvent,
+  DragEvent, WheelEvent, DeviceOrientation/Motion...).
+- `page.dart` (`goto`): `localhost:porta/...` sem esquema vira http; o erro
+  cita a URL como foi escrita, e o estouro de prazo vira o
+  `Timeout Nms exceeded` do upstream em vez do `TimeoutException` cru do Dart.
+- `js_handle.dart` (`jsonValue`): usa o mesmo serializador do evaluate, como
+  o upstream (datas, URLs, ciclos; sem chamar `toJSON`).
+- `locator.dart` (`fill`): voltou a marcar o alvo para o snapshot do trace.
+
+- `core_page.dart` (`pressTarget`/`typeTarget`): num input sem foco o cursor
+  vai para o inicio antes das teclas (`focusNode` com
+  `resetSelectionIfNotFocused`).
+- `js_handle.dart` (`dispose`): dispor duas vezes nao volta ao motor.
+- `element_handle.dart` (`contentFrame`): so responde para `iframe`/`frame`
+  (o motor tambem informa o frame de qualquer no dentro dele).
+- `core_page.dart` (`normalizeInputFilePaths`): arquivo inexistente falha com
+  `ENOENT` em vez de deixar o input vazio.
+- `frames.dart` + os tres `*_page.dart`: o goto de ancora so volta depois que
+  a URL do frame mudou (com `page.url()` sincrona, o upstream espera o
+  `navigatedWithinDocument`); `wk_page.dart` passa a ouvir
+  `Page.navigatedWithinDocument`, que ignorava.
+- `wk_page.dart`: uma avaliacao disparada num `framenavigated` espera o
+  contexto novo em vez de cair no antigo.
+
+### Skips por API ausente (depois do merge do `main`)
+
+Opcoes de acao: `trial`, `modifiers`, `steps` (`click`, `dragTo`),
+`position` em `check`, `signal` (AbortSignal). `Page.goto` devolvendo
+`Response`. Argumento de `evaluate` que nao seja JSON (NaN, -0, Infinity,
+`undefined`, Date, RegExp, Map, typed array, handle) e argumento em
+`waitForFunction`; `waitForFunction` devolvendo `JSHandle`. `JSHandle` como
+valor de `eventInit`. `setInputFiles` com diretorio e com arquivo em memoria.
+`JSHandle.toString` com previa do no. `playwright.selectors.register`. Log
+de chamadas (call log) nas mensagens de erro. Ganchos `__testHook*` e
+avaliacao no mundo utilitario (`toImpl`).
+
+### `fixme(porte)`: defeitos achados e nao corrigidos
+
+- WebKit, navegacao para outra origem: o WebKit troca de processo (alvo
+  provisorio, `Target.didCommitProvisionalTarget`) e o porte nao inicializa
+  o alvo novo; a navegacao nao termina. Pula os testes cross-origin no WebKit.
+- Chromium, arrasto: falta o DragManager (`Input.setInterceptDrags`); a
+  sequencia de eventos, o Escape e o `dataTransfer` saem diferentes.
+- Clique em iframe com `transform` e em iframe de outra origem: o ponto soma
+  o retangulo do iframe pelo DOM, sem a transformacao e sem alcancar o
+  `frameElement` de outra origem (o upstream usa os quads do protocolo).
+- `setContent` espera `document.readyState`, que o Chromium da como
+  `complete` antes das imagens; o upstream espera o `load` do protocolo.
+- `ownerFrame` devolve o frame em que o handle nasceu; `page.url()` perde as
+  credenciais; `goto` nao confere `referer` contra os extraHTTPHeaders; o
+  serializador nao limita a profundidade; Firefox devolve
+  `exceptionDetails` vazio para um primitivo lancado.
+- Chromium: iframe de outra origem e um OOPIF e nao vira frame da pagina.
+- `ElementHandle.click` num no de texto nao termina (o handle vira o locator
+  `internal:handle`, que nao resolve texto).
+- O screenshot de elemento muda a viewport e dispara `resize`.
+- WebKit: a falha do recurso principal (204, conexao recusada) e a
+  navegacao que substitui outra nao chegam ao goto; o iframe lazy nao
+  aparece; o iframe removido continua vivo depois do `requestGC`; o webp do
+  screenshot nao decodifica; `content()` durante a navegacao fica pendente;
+  o goto nao termina com um `ElementHandle.waitForSelector` pendente.
