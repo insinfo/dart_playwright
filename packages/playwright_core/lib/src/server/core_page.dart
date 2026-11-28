@@ -1145,6 +1145,13 @@ mixin CorePageInputHelpers {
   /// resolver expression calls into `window.__pwDart`, which must be present
   /// in the frame's context.
   Future<dynamic> evaluateInjected(CoreFrame frame, String expression);
+
+  /// Like [evaluateInjected], returning a handle.
+  Future<CoreJSHandle> evaluateHandleInjected(
+      CoreFrame frame, String expression);
+
+  /// The frame an `iframe` handle owns.
+  Future<CoreFrame?> contentFrame(CoreJSHandle handle);
   CoreFrame get mainFrame;
 
   /// The page keyboard; classes using this mixin must provide it.
@@ -1255,8 +1262,9 @@ mixin CorePageInputHelpers {
   /// The returned point is in the top-level viewport's coordinates: the
   /// element's rect is shifted by each owning `iframe`'s border box up the
   /// chain, which is how the mouse events (dispatched page-wide) land on it.
-  /// Cross-origin frame owners are not reachable from the page, so the walk
-  /// stops there.
+  /// A cross-origin owner is not reachable from inside the child document
+  /// (`window.frameElement` is null there), so at that boundary the owner is
+  /// found from the parent's side and the walk goes on from it.
   Future<({double x, double y})> clickPointForTarget(
       CoreFrame frame, String resolverJs,
       {({double x, double y})? position}) async {
@@ -1272,6 +1280,7 @@ mixin CorePageInputHelpers {
         let x = offset ? rect.x + offset.x : rect.x + rect.width / 2;
         let y = offset ? rect.y + offset.y : rect.y + rect.height / 2;
         let win = el.ownerDocument.defaultView;
+        let hops = 0;
         while (win && win !== win.parent) {
           let owner = null;
           try { owner = win.frameElement; } catch (e) { break; }
@@ -1281,15 +1290,80 @@ mixin CorePageInputHelpers {
           x += ownerRect.x + (parseFloat(style.borderLeftWidth) || 0) + (parseFloat(style.paddingLeft) || 0);
           y += ownerRect.y + (parseFloat(style.borderTopWidth) || 0) + (parseFloat(style.paddingTop) || 0);
           win = win.parent;
+          hops++;
         }
-        return { x, y };
+        return { x, y, hops };
       }
     ''');
     final map = result as Map;
-    return (
-      x: (map['x'] as num).toDouble(),
-      y: (map['y'] as num).toDouble(),
-    );
+    var x = (map['x'] as num).toDouble();
+    var y = (map['y'] as num).toDouble();
+    // The frame the in-page walk stopped at.
+    CoreFrame? current = frame;
+    for (var i = 0; i < (map['hops'] as num).toInt() && current != null; i++) {
+      current = current.parentFrame;
+    }
+    while (current != null && current.parentFrame != null) {
+      final offset = await _crossOriginOwnerOffset(current);
+      if (offset == null) break;
+      x += offset.x;
+      y += offset.y;
+      current = offset.frame;
+    }
+    return (x: x, y: y);
+  }
+
+  /// Where the content box of [child]'s owner `iframe` sits in the top
+  /// viewport, plus the frame the walk continues from: found from the
+  /// parent's side, for the owners the child document cannot see.
+  Future<({double x, double y, CoreFrame? frame})?> _crossOriginOwnerOffset(
+      CoreFrame child) async {
+    final parent = child.parentFrame;
+    if (parent == null) return null;
+    final count = await evaluateInjected(
+        parent, "() => document.querySelectorAll('iframe,frame').length");
+    for (var i = 0; i < (count as num).toInt(); i++) {
+      final resolver = "document.querySelectorAll('iframe,frame')[$i]";
+      final handle = await evaluateHandleInjected(parent, '() => $resolver');
+      final owned = await contentFrame(handle);
+      await handle.dispose().catchError((_) {});
+      if (owned != child) continue;
+      final result = await evaluateInjected(parent, '''
+        () => {
+          const owner = $resolver;
+          const rect = owner.getBoundingClientRect();
+          const style = window.getComputedStyle(owner);
+          let x = rect.x + (parseFloat(style.borderLeftWidth) || 0) + (parseFloat(style.paddingLeft) || 0);
+          let y = rect.y + (parseFloat(style.borderTopWidth) || 0) + (parseFloat(style.paddingTop) || 0);
+          let win = window;
+          let hops = 0;
+          while (win && win !== win.parent) {
+            let up = null;
+            try { up = win.frameElement; } catch (e) { break; }
+            if (!up) break;
+            const upRect = up.getBoundingClientRect();
+            const upStyle = up.ownerDocument.defaultView.getComputedStyle(up);
+            x += upRect.x + (parseFloat(upStyle.borderLeftWidth) || 0) + (parseFloat(upStyle.paddingLeft) || 0);
+            y += upRect.y + (parseFloat(upStyle.borderTopWidth) || 0) + (parseFloat(upStyle.paddingTop) || 0);
+            win = win.parent;
+            hops++;
+          }
+          return { x, y, hops };
+        }
+      ''') as Map;
+      CoreFrame? next = parent;
+      for (var h = 0;
+          h < (result['hops'] as num).toInt() && next != null;
+          h++) {
+        next = next.parentFrame;
+      }
+      return (
+        x: (result['x'] as num).toDouble(),
+        y: (result['y'] as num).toDouble(),
+        frame: next,
+      );
+    }
+    return null;
   }
 
   /// The rectangle of the element [resolverJs] resolves to inside [frame],

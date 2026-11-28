@@ -469,6 +469,43 @@ function describeSelector(parts) {
   }).join(' >> ');
 }
 
+// Ports injectedScript.ts#previewNode: the one-line form of a node that
+// error messages and handle previews print.
+function previewNode(node) {
+  const oneLine = s => s.replace(/\n/g, '↵').replace(/\t/g, '⇆');
+  const trim = (s, cap) => s.length > cap ? s.substring(0, cap - 1) + '…' : s;
+  if (node.nodeType === 3)
+    return oneLine('#text=' + (node.nodeValue || ''));
+  if (node.nodeType !== 1)
+    return oneLine('<' + node.nodeName.toLowerCase() + ' />');
+  const booleanAttributes = new Set(['checked', 'selected', 'disabled', 'readonly', 'multiple']);
+  const autoClosing = new Set(['AREA', 'BASE', 'BR', 'COL', 'COMMAND', 'EMBED', 'HR', 'IMG', 'INPUT', 'KEYGEN', 'LINK', 'MENUITEM', 'META', 'PARAM', 'SOURCE', 'TRACK', 'WBR']);
+  const attrs = [];
+  for (let i = 0; i < node.attributes.length; i++) {
+    const { name, value } = node.attributes[i];
+    if (name === 'style')
+      continue;
+    if (!value && booleanAttributes.has(name))
+      attrs.push(' ' + name);
+    else
+      attrs.push(' ' + name + '="' + value + '"');
+  }
+  attrs.sort((a, b) => a.length - b.length);
+  const attrText = trim(attrs.join(''), 500);
+  const tag = node.nodeName.toLowerCase();
+  if (autoClosing.has(node.nodeName))
+    return oneLine('<' + tag + attrText + '/>');
+  const children = node.childNodes;
+  let onlyText = false;
+  if (children.length <= 5) {
+    onlyText = true;
+    for (let i = 0; i < children.length; i++)
+      onlyText = onlyText && children[i].nodeType === 3;
+  }
+  const text = onlyText ? (node.textContent || '') : (children.length ? '…' : '');
+  return oneLine('<' + tag + attrText + '>' + trim(text, 50) + '</' + tag + '>');
+}
+
 function describeText(spec) {
   if (!spec)
     return '';
@@ -1285,10 +1322,23 @@ window.__pwDart = {
     if (!elements.length)
       return null;
     if (strict && elements.length > 1) {
-      throw new Error('strict mode violation: ' + describeSelector(parts) +
+      const error = new Error('strict mode violation: ' + describeSelector(parts) +
           ' resolved to ' + elements.length + ' elements');
+      // The Dart side rebuilds the message with the locator spelling.
+      error.__pwStrict = { count: elements.length, previews: elements.slice(0, 10).map(previewNode) };
+      throw error;
     }
     return elements[0];
+  },
+
+  previewNode,
+
+  // The `<iframe> was expected` check of frameSelectors.ts: null when
+  // `element` owns a frame, its preview otherwise.
+  previewIfNotFrame(element) {
+    if (element && (element.nodeName === 'IFRAME' || element.nodeName === 'FRAME'))
+      return null;
+    return previewNode(element);
   },
 
   count(parts, root) {
@@ -1317,6 +1367,8 @@ window.__pwDart = {
     } catch (e) {
       if (isInvalidSelectorError(e))
         return { error: 'invalid', message: e.message };
+      if (e && e.__pwStrict)
+        return Object.assign({ error: 'strict', message: e.message }, e.__pwStrict);
       throw e;
     }
   },
@@ -1337,7 +1389,7 @@ window.__pwDart = {
     } catch (e) {
       if (isInvalidSelectorError(e))
         return { error: 'invalid', message: e.message };
-      return { error: 'strict', message: e.message };
+      return Object.assign({ error: 'strict', message: e.message }, e.__pwStrict || {});
     }
     if (!element)
       return { error: 'notfound' };

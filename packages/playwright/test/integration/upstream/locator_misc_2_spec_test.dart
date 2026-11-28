@@ -78,7 +78,7 @@ void main() {
     test('should type', () async {
       final page = t.page;
       await page.setContent("<input type='text' />");
-      // ignore: deprecated_member_use
+      // ignore: deprecated_member_use_from_same_package
       await page.locator('input').type('hello');
       expect(await t.evalOnSelector('input', 'input => input.value'), 'hello');
     });

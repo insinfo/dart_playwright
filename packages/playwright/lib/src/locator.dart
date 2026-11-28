@@ -42,17 +42,15 @@ class BoundingBox {
 }
 
 /// Thrown when a locator resolves to more than one element while strict.
+///
+/// The message is upstream's: `strict mode violation: <locator> resolved to N
+/// elements:` followed by a preview of each.
 class StrictModeViolation extends PlaywrightException {
   StrictModeViolation(super.message);
   @override
-  String toString() => 'StrictModeViolation: $message';
+  String toString() => 'Error: $message';
 }
 
-/// Thrown when a selector cannot be parsed or uses an engine wrongly.
-///
-/// Mirrors upstream's `InvalidSelectorError`: a malformed selector is a bug in
-/// the test, so it is reported at once instead of being retried until the
-/// locator times out.
 /// The element was found but the call cannot apply to it: `inputValue` on a
 /// `<div>`, `isChecked` on something that is not a checkbox, or a page
 /// function that threw. Waiting cannot fix it, so it is not retried.
@@ -62,6 +60,12 @@ class ElementError extends PlaywrightException {
   @override
   String toString() => 'Error: $message';
 }
+
+/// Thrown when a selector cannot be parsed or uses an engine wrongly.
+///
+/// Mirrors upstream's `InvalidSelectorError`: a malformed selector is a bug in
+/// the test, so it is reported at once instead of being retried until the
+/// locator times out.
 
 class InvalidSelectorError extends PlaywrightException {
   InvalidSelectorError(super.message);
@@ -720,11 +724,25 @@ class LocatorImpl extends Locator {
     var frame = _frame.coreFrame;
     for (var i = 0; i < groups.length - 1; i++) {
       final group = groups[i];
-      final probe = _unwrapGuard(await frame.evaluateInjected(
-          '() => window.__pwDart.guard(() => !!${_resolverJs(group, strict)})'));
-      if (probe != true) {
+      final probe = _unwrapGuard(
+          await frame.evaluateInjected('() => window.__pwDart.guard(() => {'
+              ' const e = ${_resolverJs(group, strict)};'
+              ' return e ? { preview: window.__pwDart.previewIfNotFrame(e) }'
+              ' : null; })'),
+          group);
+      if (probe is! Map) {
         throw _NotResolved(
-            'frame locator ${ParsedSelector(group).description} did not match');
+            'waiting for ${_describeParts(groups.take(i + 1).expand((g) => [
+                  ...g,
+                  Selectors.frame()
+                ]).toList()..removeLast())}'
+            '.contentFrame()');
+      }
+      final preview = probe['preview'];
+      if (preview != null) {
+        // Upstream's frameSelectors.ts: not retried, the selector is wrong.
+        throw ElementError('Selector "${ParsedSelector(group).description}" '
+            'resolved to $preview, <iframe> was expected');
       }
       final handle = await frame
           .evaluateHandleInjected('() => ${_resolverJs(group, strict)}');
@@ -789,11 +807,11 @@ class LocatorImpl extends Locator {
         () => window.__pwDart.run(${jsonEncode(resolved.parts)}, $strict,
             ${jsonEncode(effectiveStates)}, (el) => { $body })
       ''');
-      return _unwrap(result);
+      return _unwrap(result, resolved.parts);
     });
   }
 
-  dynamic _unwrap(dynamic result) {
+  dynamic _unwrap(dynamic result, [List<Map<String, dynamic>>? parts]) {
     final map = result as Map?;
     if (map == null) throw _NotResolved('evaluation returned nothing');
     if (map['ok'] == true) return map['value'];
@@ -802,8 +820,7 @@ class LocatorImpl extends Locator {
         throw InvalidSelectorError(map['message']?.toString() ??
             'invalid selector: ${_selector.description}');
       case 'strict':
-        throw StrictModeViolation(map['message']?.toString() ??
-            'strict mode violation: ${_selector.description}');
+        throw _strictViolation(map, parts);
       case 'notfound':
         throw _NotResolved('element not found');
       case 'fatal':
@@ -824,14 +841,40 @@ class LocatorImpl extends Locator {
 
   /// Unwraps the `{ok}`/`{error}` envelope of `window.__pwDart.guard`, which
   /// the calls that do not go through [_run] use to report a bad selector.
-  dynamic _unwrapGuard(dynamic result) {
+  dynamic _unwrapGuard(dynamic result, [List<Map<String, dynamic>>? parts]) {
     final map = result as Map?;
     if (map == null) return null;
     if (map['error'] == 'invalid') {
       throw InvalidSelectorError(map['message']?.toString() ??
           'invalid selector: ${_selector.description}');
     }
+    if (map['error'] == 'strict') throw _strictViolation(map, parts);
     return map['value'];
+  }
+
+  /// The locator spelling of [parts], as upstream's messages print it.
+  static String _describeParts(List<Map<String, dynamic>> parts) =>
+      asLocator(Languages.javascript, ParsedSelector(parts).description);
+
+  /// Upstream's strict-mode message, from what the page reported.
+  StrictModeViolation _strictViolation(
+      Map map, List<Map<String, dynamic>>? parts) {
+    final count = map['count'];
+    if (count == null) {
+      return StrictModeViolation(map['message']?.toString() ??
+          'strict mode violation: ${_selector.description}');
+    }
+    final previews = (map['previews'] as List? ?? const []);
+    final buffer = StringBuffer('strict mode violation: '
+        '${_describeParts(parts ?? _selector.parts)} resolved to $count '
+        'elements:');
+    for (var i = 0; i < previews.length; i++) {
+      buffer.write('\n    ${i + 1}) ${previews[i]}');
+    }
+    if (count is num && count > previews.length) {
+      buffer.write('\n    ...');
+    }
+    return StrictModeViolation(buffer.toString());
   }
 
   /// Like [_run], but without retrying: used by the state getters that
@@ -850,8 +893,7 @@ class LocatorImpl extends Locator {
           'invalid selector: ${_selector.description}');
     }
     if (map != null && map['error'] == 'strict') {
-      throw StrictModeViolation(map['message']?.toString() ??
-          'strict mode violation: ${_selector.description}');
+      throw _strictViolation(map, resolved.parts);
     }
     if (map != null && map['error'] == 'fatal') {
       throw ElementError('${map['message']}');
@@ -880,7 +922,7 @@ class LocatorImpl extends Locator {
         () => window.__pwDart.run(${jsonEncode(resolved.parts)}, $strict,
             ${jsonEncode(effectiveStates)}, $_markTargetJs, undefined, $options)
       ''');
-      _unwrap(result);
+      _unwrap(result, resolved.parts);
       return (
         frame: resolved.frame,
         resolver: _resolverJs(resolved.parts, strict),
@@ -1385,7 +1427,13 @@ class LocatorImpl extends Locator {
   @override
   Future<int> count() =>
       _call('queryCount', {'selector': _selector.description}, () async {
-        final resolved = await _resolveFrames(false);
+        final ({CoreFrame frame, List<Map<String, dynamic>> parts}) resolved;
+        try {
+          resolved = await _resolveFrames(false);
+        } on _NotResolved {
+          // An iframe that is not there holds no elements.
+          return 0;
+        }
         final result =
             await resolved.frame.evaluateInjected('() => window.__pwDart.guard('
                 '() => window.__pwDart.count(${jsonEncode(resolved.parts)}))');
@@ -1395,11 +1443,25 @@ class LocatorImpl extends Locator {
   @override
   Future<bool> isVisible({bool strict = true}) =>
       _call('isVisible', {'selector': _selector.description}, () async {
-        final result = await _runOnce(
-            'return window.__pwDart.elementState(el, "visible").matches;',
-            strict: strict,
-            whenMissing: false);
-        return result == true;
+        try {
+          final result = await _runOnce(
+              'return window.__pwDart.elementState(el, "visible").matches;',
+              strict: strict,
+              whenMissing: false);
+          return result == true;
+        } on _NotResolved {
+          return false;
+        } on PlaywrightException catch (error) {
+          // Upstream's isVisible: a bad selector or a strict violation is
+          // reported, but a context torn down by a navigation mid-call just
+          // means nothing is visible yet.
+          if (error is StrictModeViolation ||
+              error is InvalidSelectorError ||
+              error is ElementError) {
+            rethrow;
+          }
+          return false;
+        }
       });
 
   @override
@@ -1514,7 +1576,14 @@ class LocatorImpl extends Locator {
 
   @override
   Future<dynamic> evaluateAll(String expression, {Object? arg}) async {
-    final resolved = await _resolveFrames(false);
+    final ({CoreFrame frame, List<Map<String, dynamic>> parts}) resolved;
+    try {
+      resolved = await _resolveFrames(false);
+    } on _NotResolved {
+      // No frame, no elements: the function still runs, on an empty array.
+      return _unwrapGuard(await _frame.coreFrame.evaluateInjected(
+          '() => window.__pwDart.guard(() => ($expression)([], ${_argJs(arg)}))'));
+    }
     final result = await resolved.frame
         .evaluateInjected('() => window.__pwDart.guard(() => ($expression)('
             'window.__pwDart.queryAll(${jsonEncode(resolved.parts)}), '
