@@ -423,11 +423,13 @@ class FfPage extends EventEmitter
     final loaded = frame.waitForNavigation(
         waitUntil: waitUntil, timeout: timeout ?? const Duration(seconds: 30));
     loaded.catchError((_) {});
-    await session.send('Page.navigate', {
+    final result = await session.send('Page.navigate', {
       'url': url,
       'frameId': frame.id,
       if (referer != null) 'referer': referer,
     });
+    // ffPage.ts: no navigationId means a same-document navigation.
+    if (result['navigationId'] == null) return;
     await loaded;
   }
 
@@ -477,7 +479,12 @@ class FfPage extends EventEmitter
     // Keep the waiter's timeout handled even while Page.navigate stalls on a
     // slow server; the awaited rethrow below still surfaces it.
     loaded.catchError((_) {});
-    await session.send('Page.navigate', {'url': url, 'frameId': frame.id});
+    final result = await session.send('Page.navigate', {
+      'url': url,
+      'frameId': frame.id,
+      if (referer != null) 'referer': referer,
+    });
+    if (result['navigationId'] == null) return;
     await loaded;
   }
 

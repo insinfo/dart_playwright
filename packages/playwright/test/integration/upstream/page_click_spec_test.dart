@@ -411,7 +411,12 @@ void main() {
           "(button) => button.style.setProperty('position', 'fixed')");
       await frame.click('button');
       expect(await frame.evaluate('() => window["result"]'), 'Clicked');
-    }, skip: t.isChromium ? 'fixme: upstream it.fixme(chromium)' : null);
+    },
+        skip: t.isChromium
+            ? 'fixme: upstream it.fixme(chromium)'
+            : t.isWebKit
+                ? kWebKitProcessSwap
+                : null);
 
     test('should click the button behind sticky header', () async {
       await page().setViewportSize(500, 240);

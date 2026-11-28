@@ -513,11 +513,16 @@ class CrPage extends EventEmitter
       'url': url,
       'frameId': frame.id,
       if (referer != null) 'referrer': referer,
+      // crPage.ts: the referer is sent as given, also to another origin.
+      if (referer != null) 'referrerPolicy': 'unsafeUrl',
     });
     if (result['errorText'] != null) {
       throw PlaywrightException(
           'Navigation to $url failed: ${result['errorText']}');
     }
+    // No loaderId: a same-document navigation (an anchor), which commits
+    // at once and never fires another load.
+    if (result['loaderId'] == null) return;
     await loaded;
   }
 
@@ -553,12 +558,16 @@ class CrPage extends EventEmitter
     // Keep the waiter's timeout handled even while Page.navigate stalls on a
     // slow server; the awaited rethrow below still surfaces it.
     loaded.catchError((_) {});
-    final result = await session.send('Page.navigate',
-        {'url': url, if (referer != null) 'referrer': referer});
+    final result = await session.send('Page.navigate', {
+      'url': url,
+      if (referer != null) 'referrer': referer,
+      if (referer != null) 'referrerPolicy': 'unsafeUrl',
+    });
     if (result['errorText'] != null) {
       throw PlaywrightException(
           'Navigation to $url failed: ${result['errorText']}');
     }
+    if (result['loaderId'] == null) return;
     await loaded;
   }
 

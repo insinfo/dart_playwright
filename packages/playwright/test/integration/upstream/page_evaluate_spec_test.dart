@@ -14,8 +14,6 @@ import 'page_specs_server.dart';
 const _noArg = 'API ausente: argumento em Page.evaluate';
 const _ffThrown = 'fixme(porte): Juggler devolve exceptionDetails vazio para '
     'um valor primitivo lancado';
-const _wkPending = 'fixme(porte): no WebKit uma avaliacao pendente nao e '
-    'rejeitada quando o documento navega';
 
 void main() {
   pageSpecs('page-evaluate.spec.ts', (t) {
@@ -93,10 +91,26 @@ void main() {
       expect(await page().evaluate('() => Promise.resolve(8 * 7)'), 56);
     });
 
-    test('should work right after framenavigated', () {},
-        skip: 'API ausente: Page.onFrameNavigated');
-    test('should work right after a cross-origin navigation', () {},
-        skip: 'API ausente: Page.onFrameNavigated');
+    test('should work right after framenavigated', () async {
+      Future<dynamic>? frameEvaluation;
+      final sub = page().onFrameNavigated.listen((frame) {
+        frameEvaluation ??= frame.evaluate('() => 6 * 7');
+      });
+      addTearDown(sub.cancel);
+      await page().goto(t.server.EMPTY_PAGE);
+      expect(await frameEvaluation, 42);
+    });
+
+    test('should work right after a cross-origin navigation', () async {
+      await page().goto(t.server.EMPTY_PAGE);
+      Future<dynamic>? frameEvaluation;
+      final sub = page().onFrameNavigated.listen((frame) {
+        frameEvaluation ??= frame.evaluate('() => 6 * 7');
+      });
+      addTearDown(sub.cancel);
+      await page().goto('${t.server.CROSS_PROCESS_PREFIX}/empty.html');
+      expect(await frameEvaluation, 42);
+    }, skip: t.isWebKit ? kWebKitProcessSwap : null);
     test('should work from-inside an exposed function', () {}, skip: _noArg);
 
     test('should reject promise with exception', () async {
@@ -322,7 +336,7 @@ void main() {
     }'''),
       ]);
       expect('${await errorPromise}', contains('navigation'));
-    }, skip: t.isWebKit ? _wkPending : null);
+    });
 
     test('should not throw an error when evaluation does a navigation',
         () async {

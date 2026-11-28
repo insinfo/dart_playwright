@@ -620,16 +620,28 @@ class PageImpl implements Page {
   @override
   Future<void> goto(String url,
           {WaitUntilState? waitUntil, Duration? timeout, String? referer}) =>
-      _call(
-          'Frame',
-          'goto',
-          {'url': url},
-          () => _corePage.goto(
+      _call('Frame', 'goto', {'url': url}, () async {
+        // helper.ts#completeUserURL: a bare `localhost:port/path` is http.
+        var target = url;
+        if (target.startsWith('localhost') || target.startsWith('127.0.0.1')) {
+          target = 'http://$target';
+        }
+        try {
+          await _corePage.goto(
               constructURLBasedOnBaseURL(
-                  _corePage.browserContext?.options.baseURL, url),
+                  _corePage.browserContext?.options.baseURL, target),
               waitUntil: waitUntil,
               timeout: timeout,
-              referer: referer));
+              referer: referer);
+        } on PlaywrightException catch (error) {
+          // The engine reports the URL it was handed, already encoded;
+          // upstream names the one the caller wrote.
+          if (error is TimeoutException || error.message.contains(url)) {
+            rethrow;
+          }
+          throw PlaywrightException('${error.message}\n  navigating to "$url"');
+        }
+      });
 
   @override
   Future<void> waitForLoadState(
@@ -1057,8 +1069,8 @@ class PageImpl implements Page {
       _mainFrame.fill(selector, text);
 
   @override
-  Future<String> content() => _call(
-      'Frame', 'content', const {}, () => _corePage.mainFrame.content());
+  Future<String> content() =>
+      _call('Frame', 'content', const {}, () => _corePage.mainFrame.content());
 
   @override
   Future<String> url() async {

@@ -231,7 +231,8 @@ class CoreFrame {
     _emitter.on('lifecycle', onEvent);
 
     try {
-      if (timeout != null) {
+      // Upstream's `timeout: 0` waits forever.
+      if (timeout != null && timeout != Duration.zero) {
         await completer.future.timeout(timeout);
       } else {
         await completer.future;

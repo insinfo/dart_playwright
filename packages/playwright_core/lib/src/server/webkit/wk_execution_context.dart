@@ -18,6 +18,30 @@ class WkExecutionContext implements CoreExecutionContext {
 
   WkExecutionContext(this.session, this.executionContextId);
 
+  final Completer<void> _destroyed = Completer<void>();
+
+  /// Called when the frame got a new document. WebKit never answers a
+  /// command still pending in the old one (a promise that was awaiting), so
+  /// upstream rejects them itself (wkPage.ts#_onExecutionContextsCleared).
+  void markDestroyed() {
+    if (!_destroyed.isCompleted) _destroyed.complete();
+  }
+
+  Future<Map<String, dynamic>> _send(String method,
+      [Map<String, dynamic>? params]) {
+    if (_destroyed.isCompleted) {
+      return Future.error(PlaywrightException(
+          'Execution context was destroyed, most likely because of a '
+          'navigation'));
+    }
+    return Future.any([
+      session.sendToTarget(method, params),
+      _destroyed.future.then<Map<String, dynamic>>((_) =>
+          throw PlaywrightException('Execution context was destroyed, most '
+              'likely because of a navigation')),
+    ]);
+  }
+
   @override
   Object get contextId => executionContextId ?? 'default';
 
@@ -31,7 +55,7 @@ class WkExecutionContext implements CoreExecutionContext {
     // awaitPromise — `this` is the promise, and the flag settles it. A
     // rejected promise comes back as `wasThrown`, which is how an async
     // function that throws surfaces as an error here instead of as a value.
-    final result = await session.sendToTarget('Runtime.evaluate', {
+    final result = await _send('Runtime.evaluate', {
       'expression': expression,
       'returnByValue': false,
       // wkExecutionContext.ts: as a user gesture, like the other engines.
@@ -42,7 +66,7 @@ class WkExecutionContext implements CoreExecutionContext {
     final remote = result['result'] as Map<String, dynamic>?;
     final objectId = remote?['objectId'] as String?;
     if (objectId == null) return remote?['value'];
-    final byValue = await session.sendToTarget('Runtime.callFunctionOn', {
+    final byValue = await _send('Runtime.callFunctionOn', {
       'functionDeclaration': '(function() { return this; })',
       'objectId': objectId,
       'returnByValue': true,
@@ -54,7 +78,7 @@ class WkExecutionContext implements CoreExecutionContext {
 
   @override
   Future<CoreJSHandle> rawEvaluateHandle(String expression) async {
-    final result = await session.sendToTarget('Runtime.evaluate', {
+    final result = await _send('Runtime.evaluate', {
       'expression': expression,
       'returnByValue': false,
       'emulateUserGesture': true,
@@ -67,7 +91,7 @@ class WkExecutionContext implements CoreExecutionContext {
     // Same trick as [rawEvaluate]: Runtime.evaluate does not settle a
     // promise, so an async function would hand back the promise itself
     // instead of the element it resolves to.
-    final settled = await session.sendToTarget('Runtime.callFunctionOn', {
+    final settled = await _send('Runtime.callFunctionOn', {
       'functionDeclaration': '(function() { return this; })',
       'objectId': objectId,
       'returnByValue': false,
@@ -92,7 +116,7 @@ class WkExecutionContext implements CoreExecutionContext {
   Future<dynamic> callFunctionOn(
       String functionDeclaration, List<Map<String, dynamic>> arguments,
       {required String objectId}) async {
-    final result = await session.sendToTarget('Runtime.callFunctionOn', {
+    final result = await _send('Runtime.callFunctionOn', {
       'functionDeclaration': functionDeclaration,
       'objectId': objectId,
       'arguments': arguments,

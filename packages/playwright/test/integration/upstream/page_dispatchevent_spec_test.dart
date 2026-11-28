@@ -140,7 +140,8 @@ void main() {
       expect(await page().evaluate('alpha'), 10);
       expect(await page().evaluate('beta'), 20);
       expect(await page().evaluate('gamma'), 30);
-      expect(await page().evaluate('absolute'), isFalse);
+      // toBeFalsy: o WebKit deixa `absolute` como null.
+      expect(await page().evaluate('absolute'), anyOf(isNull, isFalse));
     });
 
     test('should dispatch absolute device orientation event', () async {

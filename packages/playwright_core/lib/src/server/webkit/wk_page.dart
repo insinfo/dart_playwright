@@ -88,6 +88,8 @@ class WkPage extends EventEmitter
           (context['type'] != null && context['type'] != 'normal')) {
         return;
       }
+      final previous = _contexts.contextFor(frameId);
+      if (previous is WkExecutionContext) previous.markDestroyed();
       _contexts.contextCreated(
           frameId, WkExecutionContext(session, context['id'] as int));
     });
