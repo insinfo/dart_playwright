@@ -59,8 +59,8 @@ class CoreFrame {
     }
     return Future.any<T>([
       operation,
-      _detachedSignal.future.then<T>(
-          (_) => throw PlaywrightException('Frame was detached')),
+      _detachedSignal.future
+          .then<T>((_) => throw PlaywrightException('Frame was detached')),
     ]);
   }
 
