@@ -49,16 +49,50 @@ class WkExecutionContext implements CoreExecutionContext {
   Future<dynamic> rawEvaluate(String expression) async {
     // WebKit's `Runtime.evaluate` has no awaitPromise flag, and it does not
     // tag a promise with `subtype: 'promise'` either, so asking for the value
-    // straight away hands back `{}` for anything asynchronous. The way out is
-    // the one upstream takes (wkExecutionContext.ts): get a handle, then ask
-    // for it by value through `Runtime.callFunctionOn`, which *does* have
-    // awaitPromise — `this` is the promise, and the flag settles it. A
-    // rejected promise comes back as `wasThrown`, which is how an async
-    // function that throws surfaces as an error here instead of as a value.
-    final result = await _send('Runtime.evaluate', {
-      'expression': expression,
+    // straight away hands back `{}` for anything asynchronous. Upstream
+    // (wkExecutionContext.ts) runs every evaluation as one
+    // `Runtime.callFunctionOn` with returnByValue and awaitPromise, which
+    // answers a synchronous result in the same response. That matters when
+    // the evaluation navigates synchronously (`location.reload()` on
+    // about:blank): a second round trip after the code ran lands in a
+    // document that is already gone.
+    //
+    // So the expression is first only *compiled*, as the body of a function
+    // (nothing of it runs yet), and that function is then called by
+    // `Runtime.callFunctionOn`, the single step that runs the code. `this` is
+    // the function there; calling it bare gives the code the global `this`
+    // a top-level evaluation would have. A rejected promise comes back as
+    // `wasThrown`, which is how an async function that throws surfaces as an
+    // error here instead of as a value.
+    final compiled = await _send('Runtime.evaluate', {
+      'expression': '(function() { return (\n$expression\n); })',
       'returnByValue': false,
+      if (executionContextId != null) 'contextId': executionContextId,
+    });
+    final function = compiled['result'] as Map<String, dynamic>?;
+    final functionId = function?['objectId'] as String?;
+    if (compiled['wasThrown'] == true || functionId == null) {
+      // Not an expression (a statement list, `1 + 2;`): evaluate it as a
+      // program, then read the value off the handle.
+      return _evaluateProgram(expression);
+    }
+    final result = await _send('Runtime.callFunctionOn', {
+      'functionDeclaration': '(function() { return this(); })',
+      'objectId': functionId,
+      'returnByValue': true,
+      'awaitPromise': true,
       // wkExecutionContext.ts: as a user gesture, like the other engines.
+      'emulateUserGesture': true,
+    });
+    _checkThrown(result);
+    return (result['result'] as Map<String, dynamic>?)?['value'];
+  }
+
+  /// [rawEvaluate] for a [program] that is not a single expression.
+  Future<dynamic> _evaluateProgram(String program) async {
+    final result = await _send('Runtime.evaluate', {
+      'expression': program,
+      'returnByValue': false,
       'emulateUserGesture': true,
       if (executionContextId != null) 'contextId': executionContextId,
     });

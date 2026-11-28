@@ -430,7 +430,8 @@ LaunchConfiguration resolveLaunchConfiguration(
 
   if (options.saveHar != null) {
     contextOptions['recordHar'] = {
-      'path': p.absolute(options.saveHar!),
+      // path.resolve, as upstream: absolute and with the platform's separators.
+      'path': p.normalize(p.absolute(options.saveHar!)),
       'mode': 'minimal',
       if (options.saveHarGlob != null) 'urlFilter': options.saveHarGlob,
     };

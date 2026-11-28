@@ -22,9 +22,18 @@ import 'package:playwright_isomorphic/playwright_isomorphic.dart'
         OpenPageAction,
         PythonLanguageGenerator,
         deviceDescriptors;
+import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
 const _url = 'http://localhost:8907/empty.html';
+
+/// Where `--save-har=/tmp/har.har` ends up: the CLI resolves it, as upstream's
+/// `path.resolve`, so on Windows it gains the drive and backslashes (upstream's
+/// specs use `testInfo.outputPath('har.har')` for the same reason).
+final _har = p.normalize(p.absolute('/tmp/har.har'));
+
+/// [_har] inside a generated string literal, where a backslash is escaped.
+final _harLiteral = _har.replaceAll(r'\', r'\\');
 
 /// As flags como o comando as recebe.
 OpenOptions _parse(List<String> args) {
@@ -186,7 +195,7 @@ test('test', async ({ page }) => {'''));
           _header(['--save-har=/tmp/har.har', '--save-har-glob=**/*.js'],
               JavaScriptLanguageGenerator(true)),
           contains('''test('test', async ({ page }) => {
-  await page.routeFromHAR('/tmp/har.har', {
+  await page.routeFromHAR('$_harLiteral', {
     url: '**/*.js'
   });'''));
     });
@@ -240,7 +249,7 @@ def browser_context_args(browser_context_args, playwright):
       expect(
           _header(['--save-har=/tmp/har.har', '--save-har-glob=**/*.js'],
               PythonLanguageGenerator(true, false)),
-          contains('context.route_from_har("/tmp/har.har", url="**/*.js")'));
+          contains('context.route_from_har("$_harLiteral", url="**/*.js")'));
     });
   });
 
@@ -426,7 +435,7 @@ void main() {
   playwrightTest('test', (t) async {
     final context = await t.browser.newContext(serviceWorkers: 'block');
     final page = await context.newPage();
-    await page.routeFromHAR('/tmp/har.har', url: '**/*.js');
+    await page.routeFromHAR('$_harLiteral', url: '**/*.js');
 
     await context.close();
   });
@@ -436,7 +445,7 @@ void main() {
               DartLanguageGenerator(DartLanguageMode.library)),
           contains("  final context = await browser.newContext("
               "serviceWorkers: 'block');\n"
-              "  await context.routeFromHAR('/tmp/har.har');\n"));
+              "  await context.routeFromHAR('$_harLiteral');\n"));
     });
 
     test(
@@ -500,8 +509,10 @@ void main() {
           .contextOptions['recordHar'] as Map;
       expect(har['mode'], 'minimal');
       expect(har['urlFilter'], '**/*.js');
-      expect((har['path'] as String).endsWith('/out.har'), isTrue);
-      expect(har['path'], startsWith('/'));
+      // path.resolve(process.cwd(), 'out.har'), with the platform's
+      // separators.
+      expect(har['path'], p.join(p.current, 'out.har'));
+      expect(p.isAbsolute(har['path'] as String), isTrue);
     });
 
     test('mensagens de erro do upstream', () {
