@@ -110,7 +110,7 @@ void main() {
         main().selectOption('select', 'blue'),
         page().waitForNavigation(),
       ]);
-      expect(await page().url(), contains('empty.html'));
+      expect(page().url(), contains('empty.html'));
     });
 
     test('should select multiple options', () async {

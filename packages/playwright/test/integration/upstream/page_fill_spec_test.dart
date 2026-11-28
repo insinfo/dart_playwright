@@ -419,7 +419,7 @@ void main() {
         page().fill('input', '2020-03-02'),
         page().waitForNavigation(),
       ]);
-      expect(await page().url(), contains('empty.html'));
+      expect(page().url(), contains('empty.html'));
     });
 
     test('fill back to back', () async {

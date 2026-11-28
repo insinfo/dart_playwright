@@ -30,13 +30,13 @@ void main() {
 
     test('should work @smoke', () async {
       await page().goto(t.server.EMPTY_PAGE);
-      expect(await page().url(), t.server.EMPTY_PAGE);
+      expect(page().url(), t.server.EMPTY_PAGE);
     });
 
     test('should work with file URL', () async {
       final fileurl = Uri.file(t.server.asset('empty.html')).toString();
       await page().goto(fileurl);
-      expect((await page().url()).toLowerCase(), fileurl.toLowerCase());
+      expect((page().url()).toLowerCase(), fileurl.toLowerCase());
       expect(page().frames().length, 1);
     });
 
@@ -49,13 +49,13 @@ void main() {
       final fileurl =
           Uri.file(t.server.asset('frames/two-frames.html')).toString();
       await page().goto(fileurl);
-      expect((await page().url()).toLowerCase(), fileurl.toLowerCase());
+      expect((page().url()).toLowerCase(), fileurl.toLowerCase());
       expect(page().frames().length, 3);
     });
 
     test('should use http for no protocol', () async {
       await page().goto(t.server.EMPTY_PAGE.substring('http://'.length));
-      expect(await page().url(), t.server.EMPTY_PAGE);
+      expect(page().url(), t.server.EMPTY_PAGE);
     });
 
     for (final name in [
@@ -72,11 +72,11 @@ void main() {
 
     test('should work with anchor navigation', () async {
       await page().goto(t.server.EMPTY_PAGE);
-      expect(await page().url(), t.server.EMPTY_PAGE);
+      expect(page().url(), t.server.EMPTY_PAGE);
       await page().goto('${t.server.EMPTY_PAGE}#foo');
-      expect(await page().url(), '${t.server.EMPTY_PAGE}#foo');
+      expect(page().url(), '${t.server.EMPTY_PAGE}#foo');
       await page().goto('${t.server.EMPTY_PAGE}#bar');
-      expect(await page().url(), '${t.server.EMPTY_PAGE}#bar');
+      expect(page().url(), '${t.server.EMPTY_PAGE}#bar');
     });
 
     for (final name in [
@@ -262,16 +262,16 @@ void main() {
           timeout: const Duration(seconds: 10));
       if (t.isChromium) {
         expect(error, isNull);
-        await expectPoll(() => page().url(), '${t.server.PREFIX}/b');
+        await expectPoll(() async => page().url(), '${t.server.PREFIX}/b');
       } else if (t.isWebKit) {
         expect(
             '$error',
             contains('Navigation to "${t.server.PREFIX}/b" is interrupted by '
                 'another navigation to "${t.server.PREFIX}/c"'));
-        await expectPoll(() => page().url(), '${t.server.PREFIX}/c');
+        await expectPoll(() async => page().url(), '${t.server.PREFIX}/c');
       } else {
         expect('$error', contains('NS_BINDING_ABORTED'));
-        await expectPoll(() => page().url(), '${t.server.PREFIX}/c');
+        await expectPoll(() async => page().url(), '${t.server.PREFIX}/c');
       }
     });
 
@@ -300,7 +300,7 @@ void main() {
       await expectPoll(() async => List.of(events),
           ['started c', 'started b', 'finished c', 'finished b']);
       expect(error, isNull);
-      expect(await page().url(), '${t.server.PREFIX}/b');
+      expect(page().url(), '${t.server.PREFIX}/b');
     });
 
     for (final name in [
@@ -348,7 +348,7 @@ void main() {
       expect(request1.headers.value('referer'), referer);
       expect(request2.headers.value('referer'),
           noReferrer ? isNull : '${t.server.PREFIX}/grid.html');
-      expect(await page().url(), '${t.server.PREFIX}/grid.html');
+      expect(page().url(), '${t.server.PREFIX}/grid.html');
     }
 
     test('should send referer', () => refererCase('http://google.com/'));
@@ -452,7 +452,7 @@ void main() {
     test('should return url with basic auth info', () async {
       final url = 'http://admin:admin@localhost:${t.server.port}/empty.html';
       await page().goto(url);
-      expect(await page().url(), url);
+      expect(page().url(), url);
     }, skip: 'fixme(porte): page.url() devolve a URL sem as credenciais');
   });
 }
