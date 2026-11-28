@@ -50,7 +50,8 @@ class WkPage extends EventEmitter
   WkPage(this.session, {this.browserContextId}) {
     frameManager = CoreFrameManager(this);
     keyboard = Keyboard(WkRawKeyboard(session));
-    mouse = Mouse(WkRawMouse(session), modifiers: () => keyboard.modifiers);
+    mouse = Mouse(WkRawMouse(session)..setPage(this),
+        modifiers: () => keyboard.modifiers);
     touchscreen = Touchscreen(WkRawTouchscreen(session));
     networkManager = WkNetworkManager(session);
     forwardNetworkEvents(networkManager, this);
