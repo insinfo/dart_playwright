@@ -165,15 +165,38 @@ Future<String> viewerSourceStamp(String packageRoot) async {
       final name = entity.path
           .replaceAll(r'\', '/')
           .substring(packageRoot.replaceAll(r'\', '/').length + 1);
-      inputs[name] = sha1.convert(await entity.readAsBytes()).toString();
+      inputs[name] = sha1.convert(await _sourceBytes(entity)).toString();
     }
   }
   inputs['lib/src/wire.dart'] = sha1
-      .convert(await File('$packageRoot/lib/src/wire.dart').readAsBytes())
+      .convert(await _sourceBytes(File('$packageRoot/lib/src/wire.dart')))
       .toString();
   final names = inputs.keys.toList()..sort();
   final joined = [for (final name in names) '$name:${inputs[name]}'].join('\n');
   return sha1.convert(utf8.encode(joined)).toString();
+}
+
+/// The bytes of [file] as the stamp sees them: a text source with its line
+/// endings as LF.
+///
+/// A Windows checkout with `core.autocrlf` (the default on the GitHub
+/// runners) writes every text file with CRLF, so hashing raw bytes there gave
+/// a stamp no build on another system could match. Binary files (the icon
+/// font) are hashed as they are.
+Future<List<int>> _sourceBytes(File file) async {
+  final bytes = await file.readAsBytes();
+  if (!const {'.dart', '.html', '.css', '.txt', '.js', '.json'}
+      .any(file.path.endsWith)) {
+    return bytes;
+  }
+  final normalized = <int>[];
+  for (var i = 0; i < bytes.length; i++) {
+    if (bytes[i] == 0x0d && i + 1 < bytes.length && bytes[i + 1] == 0x0a) {
+      continue;
+    }
+    normalized.add(bytes[i]);
+  }
+  return normalized;
 }
 
 Future<String?> _resolvePackageRoot() async {
