@@ -8,6 +8,7 @@
 
 import 'dart:convert';
 
+import 'package:playwright_isomorphic/src/js_regexp.dart' as iso;
 import 'package:playwright_isomorphic/src/selector_parser.dart' as iso;
 
 /// How a piece of text is matched: a literal string (exact or a
@@ -448,6 +449,8 @@ class Selectors {
         return nth(index);
       case 'visible':
         return visible(text == 'true');
+      case 'role':
+        return _roleEngine(text);
       case 'internal:describe':
         return {'engine': 'describe', 'description': text};
       case 'internal:text':
@@ -456,6 +459,158 @@ class Selectors {
     if (name.startsWith('internal:')) return _parseInternalPart('$name=$text');
     throw _UnsupportedEngine(
         'Unknown engine "$name" while parsing selector $source');
+  }
+
+  static const _kAriaCheckedRoles = [
+    'checkbox',
+    'menuitemcheckbox',
+    'option',
+    'radio',
+    'switch',
+    'menuitemradio',
+    'treeitem'
+  ];
+  static const _kAriaPressedRoles = ['button'];
+  static const _kAriaSelectedRoles = [
+    'gridcell',
+    'option',
+    'row',
+    'tab',
+    'rowheader',
+    'columnheader',
+    'treeitem'
+  ];
+  static const _kAriaExpandedRoles = [
+    'application',
+    'button',
+    'checkbox',
+    'combobox',
+    'gridcell',
+    'link',
+    'listbox',
+    'menuitem',
+    'row',
+    'rowheader',
+    'tab',
+    'treeitem',
+    'columnheader',
+    'menuitemcheckbox',
+    'menuitemradio',
+    'switch'
+  ];
+  static const _kAriaLevelRoles = ['heading', 'listitem', 'row', 'treeitem'];
+
+  /// The public `role=` engine: `role=button[name="Hi"][pressed]`.
+  ///
+  /// Ports the attribute validation of upstream's `roleSelectorEngine.ts`; a
+  /// bad attribute becomes an `invalid` part carrying upstream's message.
+  static Map<String, dynamic> _roleEngine(String body) {
+    final iso.AttributeSelector parsed;
+    try {
+      parsed = iso.parseAttributeSelector(body, true);
+    } on iso.InvalidSelectorError catch (error) {
+      return _invalid(error.message);
+    }
+    if (parsed.name.isEmpty) return _invalid('Role must not be empty');
+    final role = parsed.name;
+    final part = <String, dynamic>{'engine': 'role', 'role': role};
+    String jsonish(Object? v) => v is String ? jsonEncode(v) : '$v';
+    String? checkRole(String attr, List<String> roles) {
+      if (roles.contains(role)) return null;
+      final sorted = [...roles]..sort();
+      return '"$attr" attribute is only supported for roles: '
+          '${sorted.map((r) => '"$r"').join(', ')}';
+    }
+
+    String? checkValues(iso.AttributeSelectorPart attr, List<Object> values) {
+      if (attr.op != '<truthy>' && !values.contains(attr.value)) {
+        return '"${attr.name}" must be one of '
+            '${values.map(jsonish).join(', ')}';
+      }
+      return null;
+    }
+
+    String? checkOp(iso.AttributeSelectorPart attr) {
+      if (attr.op != '<truthy>' && attr.op != '=') {
+        return '"${attr.name}" does not support "${attr.op}" matcher';
+      }
+      return null;
+    }
+
+    Map<String, dynamic> matcher(iso.AttributeSelectorPart attr) {
+      final value = attr.value;
+      if (value is iso.JsRegExp) {
+        return {
+          'op': attr.op,
+          'regex': {'source': value.source, 'flags': value.flags},
+        };
+      }
+      return {
+        'op': attr.op,
+        'value': '$value',
+        'caseSensitive': attr.caseSensitive,
+      };
+    }
+
+    for (final attr in parsed.attributes) {
+      final truthy = attr.op == '<truthy>';
+      String? error;
+      switch (attr.name) {
+        case 'checked':
+        case 'pressed':
+          error = checkRole(
+                  attr.name,
+                  attr.name == 'checked'
+                      ? _kAriaCheckedRoles
+                      : _kAriaPressedRoles) ??
+              checkValues(attr, [true, false, 'mixed']) ??
+              checkOp(attr);
+          part[attr.name] = truthy ? true : attr.value;
+          break;
+        case 'selected':
+        case 'expanded':
+          error = checkRole(
+                  attr.name,
+                  attr.name == 'selected'
+                      ? _kAriaSelectedRoles
+                      : _kAriaExpandedRoles) ??
+              checkValues(attr, [true, false]) ??
+              checkOp(attr);
+          part[attr.name] = truthy ? true : attr.value;
+          break;
+        case 'level':
+          error = checkRole(attr.name, _kAriaLevelRoles);
+          final value = attr.value;
+          final level = value is num ? value : num.tryParse('$value');
+          if (error == null && (attr.op != '=' || level == null)) {
+            error = '"level" attribute must be compared to a number';
+          }
+          part['level'] = level;
+          break;
+        case 'disabled':
+        case 'include-hidden':
+          error = checkValues(attr, [true, false]) ?? checkOp(attr);
+          part[attr.name == 'disabled' ? 'disabled' : 'includeHidden'] =
+              truthy ? true : attr.value;
+          break;
+        case 'name':
+        case 'description':
+          if (truthy) {
+            error = '"${attr.name}" attribute must have a value';
+          } else if (attr.value is! String && attr.value is! iso.JsRegExp) {
+            error = '"${attr.name}" attribute must be a string or a regular '
+                'expression';
+          }
+          part['${attr.name}Attr'] = matcher(attr);
+          break;
+        default:
+          error = 'Unknown attribute "${attr.name}", must be one of '
+              '"checked", "description", "disabled", "expanded", '
+              '"include-hidden", "level", "name", "pressed", "selected".';
+      }
+      if (error != null) return _invalid(error);
+    }
+    return part;
   }
 
   /// The `internal:*` engines, which is the spelling the in-page selector

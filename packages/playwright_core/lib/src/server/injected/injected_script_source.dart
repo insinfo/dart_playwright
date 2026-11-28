@@ -256,6 +256,28 @@ function queryTestId(root, names, spec) {
   }));
 }
 
+// Ports selectorUtils.ts#matchesAttributePart for the role engine's name and
+// description, whose string values are whitespace-normalized first.
+function matchesRoleAttribute(value, attr) {
+  if (attr.regex)
+    return !!value.match(toRegExp(attr.regex));
+  let expected = normalizeWhiteSpace(attr.value);
+  let actual = value;
+  if (!attr.caseSensitive) {
+    expected = expected.toUpperCase();
+    actual = actual.toUpperCase();
+  }
+  switch (attr.op) {
+    case '=': return actual === expected;
+    case '*=': return actual.includes(expected);
+    case '^=': return actual.startsWith(expected);
+    case '$=': return actual.endsWith(expected);
+    case '|=': return actual === expected || actual.startsWith(expected + '-');
+    case '~=': return actual.split(' ').includes(expected);
+  }
+  return false;
+}
+
 function queryRole(root, options) {
   const result = [];
   for (const element of allElementsPiercing(root)) {
@@ -275,6 +297,17 @@ function queryRole(root, options) {
       continue;
     if (!options.includeHidden && isElementHiddenForAria(element))
       continue;
+    // The public `role=` engine: `[name="x"]`, `[name*="x"i]`, `[name=/re/]`.
+    if (options.nameAttr !== undefined) {
+      const accessibleName = normalizeWhiteSpace(getElementAccessibleName(element, !!options.includeHidden));
+      if (!matchesRoleAttribute(accessibleName, options.nameAttr))
+        continue;
+    }
+    if (options.descriptionAttr !== undefined) {
+      const accessibleDescription = normalizeWhiteSpace(getElementAccessibleDescription(element, !!options.includeHidden));
+      if (!matchesRoleAttribute(accessibleDescription, options.descriptionAttr))
+        continue;
+    }
     if (options.name !== undefined) {
       const accessibleName = normalizeWhiteSpace(getElementAccessibleName(element, !!options.includeHidden));
       const spec = options.name.regex
