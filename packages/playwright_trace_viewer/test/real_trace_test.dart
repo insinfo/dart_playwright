@@ -90,6 +90,12 @@ void main() {
       await page.locator('li').first.waitFor();
       await page.locator('#items').innerText();
       await page.title();
+      // The filmstrip starts without holding the page up (upstream's
+      // screencast does not either), and each frame comes back from the
+      // compositor on its own schedule. These actions take a fraction of a
+      // second, and on a loaded macOS runner the trace stopped before the
+      // first frame arrived: an empty filmstrip and no screenshot to serve.
+      await page.waitForTimeout(const Duration(seconds: 1));
 
       final path = '${outputDir.path}/trace.zip';
       await context.tracing.stop(path: path);
