@@ -11,8 +11,6 @@ import 'page_specs_server.dart';
 
 const _noResponse = 'API ausente: Page.goto devolvendo Response';
 const _noHttps = 'Sem equivalente: o servidor de teste do porte nao tem HTTPS';
-const _noDefaults =
-    'API ausente: setDefaultTimeout/setDefaultNavigationTimeout';
 
 void main() {
   pageSpecs('page-goto.spec.ts', (t) {
@@ -164,17 +162,66 @@ void main() {
       }
     });
 
-    test('should fail when exceeding maximum navigation timeout', () {},
-        skip: _noResponse);
-    for (final name in [
-      'should fail when exceeding default maximum navigation timeout',
-      'should fail when exceeding browser context navigation timeout',
-      'should fail when exceeding default maximum timeout',
-      'should fail when exceeding browser context timeout',
-      'should prioritize default navigation timeout over default timeout',
-    ]) {
-      test(name, () {}, skip: _noDefaults);
-    }
+    test('should fail when exceeding maximum navigation timeout', () async {
+      t.server.setRoute('/empty.html', (req, res) => Completer<void>().future);
+      final error = await errorOf(page().goto('${t.server.PREFIX}/empty.html',
+          timeout: const Duration(milliseconds: 1)));
+      expect('$error', contains('Timeout 1ms exceeded.'));
+      expect('$error', contains('${t.server.PREFIX}/empty.html'));
+      expect(error, isA<TimeoutException>());
+    });
+    test('should fail when exceeding default maximum navigation timeout',
+        () async {
+      t.server.setRoute('/empty.html', (req, res) => Completer<void>().future);
+      page()
+          .context()
+          .setDefaultNavigationTimeout(const Duration(milliseconds: 2));
+      page().setDefaultNavigationTimeout(const Duration(milliseconds: 1));
+      final error = await errorOf(page().goto('${t.server.PREFIX}/empty.html'));
+      expect('$error', contains('Timeout 1ms exceeded.'));
+      expect('$error', contains('${t.server.PREFIX}/empty.html'));
+      expect(error, isA<TimeoutException>());
+    });
+    test('should fail when exceeding browser context navigation timeout',
+        () async {
+      t.server.setRoute('/empty.html', (req, res) => Completer<void>().future);
+      page()
+          .context()
+          .setDefaultNavigationTimeout(const Duration(milliseconds: 2));
+      final error = await errorOf(page().goto('${t.server.PREFIX}/empty.html'));
+      expect('$error', contains('Timeout 2ms exceeded.'));
+      expect('$error', contains('${t.server.PREFIX}/empty.html'));
+      expect(error, isA<TimeoutException>());
+    });
+    test('should fail when exceeding default maximum timeout', () async {
+      t.server.setRoute('/empty.html', (req, res) => Completer<void>().future);
+      page().context().setDefaultNavigationTimeout(null);
+      page().context().setDefaultTimeout(const Duration(milliseconds: 2));
+      page().setDefaultTimeout(const Duration(milliseconds: 1));
+      final error = await errorOf(page().goto('${t.server.PREFIX}/empty.html'));
+      expect('$error', contains('Timeout 1ms exceeded.'));
+      expect('$error', contains('${t.server.PREFIX}/empty.html'));
+      expect(error, isA<TimeoutException>());
+    });
+    test('should fail when exceeding browser context timeout', () async {
+      t.server.setRoute('/empty.html', (req, res) => Completer<void>().future);
+      page().context().setDefaultNavigationTimeout(null);
+      page().context().setDefaultTimeout(const Duration(milliseconds: 2));
+      final error = await errorOf(page().goto('${t.server.PREFIX}/empty.html'));
+      expect('$error', contains('Timeout 2ms exceeded.'));
+      expect('$error', contains('${t.server.PREFIX}/empty.html'));
+      expect(error, isA<TimeoutException>());
+    });
+    test('should prioritize default navigation timeout over default timeout',
+        () async {
+      t.server.setRoute('/empty.html', (req, res) => Completer<void>().future);
+      page().setDefaultTimeout(Duration.zero);
+      page().setDefaultNavigationTimeout(const Duration(milliseconds: 1));
+      final error = await errorOf(page().goto('${t.server.PREFIX}/empty.html'));
+      expect('$error', contains('Timeout 1ms exceeded.'));
+      expect('$error', contains('${t.server.PREFIX}/empty.html'));
+      expect(error, isA<TimeoutException>());
+    });
 
     test('should disable timeout when its set to 0', () async {
       var loaded = false;

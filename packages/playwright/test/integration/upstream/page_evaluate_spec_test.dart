@@ -1,7 +1,7 @@
 // Porte de tests/page/page-evaluate.spec.ts.
 //
-// `Page.evaluate` do porte nao recebe argumento: todo teste cujo assunto e a
-// transferencia do argumento (NaN, -0, typed arrays, handles...) fica como
+// O argumento do `Page.evaluate` do porte vai como JSON: os testes cujo
+// assunto e transferir NaN, -0, typed arrays, datas ou handles ficam como
 // `API ausente`. `undefined` volta como `null`; um `Error` volta como
 // `EvaluatedJsError`; data, URL e RegExp como DateTime, Uri e RegExp.
 import 'package:playwright/playwright.dart';
@@ -11,7 +11,8 @@ import 'package:test/test.dart';
 
 import 'page_specs_server.dart';
 
-const _noArg = 'API ausente: argumento em Page.evaluate';
+const _noArg = 'API ausente: argumento nao-JSON em Page.evaluate '
+    '(NaN, -0, Infinity, undefined, Date, RegExp, Map, typed array, handle)';
 const _ffThrown = 'fixme(porte): Juggler devolve exceptionDetails vazio para '
     'um valor primitivo lancado';
 
@@ -23,6 +24,92 @@ void main() {
       expect(await page().evaluate('() => 7 * 3'), 21);
     });
 
+    test('should transfer arrays', () async {
+      expect(await page().evaluate('(a) => a', arg: [1, 2, 3]), [1, 2, 3]);
+    });
+
+    test('should transfer arrays as arrays, not objects', () async {
+      expect(await page().evaluate('(a) => Array.isArray(a)', arg: [1, 2, 3]),
+          true);
+    });
+
+    test('should work with unicode chars', () async {
+      expect(await page().evaluate("(a) => a['中文字符']", arg: {'中文字符': 42}), 42);
+    });
+
+    test('should work with large strings', () async {
+      final expected = 'x' * 40000;
+      expect(await page().evaluate('(data) => data', arg: expected), expected);
+    });
+
+    test('should work with large unicode strings', () async {
+      final expected = '🎭' * 10000;
+      expect(await page().evaluate('(data) => data', arg: expected), expected);
+    });
+
+    test('should work from-inside an exposed function', () async {
+      await page().exposeFunction('callController', (args) async {
+        return await page()
+            .evaluate('({ a, b }) => a * b', arg: {'a': args[0], 'b': args[1]});
+      });
+      expect(await page().evaluate('''async function() {
+    return await window['callController'](9, 3);
+  }'''), 27);
+    });
+
+    test('should return complex objects', () async {
+      final object = {'foo': 'bar!'};
+      final result = await page().evaluate('(a) => a', arg: object);
+      expect(identical(result, object), false);
+      expect(result, object);
+    });
+
+    test('should properly serialize null arguments', () async {
+      // `arg: null` e "sem argumento" no porte; o parametro chega undefined e
+      // volta como null, que e o que o upstream confere.
+      expect(await page().evaluate('(x) => x', arg: null), isNull);
+    });
+
+    test('should ignore dangerous object keys', () async {
+      final result = await page().evaluate('(arg) => arg', arg: {
+        '__proto__': {'polluted': true},
+        'safeKey': 'safeValue',
+      });
+      expect(result, {'safeKey': 'safeValue'});
+    });
+
+    test('should be able to throw a tricky error', () async {
+      final windowHandle = await page().evaluateHandle('() => window');
+      final errorText = await windowHandle
+          .jsonValue()
+          .then<String>((_) => '', onError: (Object e) => '$e');
+      final error = await errorOf(page().evaluate(
+          '(errorText) => { throw new Error(errorText); }',
+          arg: errorText));
+      expect('$error', contains(errorText));
+    });
+
+    test('should jsonValue() date', () async {
+      final resultHandle = await page().evaluateHandle(
+          "() => ({ date: new Date('2020-05-27T01:31:38.506Z') })");
+      expect(await resultHandle.jsonValue(),
+          {'date': DateTime.parse('2020-05-27T01:31:38.506Z')});
+    });
+
+    test('should jsonValue() url', () async {
+      final resultHandle = await page()
+          .evaluateHandle("() => ({ url: new URL('https://example.com') })");
+      expect(await resultHandle.jsonValue(),
+          {'url': Uri.parse('https://example.com/')});
+    });
+
+    test('should not use toJSON in jsonValue', () async {
+      final resultHandle = await page()
+          .evaluateHandle("() => ({ toJSON: () => 'string', data: 'data' })");
+      expect(await resultHandle.jsonValue(),
+          {'data': 'data', 'toJSON': <String, dynamic>{}});
+    });
+
     for (final name in [
       'should transfer NaN',
       'should transfer -0',
@@ -31,8 +118,6 @@ void main() {
       'should roundtrip unserializable values',
       'should roundtrip promise to value',
       'should roundtrip promise to unserializable values',
-      'should transfer arrays',
-      'should transfer arrays as arrays, not objects',
       'should transfer typed arrays',
     ]) {
       test(name, () {}, skip: _noArg);
@@ -72,9 +157,6 @@ void main() {
 
     for (final name in [
       'should work with function shorthands',
-      'should work with unicode chars',
-      'should work with large strings',
-      'should work with large unicode strings',
     ]) {
       test(name, () {}, skip: _noArg);
     }
@@ -111,7 +193,6 @@ void main() {
       await page().goto('${t.server.CROSS_PROCESS_PREFIX}/empty.html');
       expect(await frameEvaluation, 42);
     }, skip: t.isWebKit ? kWebKitProcessSwap : null);
-    test('should work from-inside an exposed function', () {}, skip: _noArg);
 
     test('should reject promise with exception', () async {
       final error =
@@ -128,8 +209,6 @@ void main() {
       final error = await errorOf(page().evaluate('() => { throw 100500; }'));
       expect('$error', contains('100500'));
     }, skip: t.isFirefox ? _ffThrown : null);
-
-    test('should return complex objects', () {}, skip: _noArg);
 
     test('should return NaN', () async {
       expect((await page().evaluate('() => NaN') as double).isNaN, true);
@@ -207,8 +286,6 @@ void main() {
           as Map<String, dynamic>;
       expect(value.containsKey('a'), true);
     });
-
-    test('should properly serialize null arguments', () {}, skip: _noArg);
 
     test('should properly serialize null fields', () async {
       expect(await page().evaluate('() => ({ a: null })'), {'a': null});
@@ -297,9 +374,6 @@ void main() {
   }''') as Map;
       expect(identical(result['b'], result), true);
     });
-
-    test('should be able to throw a tricky error', () {},
-        skip: 'API ausente: JSHandle.jsonValue e argumento em Page.evaluate');
 
     test('should accept a string', () async {
       expect(await page().evaluate('1 + 2'), 3);
@@ -479,8 +553,6 @@ void main() {
 
     test('should roundtrip date', () {}, skip: _noArg);
     test('should roundtrip regex', () {}, skip: _noArg);
-    test('should jsonValue() date', () {},
-        skip: 'API ausente: JSHandle.jsonValue');
 
     test('should evaluate url', () async {
       final result = await page()
@@ -489,8 +561,6 @@ void main() {
     });
 
     test('should roundtrip url', () {}, skip: _noArg);
-    test('should jsonValue() url', () {},
-        skip: 'API ausente: JSHandle.jsonValue');
 
     test('should not use toJSON when evaluating', () async {
       final result = await page()
@@ -512,9 +582,6 @@ void main() {
       await page().evaluate('() => []');
       expect(await page().evaluate("() => 'toJSON' in []"), false);
     });
-
-    test('should not use toJSON in jsonValue', () {},
-        skip: 'API ausente: JSHandle.jsonValue');
 
     test('should ignore buggy toJSON', () async {
       final result = await page().evaluate('''() => {
@@ -630,7 +697,5 @@ void main() {
   }''');
       expect(disposed, true);
     }, skip: t.isWebKit ? 'WebKit does not support using declarations' : null);
-
-    test('should ignore dangerous object keys', () {}, skip: _noArg);
   });
 }

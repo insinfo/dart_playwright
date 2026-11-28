@@ -1,8 +1,10 @@
 // Porte de tests/page/page-select-option.spec.ts.
 //
-// O porte nao tem `Page.selectOption` nem `Page.$`; o frame principal tem os
-// dois com a mesma semantica (strict: false), e e por ele que estes testes
-// passam. As opcoes `{value, label, index}` do upstream viram mapas.
+// `page.X(seletor)` do upstream aparece como `page.mainFrame().X(seletor)`
+// (ou `main().X`), que e o que o `page.X` do upstream faz por baixo: os
+// testes foram escritos antes de o `Page` do porte ganhar esses atalhos.
+//
+// As opcoes `{value, label, index}` do upstream viram mapas.
 import 'package:playwright/playwright.dart';
 import 'package:test/test.dart';
 

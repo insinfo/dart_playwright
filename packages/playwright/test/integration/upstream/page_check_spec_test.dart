@@ -1,9 +1,8 @@
 // Porte de tests/page/page-check.spec.ts.
 //
-// `page.check(sel)` do upstream e `mainFrame().check(sel)`; o porte nao tem
-// `Page.check`, `Page.uncheck`, `Page.setChecked`, `Page.isChecked` nem
-// `Page.$`, entao o frame principal (mesma semantica, strict: false) faz as
-// vezes deles.
+// `page.X(seletor)` do upstream aparece como `page.mainFrame().X(seletor)`
+// (ou `main().X`), que e o que o `page.X` do upstream faz por baixo: os
+// testes foram escritos antes de o `Page` do porte ganhar esses atalhos.
 import 'dart:convert';
 
 import 'package:playwright/playwright.dart';

@@ -1,7 +1,8 @@
 // Porte de tests/page/page-drag.spec.ts.
 //
-// `page.hover`/`page.$eval`/`page.$` sao os do frame principal. O porte nao
-// tem `Page.dragAndDrop`, nem a opcao `steps` de `dragTo`.
+// `page.X(seletor)` do upstream aparece como `page.mainFrame().X(seletor)`
+// (ou `main().X`), que e o que o `page.X` do upstream faz por baixo: os
+// testes foram escritos antes de o `Page` do porte ganhar esses atalhos.
 import 'dart:convert';
 
 import 'package:playwright/playwright.dart';
@@ -238,14 +239,39 @@ void main() {
 
       test('should work if a frame is stalled', () {},
           skip: 'Sem equivalente: depende de toImpl');
-      test('should work with the helper method', () {},
-          skip: 'API ausente: Page.dragAndDrop');
+      test('should work with the helper method', () async {
+        await page().goto('${t.server.PREFIX}/drag-n-drop.html');
+        await page().dragAndDrop('#source', '#target');
+        expect(await main().evalOnSelector('#target', _sourceInTarget), true);
+      });
       test('should dragAndDrop with tweened mouse movement', () {},
           skip: 'API ausente: Page.dragAndDrop');
       test('should dragTo with tweened mouse movement', () {},
           skip: 'API ausente: opcao steps em Locator.dragTo');
-      test('should allow specifying the position', () {},
-          skip: 'API ausente: Page.dragAndDrop');
+      test('should allow specifying the position', () async {
+        await page().setContent('''
+      <div style="width:100px;height:100px;background:red;" id="red">
+      </div>
+      <div style="width:100px;height:100px;background:blue;" id="blue">
+      </div>
+    ''');
+        final eventsHandle = await page().evaluateHandle('''() => {
+      const events = [];
+      document.getElementById('red').addEventListener('mousedown', event => {
+        events.push({ type: 'mousedown', x: event.offsetX, y: event.offsetY });
+      });
+      document.getElementById('blue').addEventListener('mouseup', event => {
+        events.push({ type: 'mouseup', x: event.offsetX, y: event.offsetY });
+      });
+      return events;
+    }''');
+        await page().dragAndDrop('#red', '#blue',
+            sourcePosition: (x: 34, y: 7), targetPosition: (x: 10, y: 20));
+        expect(await eventsHandle.jsonValue(), [
+          {'type': 'mousedown', 'x': 34, 'y': 7},
+          {'type': 'mouseup', 'x': 10, 'y': 20},
+        ]);
+      });
 
       test('should work with locators', () async {
         await page().goto('${t.server.PREFIX}/drag-n-drop.html');

@@ -1,7 +1,8 @@
 // Porte de tests/page/page-dispatchevent.spec.ts.
 //
-// `page.dispatchEvent(sel, ...)` e o do frame principal (o porte nao tem
-// `Page.dispatchEvent`).
+// `page.X(seletor)` do upstream aparece como `page.mainFrame().X(seletor)`
+// (ou `main().X`), que e o que o `page.X` do upstream faz por baixo: os
+// testes foram escritos antes de o `Page` do porte ganhar esses atalhos.
 import 'package:playwright/playwright.dart';
 import 'package:test/test.dart';
 
@@ -106,8 +107,12 @@ void main() {
         skip: 'API ausente: JSHandle como valor de eventInit (dataTransfer)');
     test('should dispatch drag drop events via ElementHandles', () {},
         skip: 'API ausente: ElementHandle.dispatchEvent');
-    test('should dispatch click event via ElementHandles', () {},
-        skip: 'API ausente: ElementHandle.dispatchEvent');
+    test('should dispatch click event via ElementHandles', () async {
+      await page().goto('${t.server.PREFIX}/input/button.html');
+      final button = (await page().querySelector('button'))!;
+      await button.dispatchEvent('click');
+      expect(await page().evaluate('() => window["result"]'), 'Clicked');
+    });
 
     test('should dispatch wheel event', () async {
       await page().goto('${t.server.PREFIX}/input/scrollable.html');

@@ -1,9 +1,11 @@
 // Porte de tests/page/page-focus.spec.ts.
 //
-// `page.focus`/`page.$eval`/`page.click` sao os do frame principal (o porte
-// nao tem `Page.focus` nem `Page.$eval`). O Chromium do porte e o headless
-// novo, nao o headless shell: os testes que o upstream pula fora do shell
-// ficam pulados aqui.
+// `page.X(seletor)` do upstream aparece como `page.mainFrame().X(seletor)`
+// (ou `main().X`), que e o que o `page.X` do upstream faz por baixo: os
+// testes foram escritos antes de o `Page` do porte ganhar esses atalhos.
+//
+// O Chromium do porte e o headless novo, nao o headless shell: os testes que
+// o upstream pula fora do shell ficam pulados aqui.
 import 'package:playwright/playwright.dart';
 import 'package:test/test.dart';
 

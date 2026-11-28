@@ -1,8 +1,11 @@
 // Porte de tests/page/page-wait-for-function.spec.ts.
 //
+// `page.X(seletor)` do upstream aparece como `page.mainFrame().X(seletor)`
+// (ou `main().X`), que e o que o `page.X` do upstream faz por baixo: os
+// testes foram escritos antes de o `Page` do porte ganhar esses atalhos.
+//
 // No porte, `waitForFunction` devolve o valor e nao um JSHandle; onde o
 // upstream faz `(await handle).jsonValue()` o teste compara o valor direto.
-// `polling` so aceita intervalo (Duration); 'raf' e argumentos nao existem.
 import 'package:playwright/playwright.dart';
 import 'package:test/test.dart';
 
@@ -120,8 +123,12 @@ void main() {
       expect(error, isA<TimeoutException>());
     });
 
-    test('should respect default timeout', () {},
-        skip: 'API ausente: Page.setDefaultTimeout');
+    test('should respect default timeout', () async {
+      page().setDefaultTimeout(const Duration(milliseconds: 1));
+      final error = await errorOf(page().waitForFunction('false'));
+      expect(error, isA<TimeoutException>());
+      expect('$error', contains('Timeout 1ms exceeded'));
+    });
 
     test('should disable timeout when its set to 0', () async {
       final watchdog = page().waitForFunction('''() => {

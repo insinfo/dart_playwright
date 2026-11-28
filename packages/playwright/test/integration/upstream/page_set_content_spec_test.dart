@@ -69,8 +69,15 @@ void main() {
       expect(error, isA<TimeoutException>());
     }, skip: _noLoadWait);
 
-    test('should respect default navigation timeout', () {},
-        skip: 'API ausente: Page.setDefaultNavigationTimeout');
+    test('should respect default navigation timeout', () async {
+      page().setDefaultNavigationTimeout(const Duration(milliseconds: 1));
+      const imgPath = '/img.png';
+      stall(imgPath);
+      final error = await errorOf(
+          page().setContent('<img src="${t.server.PREFIX}$imgPath"></img>'));
+      expect('$error', contains('Timeout 1ms exceeded'));
+      expect(error, isA<TimeoutException>());
+    }, skip: _noLoadWait);
 
     test('should await resources to load', () async {
       const imgPath = '/img.png';

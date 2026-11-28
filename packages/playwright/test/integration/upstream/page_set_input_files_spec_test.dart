@@ -10,7 +10,6 @@ import 'package:test/test.dart';
 
 import 'page_specs_server.dart';
 
-const _noHandle = 'API ausente: ElementHandle.setInputFiles';
 const _noBuffer = 'API ausente: setInputFiles com arquivo em memoria (buffer)';
 
 void main() {
@@ -18,21 +17,72 @@ void main() {
     Page page() => t.page;
     Frame main() => t.page.mainFrame();
 
-    for (final name in [
-      'should upload the file',
-      'should upload a folder',
-      'should upload a folder and throw for multiple directories',
-      'should throw if a directory and files are passed',
-      'should throw when uploading a folder in a normal file upload input',
-      'should throw when uploading a file in a directory upload input',
-      'should upload a file after popup',
-      'should upload large file',
-      'should throw an error if the file does not exist',
-      'should upload large file with relative path',
-      'should upload the file with spaces in name',
-    ]) {
-      test(name, () {}, skip: _noHandle);
-    }
+    test('should upload the file', () async {
+      await page().goto('${t.server.PREFIX}/input/fileupload.html');
+      final input = (await page().querySelector('input'))!;
+      await input.setInputFiles([t.server.asset('file-to-upload.txt')]);
+      expect(
+          await input.evaluate('(e) => e.files[0].name'), 'file-to-upload.txt');
+      expect(await input.evaluate('''(e) => {
+    const reader = new FileReader();
+    const promise = new Promise(fulfill => reader.onload = fulfill);
+    reader.readAsText(e.files[0]);
+    return promise.then(() => reader.result);
+  }'''), 'contents of the file');
+    });
+
+    test('should upload the file with spaces in name', () async {
+      await page().goto('${t.server.PREFIX}/input/fileupload.html');
+      final input = (await page().querySelector('input'))!;
+      await input.setInputFiles([t.server.asset('file to upload.txt')]);
+      expect(
+          await input.evaluate('(e) => e.files[0].name'), 'file to upload.txt');
+      expect(await input.evaluate('''(e) => {
+    const reader = new FileReader();
+    const promise = new Promise(fulfill => reader.onload = fulfill);
+    reader.readAsText(e.files[0]);
+    return promise.then(() => reader.result);
+  }'''), 'contents of the file');
+    });
+
+    test('should upload a file after popup', () async {
+      await page().goto('${t.server.PREFIX}/input/fileupload.html');
+      final popupFuture = page().waitForPopup();
+      await page().evaluate(
+          '() => { window["__popup"] = window.open("about:blank"); }');
+      await (await popupFuture).close();
+      final input = (await page().querySelector('input'))!;
+      await input.setInputFiles([t.server.asset('file-to-upload.txt')]);
+      expect(
+          await input.evaluate('(e) => e.files[0].name'), 'file-to-upload.txt');
+    });
+
+    test('should throw an error if the file does not exist', () async {
+      await page().goto('${t.server.PREFIX}/input/fileupload.html');
+      final input = (await page().querySelector('input'))!;
+      final error =
+          await errorOf(input.setInputFiles(['i actually do not exist.txt']));
+      expect('$error', contains('i actually do not exist.txt'));
+    });
+
+    test('should upload a folder', () {},
+        skip: 'API ausente: setInputFiles com diretorio (webkitdirectory)');
+    test('should upload a folder and throw for multiple directories', () {},
+        skip: 'API ausente: setInputFiles com diretorio (webkitdirectory)');
+    test('should throw if a directory and files are passed', () {},
+        skip: 'API ausente: setInputFiles com diretorio (webkitdirectory)');
+    test('should throw when uploading a folder in a normal file upload input',
+        () {},
+        skip: 'API ausente: setInputFiles com diretorio (webkitdirectory)');
+    test(
+        'should throw when uploading a file in a directory upload input', () {},
+        skip: 'API ausente: setInputFiles com diretorio (webkitdirectory)');
+    test('should upload large file', () {},
+        skip: 'Sem equivalente: o servidor de teste do porte nao interpreta '
+            'multipart/form-data (formidable)');
+    test('should upload large file with relative path', () {},
+        skip: 'Sem equivalente: o servidor de teste do porte nao interpreta '
+            'multipart/form-data (formidable)');
 
     test('should work @smoke', () async {
       await page().setContent('<input type=file>');
@@ -73,7 +123,22 @@ void main() {
     test('should not trim big uploaded files', () {},
         skip: 'Sem equivalente: o servidor de teste do porte nao interpreta '
             'multipart/form-data (formidable)');
-    test('should emit input and change events', () {}, skip: _noHandle);
+    test('should emit input and change events', () async {
+      final events = <dynamic>[];
+      await page()
+          .exposeFunction('eventHandled', (args) => events.add(args[0]));
+      await page().setContent('''
+  <input id=input type=file></input>
+  <script>
+    input.addEventListener('input', e => eventHandled({ type: e.type }));
+    input.addEventListener('change', e => eventHandled({ type: e.type }));
+  </script>''');
+      await (await page().querySelector('input'))!
+          .setInputFiles([t.server.asset('file-to-upload.txt')]);
+      await expectPoll(() async => events.length, 2);
+      expect((events[0] as Map)['type'], 'input');
+      expect((events[1] as Map)['type'], 'change');
+    });
     test('input event.composed should be true and cross shadow dom boundary',
         () {},
         skip: _noBuffer);

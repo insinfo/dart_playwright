@@ -1,7 +1,8 @@
 // Porte de tests/page/elementhandle-convenience.spec.ts.
 //
-// `page.$`/`page.getAttribute`/`page.inputValue`/`page.isVisible`... sao os
-// do frame principal (o porte nao os tem em `Page`).
+// `page.X(seletor)` do upstream aparece como `page.mainFrame().X(seletor)`
+// (ou `main().X`), que e o que o `page.X` do upstream faz por baixo: os
+// testes foram escritos antes de o `Page` do porte ganhar esses atalhos.
 import 'package:playwright/playwright.dart';
 import 'package:test/test.dart';
 
@@ -77,8 +78,20 @@ void main() {
       expect(await main().textContent('#inner'), 'Text,\nmore text');
     });
 
-    test('textContent should work on ShadowRoot', () {},
-        skip: r'API ausente: ElementHandle.$$ (e JSHandle de ShadowRoot)');
+    test('textContent should work on ShadowRoot', () async {
+      await page().setContent('''
+    <div></div>
+    <script>
+      document.querySelector('div').attachShadow({ mode: 'open' }).innerHTML = '<div>hello</div>';
+    </script>
+  ''');
+      final div = await $('div');
+      final root =
+          await div.evaluateHandle('(div) => div.shadowRoot') as ElementHandle;
+      expect(await root.textContent(), 'hello');
+      // We do not match ShadowRoot as ":scope".
+      expect(await root.querySelectorAll(':scope div'), isEmpty);
+    });
 
     test('isVisible and isHidden should work', () async {
       await page().setContent('<div>Hi</div><span></span>');

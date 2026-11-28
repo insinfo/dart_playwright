@@ -1,9 +1,10 @@
 // Porte de tests/page/page-click.spec.ts.
 //
-// `page.click`/`page.dblclick`/`page.fill`/`page.$`/`page.$eval` do upstream
-// sao os do frame principal: o `Page.click` do porte resolve o seletor com
-// `document.querySelector` e nao espera acionabilidade, e `Page.$`/`$eval`
-// nao existem. `timeout: 0` do upstream (sem prazo) vira um prazo longo.
+// `page.X(seletor)` do upstream aparece como `page.mainFrame().X(seletor)`
+// (ou `main().X`), que e o que o `page.X` do upstream faz por baixo: os
+// testes foram escritos antes de o `Page` do porte ganhar esses atalhos.
+//
+// `timeout: 0` do upstream (sem prazo) vira um prazo longo.
 import 'package:playwright/playwright.dart';
 import 'package:test/test.dart';
 
@@ -334,9 +335,23 @@ void main() {
           'clicked');
     });
 
-    test(
-        'should scroll and click the button with smooth scroll behavior', () {},
-        skip: 'API ausente: Page.addStyleTag');
+    test('should scroll and click the button with smooth scroll behavior',
+        () async {
+      await page().goto('${t.server.PREFIX}/input/scrollable.html');
+      await page().addStyleTag(content: 'html { scroll-behavior: smooth; }');
+      for (var i = 0; i < 5; i++) {
+        await main().click('#button-80');
+        expect(
+            await page().evaluate(
+                '() => document.querySelector("#button-80").textContent'),
+            'clicked');
+        await main().click('#button-20');
+        expect(
+            await page().evaluate(
+                '() => document.querySelector("#button-20").textContent'),
+            'clicked');
+      }
+    });
 
     test('should double click the button', () async {
       await page().goto('${t.server.PREFIX}/input/button.html');
@@ -592,8 +607,23 @@ void main() {
         skip: 'API ausente: opcao trial em Frame.click/Locator.click');
     test('trial run should not double click', () {},
         skip: 'API ausente: opcao trial em Frame.dblclick/Locator.dblclick');
-    test('should fail when obscured and not waiting for hit target', () {},
-        skip: 'API ausente: opcao force em ElementHandle.click');
+    test('should fail when obscured and not waiting for hit target', () async {
+      await page().goto('${t.server.PREFIX}/input/button.html');
+      final button = (await main().querySelector('button'))!;
+      await page().evaluate('''() => {
+    document.body.style.position = 'relative';
+    const blocker = document.createElement('div');
+    blocker.style.position = 'absolute';
+    blocker.style.width = '400px';
+    blocker.style.height = '20px';
+    blocker.style.left = '0';
+    blocker.style.top = '0';
+    document.body.appendChild(blocker);
+  }''');
+      await button.click(force: true);
+      expect(
+          await page().evaluate('() => window["result"]'), 'Was not clicked');
+    });
 
     test('should wait for button to be enabled', () async {
       await page().setContent('<button onclick="window.__CLICKED=true;" '
@@ -699,8 +729,15 @@ void main() {
     });
 
     test('should report nice error when element is detached and force-clicked',
-        () {},
-        skip: 'API ausente: opcao force em ElementHandle.click');
+        () async {
+      await page().goto('${t.server.PREFIX}/input/animating-button.html');
+      await page().evaluate('addButton()');
+      final handle = (await main().querySelector('button'))!;
+      await page().evaluate('stopButton(true)');
+      final error = await errorOf(handle.click(force: true));
+      expect(await page().evaluate('window.clicked'), null);
+      expect('$error', contains('Element is not attached to the DOM'));
+    });
 
     test('should fail when element detaches after animation', () async {
       await page().goto('${t.server.PREFIX}/input/animating-button.html');
@@ -746,8 +783,15 @@ void main() {
 
     test(
         'should fail when element is animating from outside the viewport with force',
-        () {},
-        skip: 'API ausente: opcao force em ElementHandle.click');
+        () async {
+      await page().setContent(_animatingFromOutside);
+      final handle = (await main().querySelector('button'))!;
+      final promise = errorOf(handle.click(force: true));
+      await handle.evaluate("(button) => button.className = 'animated'");
+      final error = await promise;
+      expect(await page().evaluate('window.clicked'), null);
+      expect('$error', contains('Element is outside of the viewport'));
+    });
 
     test('should dispatch microtasks in order', () async {
       await page().setContent('''
@@ -852,8 +896,21 @@ void main() {
       expect(await page().evaluate('window._clicked'), true);
     });
 
-    test('should not retain removed iframe after clicking inside it', () {},
-        skip: 'API ausente: Page.requestGC');
+    test('should not retain removed iframe after clicking inside it', () async {
+      await page()
+          .setContent('<iframe srcdoc="<button>Click</button>"></iframe>');
+      final button = page().frameLocator('iframe').getByRole('button');
+      await button.waitFor();
+      await page().evaluate('''() => {
+    window.iframeRef = new WeakRef(document.querySelector('iframe'));
+  }''');
+      await button.click();
+      await page().evaluate('() => document.querySelector("iframe").remove()');
+      await page().mouse.move(500, 500);
+      await page().requestGC();
+      expect(await page().evaluate('() => Boolean(window.iframeRef.deref())'),
+          false);
+    });
 
     test('should click in a transformed iframe', () async {
       await page().setContent('''

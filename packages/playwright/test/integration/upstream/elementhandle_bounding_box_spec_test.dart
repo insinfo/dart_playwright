@@ -1,7 +1,8 @@
 // Porte de tests/page/elementhandle-bounding-box.spec.ts.
 //
-// `page.$` e o do frame principal; `page.evaluate(fn, handle)` vira
-// `handle.evaluate(fn)`.
+// `page.X(seletor)` do upstream aparece como `page.mainFrame().X(seletor)`
+// (ou `main().X`), que e o que o `page.X` do upstream faz por baixo: os
+// testes foram escritos antes de o `Page` do porte ganhar esses atalhos.
 import 'package:playwright/playwright.dart';
 import 'package:test/test.dart';
 

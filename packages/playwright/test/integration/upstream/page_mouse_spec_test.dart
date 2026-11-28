@@ -1,8 +1,8 @@
 // Porte de tests/page/page-mouse.spec.ts.
 //
-// `page.hover`/`page.click`/`page.focus`/`page.$eval` do upstream passam pelo
-// frame principal, que tem a mesma semantica (o `Page.hover`/`Page.click` do
-// porte nao passa pelo motor de seletores nem pela espera de acionabilidade).
+// `page.X(seletor)` do upstream aparece como `page.mainFrame().X(seletor)`
+// (ou `main().X`), que e o que o `page.X` do upstream faz por baixo: os
+// testes foram escritos antes de o `Page` do porte ganhar esses atalhos.
 import 'dart:math' as math;
 
 import 'package:playwright/playwright.dart';

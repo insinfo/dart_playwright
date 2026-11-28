@@ -30,14 +30,41 @@ void main() {
 
     test(
         'elementHandle.waitForSelector should immediately resolve if node exists',
-        () {},
-        skip: 'API ausente: ElementHandle.waitForSelector');
-    test('elementHandle.waitForSelector should wait', () {},
-        skip: 'API ausente: ElementHandle.waitForSelector');
-    test('elementHandle.waitForSelector should timeout', () {},
-        skip: 'API ausente: ElementHandle.waitForSelector');
-    test('elementHandle.waitForSelector should throw on navigation', () {},
-        skip: 'API ausente: ElementHandle.waitForSelector');
+        () async {
+      await page()
+          .setContent('<span>extra</span><div><span>target</span></div>');
+      final div = (await page().querySelector('div'))!;
+      final span = (await div.waitForSelector('span',
+          state: WaitForSelectorState.attached))!;
+      expect(await span.evaluate('(e) => e.textContent'), 'target');
+    });
+    test('elementHandle.waitForSelector should wait', () async {
+      await page().setContent('<div></div>');
+      final div = (await page().querySelector('div'))!;
+      final promise =
+          div.waitForSelector('span', state: WaitForSelectorState.attached);
+      await div.evaluate("(div) => div.innerHTML = '<span>target</span>'");
+      final span = (await promise)!;
+      expect(await span.evaluate('(e) => e.textContent'), 'target');
+    });
+    test('elementHandle.waitForSelector should timeout', () async {
+      await page().setContent('<div></div>');
+      final div = (await page().querySelector('div'))!;
+      final error = await errorOf(div.waitForSelector('span',
+          timeout: const Duration(milliseconds: 100)));
+      expect('$error', contains('Timeout 100ms exceeded'));
+    });
+    test('elementHandle.waitForSelector should throw on navigation', () async {
+      await page().setContent('<div></div>');
+      final div = (await page().querySelector('div'))!;
+      final promise = errorOf(div.waitForSelector('span'));
+      for (var i = 0; i < 10; i++) {
+        await page().evaluate('() => 1');
+      }
+      await page().goto(t.server.EMPTY_PAGE);
+      final error = await promise;
+      expect('$error', isNotEmpty);
+    });
 
     test('should work with removed MutationObserver', () async {
       await page().evaluate('() => delete window.MutationObserver');

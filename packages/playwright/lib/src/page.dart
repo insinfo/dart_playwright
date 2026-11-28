@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:async' as dart_async show TimeoutException;
 
 import 'package:playwright_core/src/server/core_events.dart' as core_events;
 import 'package:playwright_core/src/server/core_page.dart' hide Dialog;
@@ -889,13 +890,22 @@ class PageImpl implements Page {
               waitUntil: waitUntil,
               timeout: _timeouts.navigationTimeout(timeout),
               referer: referer);
+        } on dart_async.TimeoutException catch (error) {
+          // The lifecycle wait times out with the bare dart:async error;
+          // upstream's message names the timeout and the URL.
+          final ms = error.duration?.inMilliseconds;
+          throw TimeoutException(
+              'Timeout ${ms}ms exceeded.\n  navigating to "$url"',
+              timeout: error.duration);
         } on PlaywrightException catch (error) {
           // The engine reports the URL it was handed, already encoded;
           // upstream names the one the caller wrote.
-          if (error is TimeoutException || error.message.contains(url)) {
-            rethrow;
+          if (error.message.contains(url)) rethrow;
+          final message = '${error.message}\n  navigating to "$url"';
+          if (error is TimeoutException) {
+            throw TimeoutException(message, timeout: error.timeout);
           }
-          throw PlaywrightException('${error.message}\n  navigating to "$url"');
+          throw PlaywrightException(message);
         }
       });
 

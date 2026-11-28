@@ -302,15 +302,36 @@ void main() {
         skip: 'API ausente: gancho __testHookBeforeAdoptNode');
     test('should fail when navigating while on handle', () {},
         skip: 'API ausente: ElementHandle.waitForSelector');
-    test('should fail if element handle was detached while waiting', () {},
-        skip: 'API ausente: ElementHandle.waitForSelector');
+    test('should fail if element handle was detached while waiting', () async {
+      await page().setContent('<button>hello</button>');
+      final button = (await page().querySelector('button'))!;
+      final promise = errorOf(button.waitForSelector('something'));
+      await page().waitForTimeout(const Duration(milliseconds: 100));
+      await page().evaluate("() => document.body.innerText = ''");
+      expect(
+          '${await promise}', contains('Element is not attached to the DOM'));
+    });
     test(
         'should succeed if element handle was detached while waiting for hidden',
-        () {},
-        skip: 'API ausente: ElementHandle.waitForSelector');
+        () async {
+      await page().setContent('<button>hello</button>');
+      final button = (await page().querySelector('button'))!;
+      final promise = button.waitForSelector('something',
+          state: WaitForSelectorState.hidden);
+      await page().waitForTimeout(const Duration(seconds: 1));
+      await page().evaluate("() => document.body.innerText = ''");
+      await promise;
+    });
     test(
         'should succeed if element handle was detached while waiting for detached',
-        () {},
-        skip: 'API ausente: ElementHandle.waitForSelector');
+        () async {
+      await page().setContent('<button>hello</button>');
+      final button = (await page().querySelector('button'))!;
+      final promise = button.waitForSelector('something',
+          state: WaitForSelectorState.detached);
+      await page().waitForTimeout(const Duration(seconds: 1));
+      await page().evaluate("() => document.body.innerText = ''");
+      await promise;
+    });
   });
 }

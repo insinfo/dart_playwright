@@ -1,7 +1,8 @@
 // Porte de tests/page/elementhandle-click.spec.ts.
 //
-// O `ElementHandle.click` do porte nao tem opcoes (`force`), e nao ha
-// `ElementHandle.dblclick`.
+// `page.X(seletor)` do upstream aparece como `page.mainFrame().X(seletor)`
+// (ou `main().X`), que e o que o `page.X` do upstream faz por baixo: os
+// testes foram escritos antes de o `Page` do porte ganhar esses atalhos.
 import 'package:playwright/playwright.dart';
 import 'package:test/test.dart';
 
@@ -61,13 +62,40 @@ void main() {
       expect('$error', contains('Element is not attached to the DOM'));
     });
 
-    test('should throw for hidden nodes with force', () {},
-        skip: 'API ausente: opcao force em ElementHandle.click');
-    test('should throw for recursively hidden nodes with force', () {},
-        skip: 'API ausente: opcao force em ElementHandle.click');
-    test('should throw for <br> elements with force', () {},
-        skip: 'API ausente: opcao force em ElementHandle.click');
-    test('should double click the button', () {},
-        skip: 'API ausente: ElementHandle.dblclick');
+    test('should throw for hidden nodes with force', () async {
+      await page().goto('${t.server.PREFIX}/input/button.html');
+      final button = await $('button');
+      await button.evaluate("(button) => button.style.display = 'none'");
+      final error = await errorOf(button.click(force: true));
+      expect('$error', contains('Element is not visible'));
+    });
+    test('should throw for recursively hidden nodes with force', () async {
+      await page().goto('${t.server.PREFIX}/input/button.html');
+      final button = await $('button');
+      await button
+          .evaluate("(button) => button.parentElement.style.display = 'none'");
+      final error = await errorOf(button.click(force: true));
+      expect('$error', contains('Element is not visible'));
+    });
+    test('should throw for <br> elements with force', () async {
+      await page().setContent('hello<br>goodbye');
+      final br = await $('br');
+      final error = await errorOf(br.click(force: true));
+      expect('$error', contains('Element is outside of the viewport'));
+    });
+    test('should double click the button', () async {
+      await page().goto('${t.server.PREFIX}/input/button.html');
+      await page().evaluate('''() => {
+    window['double'] = false;
+    const button = document.querySelector('button');
+    button.addEventListener('dblclick', event => {
+      window['double'] = true;
+    });
+  }''');
+      final button = await $('button');
+      await button.dblclick();
+      expect(await page().evaluate('double'), true);
+      expect(await page().evaluate('result'), 'Clicked');
+    });
   });
 }

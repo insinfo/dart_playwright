@@ -1,10 +1,10 @@
 // Porte de tests/page/page-keyboard.spec.ts.
 //
-// `page.focus`/`page.type`/`page.$`/`page.$eval` do upstream sao os do frame
-// principal (o porte nao tem `Page.focus`, `Page.$` nem `Page.$eval`, e o
-// `Page.type` dele nao passa pelo motor de seletores). `locator.type` e o
-// `pressSequentially`. `JSHandle.jsonValue` nao existe: `jsonValue()` do
-// helper avalia `o => o`, que devolve o mesmo valor.
+// `page.X(seletor)` do upstream aparece como `page.mainFrame().X(seletor)`
+// (ou `main().X`), que e o que o `page.X` do upstream faz por baixo: os
+// testes foram escritos antes de o `Page` do porte ganhar esses atalhos.
+//
+// `locator.type` e o `pressSequentially`.
 import 'package:playwright/playwright.dart';
 import 'package:test/test.dart';
 
@@ -68,8 +68,16 @@ void main() {
       expect(await textareaValue(), 'Hello World!');
     });
 
-    test('should send a character with ElementHandle.press', () {},
-        skip: 'API ausente: ElementHandle.press');
+    test('should send a character with ElementHandle.press', () async {
+      await page().goto('${t.server.PREFIX}/input/textarea.html');
+      final textarea = (await page().querySelector('textarea'))!;
+      await textarea.press('a');
+      expect(await textareaValue(), 'a');
+      await page().evaluate('() => window.addEventListener("keydown", '
+          'e => e.preventDefault(), true)');
+      await textarea.press('b');
+      expect(await textareaValue(), 'a');
+    });
 
     test('should send a character with insertText', () async {
       await page().goto('${t.server.PREFIX}/input/textarea.html');
@@ -324,8 +332,23 @@ void main() {
       expect(await main().evalOnSelector('textarea', '(t) => t.value'), text);
     });
 
-    test('should specify location', () {},
-        skip: 'API ausente: ElementHandle.press');
+    test('should specify location', () async {
+      await page().goto('${t.server.PREFIX}/input/textarea.html');
+      final lastEvent = await captureLastKeydown();
+      final textarea = (await page().querySelector('textarea'))!;
+      for (final (key, location, k) in [
+        ('Digit5', 0, '5'),
+        ('ControlLeft', 1, 'Control'),
+        ('ControlRight', 2, 'Control'),
+        ('NumpadSubtract', 3, '-'),
+      ]) {
+        await textarea.press(key);
+        expect(await lastEvent.evaluate('(e) => e.location'), location,
+            reason: key);
+        expect(await lastEvent.evaluate('(e) => e.key'), k, reason: key);
+        expect(await lastEvent.evaluate('(e) => e.code'), key, reason: key);
+      }
+    });
 
     test('should press Enter', () async {
       await page().setContent('<textarea></textarea>');
@@ -393,11 +416,27 @@ void main() {
           '👹 Tokyo street Japan 🇯🇵');
     });
 
-    test('should type emoji into an iframe', () {},
-        skip: 'API ausente: ElementHandle.type');
+    test('should type emoji into an iframe', () async {
+      await page().goto(t.server.EMPTY_PAGE);
+      await attachFrame(
+          page(), 'emoji-test', '${t.server.PREFIX}/input/textarea.html');
+      final frame = page().frames()[1];
+      final textarea = (await frame.querySelector('textarea'))!;
+      await textarea.type('👹 Tokyo street Japan 🇯🇵');
+      expect(await frame.evalOnSelector('textarea', '(t) => t.value'),
+          '👹 Tokyo street Japan 🇯🇵');
+    });
 
-    test('should handle selectAll', () {},
-        skip: 'API ausente: ElementHandle.type');
+    test('should handle selectAll', () async {
+      await page().goto('${t.server.PREFIX}/input/textarea.html');
+      final textarea = (await page().querySelector('textarea'))!;
+      await textarea.type('some text');
+      await keyboard().down('ControlOrMeta');
+      await keyboard().press('a');
+      await keyboard().up('ControlOrMeta');
+      await keyboard().press('Backspace');
+      expect(await main().evalOnSelector('textarea', '(t) => t.value'), '');
+    });
 
     test(
         'pressing Meta should not result in any text insertion on any platform',
@@ -410,11 +449,39 @@ void main() {
       await expectPoll(() => input.inputValue(), 'hello world');
     });
 
-    test('should be able to prevent selectAll', () {},
-        skip: 'API ausente: ElementHandle.type');
+    test('should be able to prevent selectAll', () async {
+      await page().goto('${t.server.PREFIX}/input/textarea.html');
+      final textarea = (await page().querySelector('textarea'))!;
+      await textarea.type('some text');
+      await main().evalOnSelector('textarea', '''(textarea) => {
+    textarea.addEventListener('keydown', event => {
+      if (event.key === 'a' && (event.metaKey || event.ctrlKey))
+        event.preventDefault();
+    }, false);
+  }''');
+      await keyboard().down('ControlOrMeta');
+      await keyboard().press('a');
+      await keyboard().up('ControlOrMeta');
+      await keyboard().press('Backspace');
+      expect(await main().evalOnSelector('textarea', '(t) => t.value'),
+          'some tex');
+    });
 
-    test('should support MacOS shortcuts', () {},
-        skip: 'API ausente: ElementHandle.type');
+    test('should support MacOS shortcuts', () async {
+      await page().goto('${t.server.PREFIX}/input/textarea.html');
+      final textarea = (await page().querySelector('textarea'))!;
+      await textarea.type('some text');
+      // select one word backwards
+      await keyboard().press('Shift+Control+Alt+KeyB');
+      await keyboard().press('Backspace');
+      expect(
+          await main().evalOnSelector('textarea', '(t) => t.value'), 'some ');
+    },
+        skip: !t.isMac
+            ? 'so macOS'
+            : t.isFirefox
+                ? 'fixme: upstream it.fixme(firefox && darwin)'
+                : null);
 
     test('should press the meta key', () async {
       final lastEvent = await captureLastKeydown();
