@@ -12,12 +12,17 @@ library;
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:path/path.dart' as p;
 import 'package:playwright/playwright.dart';
 import 'package:playwright/recorder.dart';
 import 'package:playwright/src/recorder/codegen_command.dart';
 import 'package:test/test.dart';
 
 import 'test_server.dart';
+
+/// [path] as the generator writes it inside a Dart string literal: on
+/// Windows its backslashes come escaped.
+String _literal(String path) => path.replaceAll(r'\', r'\\');
 
 /// Sobe da pasta atual ate a raiz do workspace.
 Directory _workspaceRoot() {
@@ -204,9 +209,9 @@ Future<void> main() async {
           () async {
         final outDir = Directory.systemTemp.createTempSync('codegen-opcoes');
         addTearDown(() => outDir.deleteSync(recursive: true));
-        final storagePath = '${outDir.path}/state.json';
-        final harPath = '${outDir.path}/session.har';
-        final tracePath = '${outDir.path}/trace.zip';
+        final storagePath = p.join(outDir.path, 'state.json');
+        final harPath = p.join(outDir.path, 'session.har');
+        final tracePath = p.join(outDir.path, 'trace.zip');
         late Map<String, Object?> seen;
 
         final code = await runCodegen(
@@ -270,10 +275,11 @@ Future<void> main() async {
                 "accuracy: 0.0), permissions: ['geolocation'], "
                 "serviceWorkers: 'block')"));
         // O HAR gravado e o que o codigo gerado reproduz.
-        expect(code, contains("await context.routeFromHAR('$harPath');"));
+        expect(code,
+            contains("await context.routeFromHAR('${_literal(harPath)}');"));
         expect(
             code,
-            contains("await File('$storagePath').writeAsString("
+            contains("await File('${_literal(storagePath)}').writeAsString("
                 'jsonEncode(await context.storageState()));'));
         expect(code, contains("getByRole('button', name: 'Submit').click()"));
 
@@ -348,7 +354,7 @@ Future<void> main() async {
         '--ignore-https-errors e --timeout valem na sessao', () async {
       final outDir = Directory.systemTemp.createTempSync('codegen-carga');
       addTearDown(() => outDir.deleteSync(recursive: true));
-      final loadPath = '${outDir.path}/load.json';
+      final loadPath = p.join(outDir.path, 'load.json');
       final origin = Uri.parse(server.url('/')).origin;
       File(loadPath).writeAsStringSync(jsonEncode({
         'cookies': [
@@ -418,7 +424,7 @@ Future<void> main() async {
       expect(
           code,
           contains('newContext(ignoreHTTPSErrors: true, '
-              "storageState: '$loadPath', serviceWorkers: 'block')"));
+              "storageState: '${_literal(loadPath)}', serviceWorkers: 'block')"));
     }, timeout: const Timeout(Duration(minutes: 4)));
 
     test('[chromium] --user-data-dir grava num perfil persistente', () async {

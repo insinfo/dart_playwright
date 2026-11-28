@@ -244,7 +244,16 @@ void main() {
           expect(await state(), 'granted');
           await context.clearPermissions();
           expect(await state(), isNot('granted'));
-        });
+        },
+            // tests/library/permissions.spec.ts: it.fixme(browserName ===
+            // 'webkit' && isWindows, 'Permissions API is disabled on Windows
+            // WebKit'). There navigator.permissions.query throws
+            // "NotSupportedError: Permissions::query does not support this
+            // API".
+            skip: browserName == 'webkit' && Platform.isWindows
+                ? 'upstream fixme: Permissions API is disabled on Windows '
+                    'WebKit'
+                : null);
 
         test('setGeolocation muda o que navigator.geolocation reporta',
             () async {
