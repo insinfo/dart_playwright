@@ -69,6 +69,35 @@ class FirefoxBrowserType {
     File(p.join(userDataDir, 'user.js')).writeAsStringSync(buffer.toString());
   }
 
+  /// The environment Firefox is started with, mirroring upstream's
+  /// `amendEnvironment` plus one macOS-only addition.
+  ///
+  /// On macOS, before it even looks at `-profile`, Firefox's profile service
+  /// creates `~/Library/Application Support/Firefox` to hold `profiles.ini`.
+  /// Recent macOS releases refuse that directory to anything but the real,
+  /// Mozilla-signed Firefox (`mkdir` fails with EPERM, sandbox or not), so the
+  /// Playwright build gives up, opens the native "Profile Missing" dialog
+  /// and, in headless mode, spins forever on a dialog nobody can see: the
+  /// Juggler pipe never comes up and the launch times out.
+  ///
+  /// `MOZ_APP_DATA` moves that root elsewhere. With `-profile` on the command
+  /// line Firefox does not even write to it, so one shared directory under
+  /// the system temp suffices. A value the caller set is left alone.
+  Map<String, String>? amendEnvironment(Map<String, String>? env,
+      {bool? isMacOS}) {
+    if (!(isMacOS ?? Platform.isMacOS)) return env;
+    // Process.start merges [env] into the parent environment, so a value
+    // inherited from there counts as the caller's too.
+    if ((env?['MOZ_APP_DATA'] ?? Platform.environment['MOZ_APP_DATA']) !=
+        null) {
+      return env;
+    }
+    final appData = Directory(
+        p.join(Directory.systemTemp.path, 'playwright_firefox_appdata'));
+    appData.createSync(recursive: true);
+    return {...?env, 'MOZ_APP_DATA': appData.path};
+  }
+
   Future<FfBrowser> launch(
       {CoreLaunchOptions options = const CoreLaunchOptions()}) async {
     options.validateFor(name);
@@ -81,7 +110,7 @@ class FirefoxBrowserType {
     ConnectionTransport transport = await launchBrowserWithInspectorPipe(
       executablePath,
       launchArgs,
-      environment: options.processEnvironment,
+      environment: amendEnvironment(options.processEnvironment),
       handleSIGINT: options.handleSIGINT,
       handleSIGTERM: options.handleSIGTERM,
       handleSIGHUP: options.handleSIGHUP,
