@@ -24,6 +24,21 @@ import 'test_server.dart';
 /// Windows its backslashes come escaped.
 String _literal(String path) => path.replaceAll(r'\', r'\\');
 
+/// Deletes [dir], retrying for a while as upstream's `removeFolders` does
+/// (`maxRetries: 10`): on Windows a browser's helper processes can still hold
+/// files of the profile for a moment after the browser itself is gone.
+Future<void> _deleteDir(Directory dir) async {
+  for (var attempt = 0;; attempt++) {
+    try {
+      if (dir.existsSync()) dir.deleteSync(recursive: true);
+      return;
+    } on FileSystemException {
+      if (attempt >= 10) rethrow;
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+    }
+  }
+}
+
 /// Sobe da pasta atual ate a raiz do workspace.
 Directory _workspaceRoot() {
   var dir = Directory.current;
@@ -208,7 +223,7 @@ Future<void> main() async {
       test('[$browserName] As opcoes do codegen valem na sessao e nos arquivos',
           () async {
         final outDir = Directory.systemTemp.createTempSync('codegen-opcoes');
-        addTearDown(() => outDir.deleteSync(recursive: true));
+        addTearDown(() => _deleteDir(outDir));
         final storagePath = p.join(outDir.path, 'state.json');
         final harPath = p.join(outDir.path, 'session.har');
         final tracePath = p.join(outDir.path, 'trace.zip');
@@ -353,7 +368,7 @@ Future<void> main() async {
         '[chromium] --load-storage, --block-service-workers, '
         '--ignore-https-errors e --timeout valem na sessao', () async {
       final outDir = Directory.systemTemp.createTempSync('codegen-carga');
-      addTearDown(() => outDir.deleteSync(recursive: true));
+      addTearDown(() => _deleteDir(outDir));
       final loadPath = p.join(outDir.path, 'load.json');
       final origin = Uri.parse(server.url('/')).origin;
       File(loadPath).writeAsStringSync(jsonEncode({
@@ -429,7 +444,7 @@ Future<void> main() async {
 
     test('[chromium] --user-data-dir grava num perfil persistente', () async {
       final profile = Directory.systemTemp.createTempSync('codegen-perfil');
-      addTearDown(() => profile.deleteSync(recursive: true));
+      addTearDown(() => _deleteDir(profile));
       final code = await runCodegen(
         options: OpenOptions(userDataDir: profile.path),
         target: 'dart',
