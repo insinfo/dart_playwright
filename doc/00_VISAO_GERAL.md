@@ -198,7 +198,7 @@ playwright_dart/
 │   ├── generate_protocol.dart         # Gerador principal
 │   └── generate_cdp.dart             # Gerador CDP
 │
-├── browsers.json                      # Versões dos navegadores compatíveis
+│   (browsers.json do upstream: embutido em playwright_core/lib/src/registry/browsers_json.dart)
 ├── pubspec.yaml                       # Workspace root (Dart workspaces)
 └── doc/                               # Documentação (este plano)
 ```
