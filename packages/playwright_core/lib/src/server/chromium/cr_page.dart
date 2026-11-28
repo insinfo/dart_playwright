@@ -515,6 +515,7 @@ class CrPage extends EventEmitter
     // raceNavigation of main, plus: no loaderId is a same-document
     // navigation (an anchor), which never fires another load; and the
     // referer goes out as given, also to another origin (crPage.ts).
+    final urlBefore = frame.url;
     final navigated = session.send('Page.navigate', {
       'url': url,
       'frameId': frame.id,
@@ -525,7 +526,10 @@ class CrPage extends EventEmitter
         throw PlaywrightException(
             'Navigation to $url failed: ${result['errorText']}');
       }
-      if (result['loaderId'] == null) return;
+      if (result['loaderId'] == null) {
+        await frame.settleSameDocument(urlBefore);
+        return;
+      }
       await loaded;
     });
     await Future.any<void>([navigated, loaded.then((_) => navigated)]);
@@ -564,6 +568,7 @@ class CrPage extends EventEmitter
     // Keep the waiter's timeout handled even while Page.navigate stalls on a
     // slow server; the awaited rethrow below still surfaces it.
     loaded.catchError((_) {});
+    final urlBefore = frame.url;
     final navigated = session.send('Page.navigate', {
       'url': url,
       if (referer != null) 'referrer': referer,
@@ -573,7 +578,10 @@ class CrPage extends EventEmitter
         throw PlaywrightException(
             'Navigation to $url failed: ${result['errorText']}');
       }
-      if (result['loaderId'] == null) return;
+      if (result['loaderId'] == null) {
+        await frame.settleSameDocument(urlBefore);
+        return;
+      }
       await loaded;
     });
     await Future.any<void>([navigated, loaded.then((_) => navigated)]);

@@ -446,13 +446,17 @@ class WkPage extends EventEmitter
     loaded.catchError((_) {});
     // wkPage.ts: no loaderId is a same-document navigation (an anchor),
     // which commits at once and never fires another load.
+    final urlBefore = frame.url;
     final navigated = session.connection.send('Playwright.navigate', {
       'url': url,
       'pageProxyId': session.pageProxyId,
       'frameId': frame.id,
       if (referer != null) 'referrer': referer,
     }).then((dynamic result) async {
-      if (result is Map && result['loaderId'] == null) return;
+      if (result is Map && result['loaderId'] == null) {
+        await frame.settleSameDocument(urlBefore);
+        return;
+      }
       await loaded;
     });
     await Future.any<void>([navigated, loaded.then((_) => navigated)]);
@@ -495,12 +499,16 @@ class WkPage extends EventEmitter
     // scoped by pageProxyId (WebKit's Page domain has no Page.navigate).
     // wkPage.ts: no loaderId is a same-document navigation (an anchor),
     // which commits at once and never fires another load.
+    final urlBefore = frame.url;
     final navigated = session.connection.send('Playwright.navigate', {
       'url': url,
       'pageProxyId': session.pageProxyId,
       if (referer != null) 'referrer': referer,
     }).then((dynamic result) async {
-      if (result is Map && result['loaderId'] == null) return;
+      if (result is Map && result['loaderId'] == null) {
+        await frame.settleSameDocument(urlBefore);
+        return;
+      }
       await loaded;
     });
     await Future.any<void>([navigated, loaded.then((_) => navigated)]);

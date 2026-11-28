@@ -151,6 +151,26 @@ class CoreFrame {
     _emitter.emit('navigated', url);
   }
 
+  /// After a same-document navigation the engine answers the navigate command
+  /// before (or after) it reports the new URL; upstream waits for
+  /// `navigatedWithinDocument`, so `page.url()` is already the new one when
+  /// goto returns. [urlBefore] is the URL read before the command went out.
+  Future<void> settleSameDocument(String urlBefore,
+      {Duration timeout = const Duration(seconds: 2)}) async {
+    if (url != urlBefore) return;
+    final done = Completer<void>();
+    void onNavigated(dynamic _) {
+      if (!done.isCompleted) done.complete();
+    }
+
+    _emitter.on('navigated', onNavigated);
+    try {
+      await done.future.timeout(timeout, onTimeout: () {});
+    } finally {
+      _emitter.off('navigated', onNavigated);
+    }
+  }
+
   /// Waits until this frame's URL matches [expected].
   ///
   /// [expected] is a glob [String] in upstream's dialect (see `urlMatch.dart`),

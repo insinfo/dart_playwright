@@ -428,12 +428,16 @@ class FfPage extends EventEmitter
     loaded.catchError((_) {});
     // raceNavigation of main, plus ffPage.ts: no navigationId is a
     // same-document navigation, which never fires another load.
+    final urlBefore = frame.url;
     final navigated = session.send('Page.navigate', {
       'url': url,
       'frameId': frame.id,
       if (referer != null) 'referer': referer,
     }).then((dynamic result) async {
-      if (result['navigationId'] == null) return;
+      if (result['navigationId'] == null) {
+        await frame.settleSameDocument(urlBefore);
+        return;
+      }
       await loaded;
     });
     await Future.any<void>([navigated, loaded.then((_) => navigated)]);
@@ -488,12 +492,16 @@ class FfPage extends EventEmitter
     loaded.catchError((_) {});
     // raceNavigation of main, plus ffPage.ts: no navigationId is a
     // same-document navigation, which never fires another load.
+    final urlBefore = frame.url;
     final navigated = session.send('Page.navigate', {
       'url': url,
       'frameId': frame.id,
       if (referer != null) 'referer': referer,
     }).then((dynamic result) async {
-      if (result['navigationId'] == null) return;
+      if (result['navigationId'] == null) {
+        await frame.settleSameDocument(urlBefore);
+        return;
+      }
       await loaded;
     });
     await Future.any<void>([navigated, loaded.then((_) => navigated)]);
