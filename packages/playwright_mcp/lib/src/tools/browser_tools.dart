@@ -293,8 +293,7 @@ List<McpTool> defaultTools() => [
           for (var i = 0; i < session.tabs.length; i++) {
             final page = session.tabs[i];
             final marker = i == session.currentTabIndex ? '*' : ' ';
-            lines.add(
-                '$marker [$i] ${page.url()} - ${await page.title()}');
+            lines.add('$marker [$i] ${page.url()} - ${await page.title()}');
           }
           return McpResult.text(lines.join('\n'));
         },

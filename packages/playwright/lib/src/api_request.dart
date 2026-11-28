@@ -13,7 +13,7 @@ import 'network.dart';
 
 /// Credentials for HTTP authentication of an [APIRequestContext].
 ///
-/// [origin] restricts them to one `scheme://host:port`. [send] is
+/// `origin` restricts them to one `scheme://host:port`. `send` is
 /// `unauthorized` (the default: wait for a `401` with a `WWW-Authenticate:
 /// Basic` challenge, then retry with them) or `always` (send the
 /// `Authorization` header up front).

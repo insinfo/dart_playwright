@@ -1,4 +1,5 @@
-import 'package:playwright_protocol/playwright_protocol.dart' show PlaywrightException;
+import 'package:playwright_protocol/playwright_protocol.dart'
+    show PlaywrightException;
 import '../core_page.dart' show CorePage;
 import '../mouse.dart';
 import '../keyboard.dart';
@@ -134,7 +135,8 @@ class WkRawMouse implements RawMouse {
       {Set<String> modifiers = const {}}) async {
     final page = _page!;
     if (page.browserContext?.options.isMobile ?? false) {
-      throw PlaywrightException('Mouse wheel is not supported in mobile WebKit');
+      throw PlaywrightException(
+          'Mouse wheel is not supported in mobile WebKit');
     }
     // Upstream wkInput.ts `wheel`. On macOS the wheel event is hit-tested by
     // the UI-process scrolling tree before it reaches the web process, and

@@ -7,6 +7,8 @@ import 'dart:io';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import 'package_dir.dart';
+
 /// Roda uma suite que falha de proposito, gera os tres relatorios dela e
 /// **abre o HTML no Chromium deste porte** para ler de volta o que a pagina
 /// desenhou.
@@ -46,6 +48,8 @@ void main() {
         '-j',
         '1',
       ],
+      // O fixture e nomeado relativo ao pacote; o CI roda da raiz.
+      workingDirectory: packageDir,
       environment: {
         'PW_DART_ARTEFATOS': p.join(temporario.path, 'artefatos'),
       },
@@ -111,6 +115,7 @@ void main() {
         'passos',
         '--out=$leitura',
       ],
+      workingDirectory: packageDir,
       mode: ProcessStartMode.inheritStdio,
     );
     final codigo = await processo.exitCode;

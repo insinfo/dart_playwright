@@ -1,8 +1,8 @@
 // Ported from upstream tests/page/locator-misc-1.spec.ts.
-import 'dart:io';
 
 import 'package:test/test.dart';
 
+import 'page_specs_server.dart';
 import 'upstream.dart';
 
 void main() {
@@ -143,7 +143,8 @@ void main() {
     test('should upload the file', () async {
       final page = t.page;
       await page.goto('${t.server.PREFIX}/input/fileupload.html');
-      final filePath = File('test/assets/file-to-upload.txt').absolute.path;
+      final filePath =
+          '${PageSpecsServer.assetsDirectory().path}/file-to-upload.txt';
       final input = page.locator('input[type=file]');
       await input.setInputFiles([filePath]);
       // Upstream hands the element handle to page.evaluate; evaluating on the
