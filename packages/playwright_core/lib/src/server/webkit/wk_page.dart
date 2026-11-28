@@ -83,6 +83,12 @@ class WkPage extends EventEmitter
         parentId: frame['parentId'] as String?,
       );
     });
+    // wkPage.ts#_onFrameNavigatedWithinDocument: an anchor or history.pushState
+    // changes the URL without a new document.
+    session.on('Page.navigatedWithinDocument', (params) {
+      frameManager.frameNavigatedWithinDocument(
+          params['frameId'] as String, params['url'] as String);
+    });
     session.on('Page.frameDetached', (params) {
       final frameId = params['frameId'] as String;
       _contexts.frameDetached(frameId);
