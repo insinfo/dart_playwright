@@ -36,6 +36,7 @@ export 'src/route.dart';
 export 'src/har.dart';
 export 'src/tracing.dart';
 export 'src/video.dart';
+export 'src/web_storage.dart' show WebStorage;
 
 // Re-export common types from protocol
 export 'package:playwright_protocol/playwright_protocol.dart'

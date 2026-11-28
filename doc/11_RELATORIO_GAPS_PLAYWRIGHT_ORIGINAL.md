@@ -1425,8 +1425,9 @@ navegador.
   dependem de `Locator.locator(Locator)` e de um `frameLocator()` sem
   argumento na API publica deste porte. Sao dois metodos novos em
   `packages/playwright`, fora do escopo desta frente.
-- **`deviceDescriptors`**: o mapa existe e fica vazio ate `devices` ser
-  implementado.
+- ~~**`deviceDescriptors`**: o mapa existe e fica vazio ate `devices` ser
+  implementado.~~ Fechado em 2026-11-28: `installDeviceDescriptors()` o
+  preenche a partir de `devices` (ver a secao do recorder).
 - **`ariaSnapshot.ts` e `ariaSnapshotRenderer.ts`** do `packages/isomorphic`:
   ja portados noutro lugar (`aria_template.dart` e o script injetado), nao
   foram movidos para ca.
@@ -2118,11 +2119,103 @@ conferido a olho:
   ela ficam a caixa "pick locator" com edicao ao vivo do seletor, a troca de
   linguagem pela interface, o painel de fontes e o `callLog.tsx`.
 - **`browserContext.startRecording`/`stopRecording`** e o `JsonRecordActionTool`
-  que os alimenta.
+  que os alimenta. Nao e pequeno: o `JsonRecordActionTool` sao ~200 linhas do
+  `recorder.ts` injetado mais o modo `recorderMode: 'api'` passado ao script,
+  e a entrada publica e um metodo de `BrowserContext` (`_startRecording`),
+  arquivo que esta frente nao podia tocar. O `RecorderCollection` ja e o
+  `ProgrammaticRecorderApp` que esse caminho usaria.
 - **A precondicao de auto-expect** e o `setAutoExpect`.
-- **O encurtamento por `any-frame`** da cadeia de iframes.
+- **O encurtamento por `any-frame`** da cadeia de iframes. Continua inviavel:
+  precisa (1) do motor de seletores do `playwright_core` resolvendo
+  `internal:control=any-frame` a partir de qualquer frame (o
+  `resolveFramesForSelector` do upstream; hoje so `enter-frame` e entendido),
+  para o recorder conferir que o candidato encurtado acha o mesmo frame, e
+  (2) de `Page.frameLocator()` sem seletor na API publica, para o gerador Dart
+  escreve-lo.
 - **`syncLocalStorageWithSettings`** e o `launchApp` que abre a segunda janela:
   sao a UI.
+- **Opcoes do `codegen` sem parametro na API**: `--ignore-https-errors`
+  (`newContext` sem `ignoreHTTPSErrors`), `--load-storage` (`newContext` sem
+  `storageState`; o `storageState()` de leitura existe) e
+  `--block-service-workers` (`newContext` sem `serviceWorkers`). As tres sao
+  aceitas pelo parser e recusadas com mensagem, em vez de gravar uma sessao
+  diferente da que o codigo gerado descreve. Pelo mesmo motivo o
+  `serviceWorkers: 'block'` que o upstream liga junto com `--save-har` nao e
+  aplicado (mas aparece no cabecalho, como no upstream).
+- **`--timeout` nao vira timeout padrao do contexto**: `BrowserContext` deste
+  porte nao tem `setDefaultTimeout`. O valor vale para o `goto` da URL
+  inicial e para o clique que o dialogo de acoes pede ao driver, que sao as
+  acoes do Playwright numa sessao de gravacao. `0` (o padrao do upstream, "sem
+  timeout") fica com o padrao da biblioteca.
+- **`routeFromHAR` no codigo Dart**: o upstream troca `recordHar` por
+  `routeFromHAR` no codigo gerado; a API deste porte nao tem `routeFromHAR`,
+  entao o gerador Dart escreve um comentario dizendo que o HAR nao e
+  reproduzido.
+
+### Rodada de 2026-11-28: opcoes do codegen
+
+Fechado nesta rodada, saindo da lista acima:
+
+- **As opcoes de linha de comando do upstream** (`commandWithOpenOptions` e o
+  `launchContext` de `browserActions.ts`): `-b/--browser` com os apelidos
+  `cr`/`ff`/`wk`, `--channel`, `--device` (o dispositivo escolhe o motor, como
+  no upstream), `--viewport-size`, `--lang`, `--timezone`, `--color-scheme`,
+  `--geolocation` (com a permissao), `--user-agent`, `--http-credentials`,
+  `--proxy-server`/`--proxy-bypass`, `--user-data-dir`
+  (`launchPersistentContext`, reaproveitando a pagina que o perfil abre),
+  `--save-storage`, `--save-har`/`--save-har-glob` (modo `minimal`, caminho
+  absoluto), `--save-trace` (do `program.ts` antigo: tracing com screenshots e
+  snapshots, salvo no fim) e `--timeout` (veja acima). As mensagens de erro
+  sao as do upstream. A parte que nao toca navegador
+  (`resolveLaunchConfiguration`) foi separada para ser testada sem ele.
+  `--timeout` mudou de sentido: era o prazo da sessao em segundos e agora e o
+  do upstream; o prazo da sessao virou `PWTEST_CLI_EXIT_AFTER_TIMEOUT`, como
+  no upstream.
+- **A sessao termina quando a ultima pagina fecha**, como o `closeBrowser` do
+  upstream, e nao so quando o contexto fecha: e o que faz `--save-storage`
+  funcionar para quem fecha a janela. Como o `storageState()` deste porte so
+  le o localStorage das paginas abertas, o comando abre uma pagina temporaria
+  com todas as requisicoes respondidas localmente para ler as origens
+  visitadas -- o mesmo que o servidor do upstream faz.
+- **`deviceDescriptors`** deixou de ser vazio: `installDeviceDescriptors()`
+  (em `package:playwright/recorder.dart`, chamado pelo `RecorderCollection`)
+  o preenche a partir de `devices`, no formato JSON do upstream. O codigo sai
+  com `...devices['iPhone 13']` (JavaScript), `**playwright.devices[...]`
+  (Python), `playwright.Devices[...]` (C#), as opcoes expandidas (Java) e
+  `final device = devices['iPhone 13']!;` (Dart).
+- **O cabecalho Dart reflete as opcoes do contexto**. Dart nao tem spread de
+  argumento nomeado, entao o dispositivo vai para uma variavel e os campos
+  sao passados um a um; uma opcao dada por cima do dispositivo substitui o
+  campo, como a chave posterior no spread do JavaScript. No sabor de test
+  runner, o que cabe em `PlaywrightTestOptions` (viewport, locale, fuso,
+  esquema de cor, toque, baseURL) vai para la, com `browsers: [...]` quando o
+  motor nao e o chromium; o resto (dispositivo, user agent, geolocalizacao,
+  credenciais, proxy) faz o teste criar o proprio contexto a partir de
+  `t.browser`. Opcoes sem grafia em Dart viram comentario, nao somem.
+- **`internal:chain` e `frameLocator()` sem seletor** continuam lancando no
+  gerador Dart: `Locator.locator` so aceita `String` e `Page.frameLocator`
+  exige seletor. `and`, `or` e `contentFrame()` ja eram gerados.
+
+Testes medidos nesta rodada (chromium e firefox; o firefox voltou a subir no
+macOS com o `MOZ_APP_DATA`):
+
+- `packages/playwright/test/codegen_options_test.dart` (novo, sem navegador):
+  **32 testes**. Transcreve os cabecalhos de `cli-codegen-javascript`,
+  `-test`, `-python`, `-pytest`, `-java` e `-csharp` passando pelas flags
+  reais, mais os casos do gerador Dart e as mensagens de erro.
+  `Pixel 5`/`iPhone 13` substituem `Pixel 2`/`iPhone 11`, que nao estao no
+  subconjunto de `devices`.
+- `packages/playwright/test/integration/codegen_e2e_test.dart`: **6 testes**
+  (eram 2): as opcoes conferidas dentro da pagina (viewport, idioma, fuso,
+  esquema de cor, user agent) e os arquivos de storage, HAR e trace, em
+  chromium e firefox; `--device` com o arquivo gerado passando por
+  `dart analyze`; `--user-data-dir`.
+- `packages/playwright/test/integration/recorder_test.dart`: **27 testes**,
+  sem mudanca, verdes nos tres motores.
+- `packages/playwright_isomorphic`: **114 testes** (eram 111); o
+  `dart_codegen_compiles_test` passou a compilar tambem cabecalhos com
+  dispositivo, proxy, credenciais, HAR e opcoes sem grafia.
+
 - **Opcoes de linha de comando do upstream que dependem de coisas ainda nao
   portadas**: `--device` (sem tabela de dispositivos), `--save-storage`/
   `--load-storage` (sem `storageState` na API publica), `--viewport-size`,
@@ -2242,3 +2335,80 @@ esta rodada.
 - `boundingBox`/screenshot de elemento em iframe de outra origem ainda usam o
   `window.frameElement`, que e null ali.
 - `Frame.evalOnSelector` espera o elemento; o upstream falha na hora.
+
+## Progresso da rodada de 2026-11-28 (cauda da API de Page, Frame e handles)
+
+Diff sistematico de `types/types.d.ts` contra `packages/playwright/lib/src`
+para `Page`, `Frame`, `ElementHandle`, `JSHandle`, `Keyboard`, `Mouse`,
+`Touchscreen`, `Dialog`, `Download`, `FileChooser` e `ConsoleMessage`.
+`Keyboard`, `Mouse`, `Touchscreen` e `FileChooser` ja estavam completos.
+Cobertura em `packages/playwright/test/integration/page_api_tail_test.dart`,
+nos tres motores.
+
+### O que foi portado
+
+- **Conveniencias por seletor da `Page`**: a lista inteira do upstream
+  (`check`, `uncheck`, `setChecked`, `focus`, `selectOption`, `dispatchEvent`,
+  `dragAndDrop`, `textContent`, `innerText`, `innerHTML`, `inputValue`,
+  `getAttribute`, `is*`, `$`/`$$`/`$eval`/`$$eval` como
+  `querySelector`/`querySelectorAll`/`evalOnSelector`/`evalOnSelectorAll`).
+  Como no upstream, cada uma e o metodo do frame principal; `click`, `fill`,
+  `press` e `type` deixaram de ir direto ao `document.querySelector` do core e
+  passaram a esperar acionabilidade, com `timeout`, `strict` e `force`.
+- **`Frame`**: `addScriptTag`, `addStyleTag` (as funcoes `addScriptUrl`,
+  `addScriptContent`, `addStyleUrl` e `addStyleContent` de `frames.ts`, com o
+  `sourceURL` do cliente para `path`), `setChecked`, `tap`, `setInputFiles`,
+  `dragAndDrop`, `waitForTimeout`; `evaluate`/`evaluateHandle` com `arg`.
+- **`ElementHandle`**: todas as acoes e consultas que faltavam. Em vez de uma
+  segunda implementacao de acionabilidade, o handle registra o elemento na
+  janela dele e vira um `Locator` com a parte `internal:handle`; um elemento
+  fora do DOM falha na hora com `ElementNotAttachedError`, como o
+  "Element is not attached to the DOM" do upstream.
+- **`JSHandle`**: `evaluateHandle`, `jsonValue`, `asElement`, `getProperty`.
+  Os motores so devolvem handle de objeto, entao um resultado primitivo vem
+  como `PrimitiveJSHandle`, que carrega o valor.
+- **Emulacao**: `emulateMedia` (os cinco recursos, mesclados por cima das
+  opcoes do contexto como `page.emulatedMedia()`), `viewportSize`,
+  `bringToFront` e `requestGC`, com os comandos de `crPage.ts`, `ffPage.ts` e
+  `wkPage.ts`.
+- **Timeouts**: `setDefaultTimeout` e `setDefaultNavigationTimeout`, num
+  `TimeoutSettings` com pai no contexto (`timeout_settings.dart`). Locators,
+  acoes e navegacoes leem dali; zero significa sem timeout.
+- **Atividade gravada**: `consoleMessages`, `pageErrors`, `requests`,
+  `clearConsoleMessages`, `clearPageErrors`, com os limites (200/200/100) e a
+  marca de navegacao do `page.ts`. A gravacao fica no `emit` do core
+  (`CorePageRecords`), entao pega o que aconteceu antes de qualquer assinante.
+- **`addLocatorHandler`/`removeLocatorHandler`**: o checkpoint de
+  `_performLocatorHandlersCheckpoint` roda antes de cada tentativa de acao com
+  acionabilidade, com a guarda contra reentrada.
+- **`localStorage`/`sessionStorage`** (`WebStorage`), `request`,
+  `onDialogClosed`, `Dialog.page`, `Download.page`,
+  `Download.createReadStream`, `ConsoleMessage.page`,
+  `ConsoleMessage.timestamp`.
+- **`Locator`**: `describe`, `description`, `allInnerTexts`,
+  `allTextContents`, `evaluate` com `arg`, e `locator(Locator)` em
+  `Locator`/`FrameLocator` (`internal:chain`).
+
+### O que ficou de fora, de proposito
+
+- **`page.pause()` de verdade.** O upstream so pausa com o inspector ativo
+  (headed ou `PWDEBUG`) e retoma pelo botao Resume; nos outros casos retorna
+  na hora. Sem inspector neste porte, o metodo segue o segundo ramo: suspende
+  e restaura os timeouts padrao e retorna.
+- **`ConsoleMessage.args()`.** Exige que cada motor mantenha vivos os
+  objetos remotos dos argumentos do console e crie handles para primitivos;
+  hoje o texto e montado e os objetos sao descartados.
+- **`page.screencast`, `pickLocator`/`cancelPickLocator`/`hideHighlight`,
+  `ariaSnapshotJSON` e `Locator.normalize`/`drop`/`highlight`/
+  `waitForFunction`.** API nova e experimental do upstream (overlays, modo
+  `ai` do aria snapshot, resolucao de seletor no servidor); fica para quando
+  o recorder/inspector tiver a parte de servidor.
+- **`page.routeFromHAR`** (frente de HAR), **`close({runBeforeUnload,
+  reason})`** e a forma `urlOrPredicate` de `waitForRequest`/
+  `waitForResponse` (frente de rede).
+- **`removeAllListeners`** e os metodos de `EventEmitter`: a API Dart usa
+  `Stream`.
+- **`JSHandle.getProperties()`** continua devolvendo valores, nao handles.
+- **`BrowserContext.setDefaultTimeout`** nao foi exposto aqui (arquivo da
+  outra frente); o ponto de ligacao e `timeoutSettingsForContext(core)` em
+  `timeout_settings.dart`, que as paginas ja leem.

@@ -184,11 +184,13 @@ class ParsedSelector {
         return '${part['name']}=${nested()}'
             '${distance != null ? ',$distance' : ''}';
       case 'describe':
-        return 'internal:describe=${part['description']}';
+        return 'internal:describe=${jsonEncode(part['description'])}';
       case 'frame':
         return 'internal:control=enter-frame';
       case 'anyFrame':
         return 'internal:control=any-frame';
+      case 'handle':
+        return 'internal:handle';
       case 'invalid':
         return '${part['message']}';
       default:
@@ -249,6 +251,21 @@ class Selectors {
       {'engine': 'visible', 'value': value};
 
   static Map<String, dynamic> frame() => {'engine': 'frame'};
+
+  /// Upstream's `internal:describe`: names the locator, matches what it is
+  /// given.
+  static Map<String, dynamic> describe(String description) =>
+      {'engine': 'describe', 'description': description};
+
+  /// Upstream's `internal:chain`: [inner] resolved inside each element
+  /// matched so far, which is what `locator.locator(otherLocator)` appends.
+  static Map<String, dynamic> chain(ParsedSelector inner) =>
+      {'engine': 'chain', 'parts': inner.parts};
+
+  /// The element registered under [id] by an element handle; only valid as
+  /// the first part. See `ElementHandle` in the public API.
+  static Map<String, dynamic> handle(String id) =>
+      {'engine': 'handle', 'id': id};
 
   static Map<String, dynamic> has(ParsedSelector inner) =>
       {'engine': 'has', 'parts': inner.parts};
@@ -454,7 +471,11 @@ class Selectors {
       case 'role':
         return _roleEngine(text);
       case 'internal:describe':
-        return {'engine': 'describe', 'description': text};
+        final description = jsonDecode(text);
+        if (description is! String) {
+          return _invalid('Malformed selector: internal:describe=$text');
+        }
+        return describe(description);
       case 'internal:text':
         return {'engine': 'text', 'body': text, 'internal': true};
     }
@@ -632,6 +653,17 @@ class Selectors {
         if (value == 'enter-frame') return frame();
         if (value == 'any-frame') return {'engine': 'anyFrame'};
         throw ArgumentError('Unsupported selector: $body');
+      case 'internal:chain':
+        final inner = jsonDecode(value);
+        if (inner is! String)
+          throw ArgumentError('Unsupported selector: $body');
+        return chain(parse(inner));
+      case 'internal:describe':
+        final description = jsonDecode(value);
+        if (description is! String) {
+          throw ArgumentError('Unsupported selector: $body');
+        }
+        return describe(description);
       case 'internal:text':
         return {'engine': 'text', 'text': _parseTextSpec(value)};
       case 'internal:label':

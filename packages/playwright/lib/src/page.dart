@@ -31,6 +31,9 @@ import 'worker.dart';
 import 'package:playwright_isomorphic/playwright_isomorphic.dart'
     show constructURLBasedOnBaseURL, urlMatchesEqual;
 import 'instrumented.dart';
+import 'timeout_settings.dart';
+import 'web_storage.dart';
+import 'api_request.dart';
 import 'package:playwright_core/src/accessibility.dart';
 
 export 'package:playwright_core/src/server/core_page.dart' show WaitUntilState;
@@ -200,7 +203,7 @@ abstract class Page {
 
   /// Point the `<input type=file>` matched by [selector] at [paths].
   Future<void> setInputFiles(String selector, List<String> paths,
-      {Duration? timeout});
+      {Duration? timeout, bool strict = false});
 
   /// Turn file chooser interception on or off.
   ///
@@ -248,10 +251,15 @@ abstract class Page {
   Future<void> routeWebSocket(Object urlPattern, WebSocketRouteHandler handler);
 
   /// Evaluate JavaScript expression in the page.
-  Future<dynamic> evaluate(String expression);
+  ///
+  /// When [expression] is a function, [arg] is passed to it, encoded as
+  /// JSON — so it carries what `jsonEncode` carries, and no handles.
+  Future<dynamic> evaluate(String expression, {Object? arg});
 
   /// Evaluate JavaScript expression and return a handle.
-  Future<JSHandle> evaluateHandle(String expression);
+  ///
+  /// A primitive result comes back as a handle carrying its value.
+  Future<JSHandle> evaluateHandle(String expression, {Object? arg});
 
   /// Run [script] at the start of every document this page loads, before any
   /// of the page's own scripts.
@@ -378,23 +386,39 @@ abstract class Page {
   /// [button] is 'left', 'middle' or 'right'. [position] is an offset from
   /// the element's top-left corner (defaults to its center). [delay] is
   /// held between press and release.
+  ///
+  /// Like every selector-based method of the page, this is the main frame's
+  /// [Frame.click]: it waits for the element and for the actionability
+  /// checks, as [Locator.click] does, except that [strict] defaults to false
+  /// (the first match is used), as upstream's does.
   Future<void> click(String selector,
       {String button = 'left',
       int clickCount = 1,
       Duration? delay,
-      ({double x, double y})? position});
+      ({double x, double y})? position,
+      Duration? timeout,
+      bool strict = false,
+      bool force = false});
 
   /// Double-click an element using trusted protocol-level input events.
   Future<void> dblclick(String selector,
       {String button = 'left',
       Duration? delay,
-      ({double x, double y})? position});
+      ({double x, double y})? position,
+      Duration? timeout,
+      bool strict = false,
+      bool force = false});
 
   /// Hover over an element using a trusted protocol-level mouse move.
-  Future<void> hover(String selector, {({double x, double y})? position});
+  Future<void> hover(String selector,
+      {({double x, double y})? position,
+      Duration? timeout,
+      bool strict = false,
+      bool force = false});
 
   /// Fill an element with text using trusted protocol-level input events.
-  Future<void> fill(String selector, String text);
+  Future<void> fill(String selector, String text,
+      {Duration? timeout, bool strict = false, bool force = false});
 
   /// The page keyboard, dispatching trusted key events via the protocol.
   Keyboard get keyboard;
@@ -411,13 +435,19 @@ abstract class Page {
   /// Tap an element, as a finger would.
   ///
   /// Needs `hasTouch: true` on the context.
-  Future<void> tap(String selector, {({double x, double y})? position});
+  Future<void> tap(String selector,
+      {({double x, double y})? position,
+      Duration? timeout,
+      bool strict = false,
+      bool force = false});
 
   /// Focus [selector] then press [key] (or a chord like 'Control+A').
-  Future<void> press(String selector, String key);
+  Future<void> press(String selector, String key,
+      {Duration? timeout, bool strict = false});
 
   /// Focus [selector] then type [text] character by character.
-  Future<void> type(String selector, String text);
+  Future<void> type(String selector, String text,
+      {Duration? timeout, bool strict = false});
 
   /// Event emitted when a JavaScript dialog (alert/confirm/prompt/
   /// beforeunload) opens.
@@ -440,8 +470,213 @@ abstract class Page {
   /// otherwise.
   Future<ElementHandle?> waitForSelector(String selector,
       {WaitForSelectorState state = WaitForSelectorState.visible,
-      Duration timeout = kDefaultLocatorTimeout,
+      Duration? timeout,
       bool strict = false});
+
+  // ------------------------------------------- selector-based conveniences
+  //
+  // Upstream keeps these on the page for compatibility and recommends
+  // locators instead. Each is the main frame's method of the same name; see
+  // [Frame].
+
+  /// The first element matching [selector], or null. Upstream's `page.$()`.
+  Future<ElementHandle?> querySelector(String selector);
+
+  /// Every element matching [selector]. Upstream's `page.$$()`.
+  Future<List<ElementHandle>> querySelectorAll(String selector);
+
+  /// Evaluate [expression] with the first element matching [selector].
+  /// Upstream's `page.$eval()`.
+  Future<dynamic> evalOnSelector(String selector, String expression,
+      {Object? arg});
+
+  /// Evaluate [expression] with every element matching [selector].
+  /// Upstream's `page.$$eval()`.
+  Future<dynamic> evalOnSelectorAll(String selector, String expression,
+      {Object? arg});
+
+  /// Check the checkbox or radio matched by [selector].
+  Future<void> check(String selector,
+      {Duration? timeout, bool strict = false, bool force = false});
+
+  /// Uncheck the checkbox matched by [selector].
+  Future<void> uncheck(String selector,
+      {Duration? timeout, bool strict = false, bool force = false});
+
+  /// Check or uncheck the checkbox or radio matched by [selector].
+  Future<void> setChecked(String selector, bool checked,
+      {Duration? timeout, bool strict = false, bool force = false});
+
+  /// Focus the element matched by [selector].
+  Future<void> focus(String selector, {Duration? timeout, bool strict = false});
+
+  /// Select options of the `<select>` matched by [selector].
+  Future<List<String>> selectOption(String selector, dynamic value,
+      {Duration? timeout, bool strict = false, bool force = false});
+
+  /// Dispatch a DOM event of [type] on the element matched by [selector].
+  Future<void> dispatchEvent(String selector, String type,
+      {Map<String, dynamic>? eventInit,
+      Duration? timeout,
+      bool strict = false});
+
+  /// Drag the element matched by [source] onto the one matched by [target].
+  Future<void> dragAndDrop(String source, String target,
+      {({double x, double y})? sourcePosition,
+      ({double x, double y})? targetPosition,
+      Duration? timeout,
+      bool strict = false,
+      bool force = false});
+
+  /// The `textContent` of the element matched by [selector].
+  Future<String> textContent(String selector,
+      {Duration? timeout, bool strict = false});
+
+  /// The `innerText` of the element matched by [selector].
+  Future<String> innerText(String selector,
+      {Duration? timeout, bool strict = false});
+
+  /// The `innerHTML` of the element matched by [selector].
+  Future<String> innerHTML(String selector,
+      {Duration? timeout, bool strict = false});
+
+  /// The value of the input matched by [selector].
+  Future<String> inputValue(String selector,
+      {Duration? timeout, bool strict = false});
+
+  /// The attribute [name] of the element matched by [selector].
+  Future<String?> getAttribute(String selector, String name,
+      {Duration? timeout, bool strict = false});
+
+  /// Whether [selector] matches a visible element, right now.
+  Future<bool> isVisible(String selector);
+
+  /// Whether [selector] matches no visible element, right now.
+  Future<bool> isHidden(String selector);
+
+  Future<bool> isEnabled(String selector, {Duration? timeout});
+  Future<bool> isDisabled(String selector, {Duration? timeout});
+  Future<bool> isEditable(String selector, {Duration? timeout});
+  Future<bool> isChecked(String selector, {Duration? timeout});
+
+  /// Add a `<script>` to the main frame; see [Frame.addScriptTag].
+  Future<ElementHandle> addScriptTag(
+      {String? url, String? path, String? content, String? type});
+
+  /// Add a stylesheet to the main frame; see [Frame.addStyleTag].
+  Future<ElementHandle> addStyleTag(
+      {String? url, String? path, String? content});
+
+  // ------------------------------------------------------------ emulation
+
+  /// Override CSS media features for this page.
+  ///
+  /// [media] is `screen` or `print`; [colorScheme] `light`, `dark` or
+  /// `no-preference`; [reducedMotion] `reduce` or `no-preference`;
+  /// [forcedColors] `active` or `none`; [contrast] `more` or
+  /// `no-preference`. Leaving an argument out keeps what was emulated
+  /// before; `no-override` hands the feature back to the browser (upstream
+  /// spells that `null`). The page's choices win over the context's options.
+  Future<void> emulateMedia(
+      {String? media,
+      String? colorScheme,
+      String? reducedMotion,
+      String? forcedColors,
+      String? contrast});
+
+  /// The viewport the page was sized to with [setViewportSize], or the
+  /// context's `viewport` option, or null when the context was created
+  /// without one.
+  ViewportSize? viewportSize();
+
+  /// Bring the page to the front, as clicking its tab would.
+  Future<void> bringToFront();
+
+  /// Ask the JavaScript engine for a full garbage collection, for tests of
+  /// `WeakRef`/`FinalizationRegistry` behaviour.
+  Future<void> requestGC();
+
+  // -------------------------------------------------------------- timeouts
+
+  /// The default timeout of this page's actions, waits and locators, in
+  /// place of 30 seconds. [Duration.zero] means no timeout. It wins over
+  /// the context's default.
+  void setDefaultTimeout(Duration timeout);
+
+  /// The default timeout of this page's navigations ([goto],
+  /// [waitForLoadState], [waitForURL]...). It wins over [setDefaultTimeout]
+  /// for those.
+  void setDefaultNavigationTimeout(Duration timeout);
+
+  // ---------------------------------------------------- recorded activity
+
+  /// The console messages the page logged, oldest first.
+  ///
+  /// Up to the last 200 are kept from the moment the page was created, so
+  /// this answers about messages nobody was listening for. [filter] is
+  /// `since-navigation` (the default: only messages of the current document)
+  /// or `all`.
+  Future<List<ConsoleMessage>> consoleMessages(
+      {String filter = 'since-navigation'});
+
+  /// Forget the messages [consoleMessages] would return.
+  Future<void> clearConsoleMessages();
+
+  /// The uncaught errors of the page, oldest first; like [consoleMessages]
+  /// (up to 200, same [filter]).
+  Future<List<PageError>> pageErrors({String filter = 'since-navigation'});
+
+  /// Forget the errors [pageErrors] would return.
+  Future<void> clearPageErrors();
+
+  /// Up to the last 100 requests the page issued, oldest first.
+  Future<List<Request>> requests();
+
+  // ------------------------------------------------------ locator handlers
+
+  /// Run [handler] whenever [locator] becomes visible while an action is
+  /// waiting — the way to deal with a cookie banner or a "sign up" dialog
+  /// that may or may not appear.
+  ///
+  /// Before every attempt of an actionability-checked action (click, fill,
+  /// check...) the page checks each handler's locator; when it is visible
+  /// the handler runs, and then, unless [noWaitAfter], the action waits for
+  /// the locator to be hidden before going on. [times] limits how many
+  /// times the handler runs. Handlers do not run inside other handlers.
+  ///
+  /// [locator] must belong to this page's main frame.
+  Future<void> addLocatorHandler(
+      Locator locator, FutureOr<void> Function(Locator locator) handler,
+      {int? times, bool noWaitAfter = false});
+
+  /// Remove every handler added for [locator].
+  Future<void> removeLocatorHandler(Locator locator);
+
+  // ------------------------------------------------------------ the rest
+
+  /// Pause the script, for debugging.
+  ///
+  /// Upstream pauses only when its inspector is enabled — a headed browser,
+  /// or `PWDEBUG` — and the inspector's Resume button ends the pause; in
+  /// every other case `page.pause()` returns at once. This port has no
+  /// inspector, so it always takes the second branch: the call returns
+  /// immediately, having suspended the page's default timeouts for its
+  /// duration as upstream does. Use a breakpoint in the Dart debugger to
+  /// actually stop.
+  Future<void> pause();
+
+  /// The page's `localStorage`, for the main frame's origin.
+  WebStorage get localStorage;
+
+  /// The page's `sessionStorage`, for the main frame's origin.
+  WebStorage get sessionStorage;
+
+  /// The API request context of the page's browser context; requests made
+  /// through it share the context's cookies.
+  APIRequestContext get request;
+
+  /// Event emitted when a dialog is accepted or dismissed.
+  Stream<Dialog> get onDialogClosed;
 
   /// Close the page.
   Future<void> close();
@@ -615,6 +850,9 @@ class PageImpl implements Page {
         body: body,
       );
 
+  /// This page's default timeouts; see [setDefaultTimeout].
+  TimeoutSettings get _timeouts => timeoutSettingsForPage(_corePage);
+
   @override
   Future<void> goto(String url,
           {WaitUntilState? waitUntil, Duration? timeout, String? referer}) =>
@@ -626,14 +864,18 @@ class PageImpl implements Page {
               constructURLBasedOnBaseURL(
                   _corePage.browserContext?.options.baseURL, url),
               waitUntil: waitUntil,
-              timeout: timeout,
+              timeout: _timeouts.navigationTimeout(timeout),
               referer: referer));
 
   @override
   Future<void> waitForLoadState(
           {WaitUntilState state = WaitUntilState.load, Duration? timeout}) =>
-      _call('Frame', 'waitForLoadState', {'state': state.name},
-          () => _corePage.waitForLoadState(state: state, timeout: timeout),
+      _call(
+          'Frame',
+          'waitForLoadState',
+          {'state': state.name},
+          () => _corePage.waitForLoadState(
+              state: state, timeout: _timeouts.navigationTimeout(timeout)),
           title: 'Wait for load state');
 
   @override
@@ -644,7 +886,8 @@ class PageImpl implements Page {
           'waitForNavigation',
           const {},
           () => _corePage.waitForNavigation(
-              waitUntil: waitUntil, timeout: timeout),
+              waitUntil: waitUntil,
+              timeout: _timeouts.navigationTimeout(timeout)),
           title: 'Wait for navigation');
 
   @override
@@ -652,7 +895,8 @@ class PageImpl implements Page {
       'Frame',
       'waitForURL',
       {'url': '$url'},
-      () => _corePage.mainFrame.waitForURL(url, timeout: timeout),
+      () => _corePage.mainFrame
+          .waitForURL(url, timeout: _timeouts.navigationTimeout(timeout)),
       title: 'Wait for URL');
 
   @override
@@ -675,7 +919,8 @@ class PageImpl implements Page {
           'setContent',
           const {},
           () => _corePage.setContent(html,
-              waitUntil: waitUntil, timeout: timeout));
+              waitUntil: waitUntil,
+              timeout: _timeouts.navigationTimeout(timeout)));
 
   @override
   Future<dynamic> waitForFunction(String expression,
@@ -685,7 +930,7 @@ class PageImpl implements Page {
           'waitForFunction',
           {'expression': expression},
           () => _corePage.waitForFunction(expression,
-              timeout: timeout, polling: polling));
+              timeout: _timeouts.timeout(timeout), polling: polling));
 
   @override
   Future<void> waitForTimeout(Duration timeout) => _call(
@@ -798,13 +1043,13 @@ class PageImpl implements Page {
       _call('Frame', 'ariaSnapshot', const {}, () => _corePage.ariaSnapshot());
 
   @override
-  Future<void> setViewportSize(int width, int height) => _call(
-      'Page',
-      'setViewportSize',
-      {
+  Future<void> setViewportSize(int width, int height) =>
+      _call('Page', 'setViewportSize', {
         'viewportSize': {'width': width, 'height': height}
-      },
-      () => _corePage.setViewportSize(width, height));
+      }, () async {
+        await _corePage.setViewportSize(width, height);
+        _corePage.recordViewportSize(width, height);
+      });
 
   @override
   Future<void> setExtraHTTPHeaders(Map<String, String> headers) => _call(
@@ -815,8 +1060,9 @@ class PageImpl implements Page {
 
   @override
   Future<void> setInputFiles(String selector, List<String> paths,
-          {Duration? timeout}) =>
-      locator(selector).setInputFiles(paths, timeout: timeout, strict: false);
+          {Duration? timeout, bool strict = false}) =>
+      _mainFrame.setInputFiles(selector, paths,
+          timeout: timeout, strict: strict);
 
   @override
   Future<void> setInterceptFileChooser(bool enabled) =>
@@ -872,16 +1118,23 @@ class PageImpl implements Page {
   Touchscreen get touchscreen => _corePage.touchscreen;
 
   @override
-  Future<void> tap(String selector, {({double x, double y})? position}) =>
-      locator(selector).tap(position: position, strict: false);
+  Future<void> tap(String selector,
+          {({double x, double y})? position,
+          Duration? timeout,
+          bool strict = false,
+          bool force = false}) =>
+      _mainFrame.tap(selector,
+          position: position, timeout: timeout, strict: strict, force: force);
 
   @override
-  Future<void> press(String selector, String key) =>
-      _mainFrame.press(selector, key);
+  Future<void> press(String selector, String key,
+          {Duration? timeout, bool strict = false}) =>
+      _mainFrame.press(selector, key, timeout: timeout, strict: strict);
 
   @override
-  Future<void> type(String selector, String text) =>
-      _mainFrame.type(selector, text);
+  Future<void> type(String selector, String text,
+          {Duration? timeout, bool strict = false}) =>
+      _mainFrame.type(selector, text, timeout: timeout, strict: strict);
 
   @override
   Stream<Dialog> get onDialog => _corePage
@@ -889,15 +1142,22 @@ class PageImpl implements Page {
       .map((coreDialog) => DialogImpl(coreDialog));
 
   @override
-  Future<dynamic> evaluate(String expression) => _call(
+  Stream<Dialog> get onDialogClosed => _corePage
+      .stream<core.Dialog>('dialogclosed')
+      .map((coreDialog) => DialogImpl(coreDialog));
+
+  @override
+  Future<dynamic> evaluate(String expression, {Object? arg}) => _call(
       'Frame',
       'evaluateExpression',
       {'expression': expression},
-      () => _corePage.evaluate(expression));
+      () => arg == null
+          ? _corePage.evaluate(expression)
+          : _mainFrame.evaluate(expression, arg: arg));
 
   @override
-  Future<JSHandle> evaluateHandle(String expression) =>
-      _mainFrame.evaluateHandle(expression);
+  Future<JSHandle> evaluateHandle(String expression, {Object? arg}) =>
+      _mainFrame.evaluateHandle(expression, arg: arg);
 
   @override
   Future<void> addInitScript(String script, {Object? arg}) async {
@@ -1014,37 +1274,323 @@ class PageImpl implements Page {
   Locator getByTestId(Pattern testId, {String? attributeName}) =>
       _mainFrame.getByTestId(testId, attributeName: attributeName);
 
-  // The selector actions are upstream's `page.x(selector)`: `mainFrame.x`,
-  // which resolves through the Playwright selector engine (not the native
-  // querySelector), waits for actionability and, being non-strict, acts on
-  // the first match. The locator reports the `Frame.x` trace row itself.
+  // The selector-based methods are the main frame's, which are the
+  // locator's: the trace row comes from there, so none is added here.
+
   @override
   Future<void> click(String selector,
           {String button = 'left',
           int clickCount = 1,
           Duration? delay,
-          ({double x, double y})? position}) =>
+          ({double x, double y})? position,
+          Duration? timeout,
+          bool strict = false,
+          bool force = false}) =>
       _mainFrame.click(selector,
           button: button,
           clickCount: clickCount,
           delay: delay,
-          position: position);
+          position: position,
+          timeout: timeout,
+          strict: strict,
+          force: force);
 
   @override
   Future<void> dblclick(String selector,
           {String button = 'left',
           Duration? delay,
-          ({double x, double y})? position}) =>
+          ({double x, double y})? position,
+          Duration? timeout,
+          bool strict = false,
+          bool force = false}) =>
       _mainFrame.dblclick(selector,
-          button: button, delay: delay, position: position);
+          button: button,
+          delay: delay,
+          position: position,
+          timeout: timeout,
+          strict: strict,
+          force: force);
 
   @override
-  Future<void> hover(String selector, {({double x, double y})? position}) =>
-      _mainFrame.hover(selector, position: position);
+  Future<void> hover(String selector,
+          {({double x, double y})? position,
+          Duration? timeout,
+          bool strict = false,
+          bool force = false}) =>
+      _mainFrame.hover(selector,
+          position: position, timeout: timeout, strict: strict, force: force);
 
   @override
-  Future<void> fill(String selector, String text) =>
-      _mainFrame.fill(selector, text);
+  Future<void> fill(String selector, String text,
+          {Duration? timeout, bool strict = false, bool force = false}) =>
+      _mainFrame.fill(selector, text,
+          timeout: timeout, strict: strict, force: force);
+
+  @override
+  Future<ElementHandle?> querySelector(String selector) =>
+      _mainFrame.querySelector(selector);
+
+  @override
+  Future<List<ElementHandle>> querySelectorAll(String selector) =>
+      _mainFrame.querySelectorAll(selector);
+
+  @override
+  Future<dynamic> evalOnSelector(String selector, String expression,
+          {Object? arg}) =>
+      _mainFrame.evalOnSelector(selector, expression, arg: arg);
+
+  @override
+  Future<dynamic> evalOnSelectorAll(String selector, String expression,
+          {Object? arg}) =>
+      _mainFrame.evalOnSelectorAll(selector, expression, arg: arg);
+
+  @override
+  Future<void> check(String selector,
+          {Duration? timeout, bool strict = false, bool force = false}) =>
+      _mainFrame.check(selector,
+          timeout: timeout, strict: strict, force: force);
+
+  @override
+  Future<void> uncheck(String selector,
+          {Duration? timeout, bool strict = false, bool force = false}) =>
+      _mainFrame.uncheck(selector,
+          timeout: timeout, strict: strict, force: force);
+
+  @override
+  Future<void> setChecked(String selector, bool checked,
+          {Duration? timeout, bool strict = false, bool force = false}) =>
+      _mainFrame.setChecked(selector, checked,
+          timeout: timeout, strict: strict, force: force);
+
+  @override
+  Future<void> focus(String selector,
+          {Duration? timeout, bool strict = false}) =>
+      _mainFrame.focus(selector, timeout: timeout, strict: strict);
+
+  @override
+  Future<List<String>> selectOption(String selector, dynamic value,
+          {Duration? timeout, bool strict = false, bool force = false}) =>
+      _mainFrame.selectOption(selector, value,
+          timeout: timeout, strict: strict, force: force);
+
+  @override
+  Future<void> dispatchEvent(String selector, String type,
+          {Map<String, dynamic>? eventInit,
+          Duration? timeout,
+          bool strict = false}) =>
+      _mainFrame.dispatchEvent(selector, type,
+          eventInit: eventInit, timeout: timeout, strict: strict);
+
+  @override
+  Future<void> dragAndDrop(String source, String target,
+          {({double x, double y})? sourcePosition,
+          ({double x, double y})? targetPosition,
+          Duration? timeout,
+          bool strict = false,
+          bool force = false}) =>
+      _mainFrame.dragAndDrop(source, target,
+          sourcePosition: sourcePosition,
+          targetPosition: targetPosition,
+          timeout: timeout,
+          strict: strict,
+          force: force);
+
+  @override
+  Future<String> textContent(String selector,
+          {Duration? timeout, bool strict = false}) =>
+      _mainFrame.textContent(selector, timeout: timeout, strict: strict);
+
+  @override
+  Future<String> innerText(String selector,
+          {Duration? timeout, bool strict = false}) =>
+      _mainFrame.innerText(selector, timeout: timeout, strict: strict);
+
+  @override
+  Future<String> innerHTML(String selector,
+          {Duration? timeout, bool strict = false}) =>
+      _mainFrame.innerHTML(selector, timeout: timeout, strict: strict);
+
+  @override
+  Future<String> inputValue(String selector,
+          {Duration? timeout, bool strict = false}) =>
+      _mainFrame.inputValue(selector, timeout: timeout, strict: strict);
+
+  @override
+  Future<String?> getAttribute(String selector, String name,
+          {Duration? timeout, bool strict = false}) =>
+      _mainFrame.getAttribute(selector, name, timeout: timeout, strict: strict);
+
+  @override
+  Future<bool> isVisible(String selector) => _mainFrame.isVisible(selector);
+
+  @override
+  Future<bool> isHidden(String selector) => _mainFrame.isHidden(selector);
+
+  @override
+  Future<bool> isEnabled(String selector, {Duration? timeout}) =>
+      _mainFrame.isEnabled(selector, timeout: timeout);
+
+  @override
+  Future<bool> isDisabled(String selector, {Duration? timeout}) =>
+      _mainFrame.isDisabled(selector, timeout: timeout);
+
+  @override
+  Future<bool> isEditable(String selector, {Duration? timeout}) =>
+      _mainFrame.isEditable(selector, timeout: timeout);
+
+  @override
+  Future<bool> isChecked(String selector, {Duration? timeout}) =>
+      _mainFrame.isChecked(selector, timeout: timeout);
+
+  @override
+  Future<ElementHandle> addScriptTag(
+          {String? url, String? path, String? content, String? type}) =>
+      _call(
+          'Frame',
+          'addScriptTag',
+          {if (url != null) 'url': url},
+          () => _mainFrame.addScriptTag(
+              url: url, path: path, content: content, type: type));
+
+  @override
+  Future<ElementHandle> addStyleTag(
+          {String? url, String? path, String? content}) =>
+      _call('Frame', 'addStyleTag', {if (url != null) 'url': url},
+          () => _mainFrame.addStyleTag(url: url, path: path, content: content));
+
+  @override
+  Future<void> emulateMedia(
+          {String? media,
+          String? colorScheme,
+          String? reducedMotion,
+          String? forcedColors,
+          String? contrast}) =>
+      _call(
+          'Page',
+          'emulateMedia',
+          {
+            if (media != null) 'media': media,
+            if (colorScheme != null) 'colorScheme': colorScheme,
+            if (reducedMotion != null) 'reducedMotion': reducedMotion,
+            if (forcedColors != null) 'forcedColors': forcedColors,
+            if (contrast != null) 'contrast': contrast,
+          },
+          () => _corePage.emulateMedia(
+              media: media,
+              colorScheme: colorScheme,
+              reducedMotion: reducedMotion,
+              forcedColors: forcedColors,
+              contrast: contrast));
+
+  @override
+  ViewportSize? viewportSize() {
+    final size = _corePage.viewportSize;
+    return size == null
+        ? null
+        : ViewportSize(width: size.width, height: size.height);
+  }
+
+  @override
+  Future<void> bringToFront() =>
+      _call('Page', 'bringToFront', const {}, () => _corePage.bringToFront());
+
+  @override
+  Future<void> requestGC() =>
+      _call('Page', 'requestGC', const {}, () => _corePage.requestGC());
+
+  @override
+  void setDefaultTimeout(Duration timeout) =>
+      _timeouts.setDefaultTimeout(timeout);
+
+  @override
+  void setDefaultNavigationTimeout(Duration timeout) =>
+      _timeouts.setDefaultNavigationTimeout(timeout);
+
+  static bool _sinceNavigation(String filter) {
+    switch (filter) {
+      case 'since-navigation':
+        return true;
+      case 'all':
+        return false;
+    }
+    throw ArgumentError.value(
+        filter, 'filter', "expected 'all' or 'since-navigation'");
+  }
+
+  @override
+  Future<List<ConsoleMessage>> consoleMessages(
+      {String filter = 'since-navigation'}) async {
+    final messages =
+        _corePage.consoleMessages(sinceNavigation: _sinceNavigation(filter));
+    return [for (final message in messages) ConsoleMessageImpl(message)];
+  }
+
+  @override
+  Future<void> clearConsoleMessages() async => _corePage.clearConsoleMessages();
+
+  @override
+  Future<List<PageError>> pageErrors(
+      {String filter = 'since-navigation'}) async {
+    final errors =
+        _corePage.pageErrors(sinceNavigation: _sinceNavigation(filter));
+    return [for (final error in errors) PageErrorImpl(error)];
+  }
+
+  @override
+  Future<void> clearPageErrors() async => _corePage.clearPageErrors();
+
+  @override
+  Future<List<Request>> requests() async => [
+        for (final request in _corePage.networkRequests)
+          RequestImpl(request as dynamic)
+      ];
+
+  @override
+  Future<void> addLocatorHandler(
+      Locator locator, FutureOr<void> Function(Locator locator) handler,
+      {int? times, bool noWaitAfter = false}) async {
+    if (locator.frame != mainFrame()) {
+      throw PlaywrightException(
+          'Locator must belong to the main frame of this page');
+    }
+    if (times == 0) return;
+    _locatorHandlersOf(_corePage).handlers.add(_LocatorHandler(
+        locator: locator,
+        handler: handler,
+        times: times,
+        noWaitAfter: noWaitAfter));
+  }
+
+  @override
+  Future<void> removeLocatorHandler(Locator locator) async {
+    _locatorHandlersOf(_corePage).handlers.removeWhere((entry) =>
+        entry.locator.frame == locator.frame &&
+        entry.locator.selector.description == locator.selector.description);
+  }
+
+  @override
+  Future<void> pause() async {
+    // See the doc comment: with no inspector this is upstream's "debugger
+    // not enabled" branch, which returns at once. The timeouts are still
+    // suspended and restored around it, as upstream does, so that a future
+    // inspector only has to fill in the wait.
+    final timeouts = _timeouts;
+    timeouts.suspend();
+    try {
+      await Future<void>.value();
+    } finally {
+      timeouts.resume();
+    }
+  }
+
+  @override
+  late final WebStorage localStorage = WebStorageImpl(this, 'local');
+
+  @override
+  late final WebStorage sessionStorage = WebStorageImpl(this, 'session');
+
+  @override
+  APIRequestContext get request => context().request;
 
   @override
   Future<String> content() => _call('Frame', 'content', const {}, () async {
@@ -1062,7 +1608,7 @@ class PageImpl implements Page {
   @override
   Future<ElementHandle?> waitForSelector(String selector,
           {WaitForSelectorState state = WaitForSelectorState.visible,
-          Duration timeout = kDefaultLocatorTimeout,
+          Duration? timeout,
           bool strict = false}) =>
       _call(
           'Frame',
@@ -1302,3 +1848,68 @@ class PageImpl implements Page {
 /// video existir, ela passa a ser o caminho normal e isto vira detalhe de
 /// teste.
 CorePage corePageOf(Page page) => (page as PageImpl)._corePage;
+
+/// One `page.addLocatorHandler` registration.
+class _LocatorHandler {
+  final Locator locator;
+  final FutureOr<void> Function(Locator locator) handler;
+  int? times;
+  final bool noWaitAfter;
+
+  _LocatorHandler({
+    required this.locator,
+    required this.handler,
+    required this.times,
+    required this.noWaitAfter,
+  });
+}
+
+/// The locator handlers of one page, and the guard against running them
+/// from inside one another.
+class _LocatorHandlers {
+  final List<_LocatorHandler> handlers = [];
+  int running = 0;
+}
+
+final Expando<_LocatorHandlers> _locatorHandlers =
+    Expando<_LocatorHandlers>('playwright.locatorHandlers');
+
+_LocatorHandlers _locatorHandlersOf(CorePage page) =>
+    _locatorHandlers[page] ??= _LocatorHandlers();
+
+/// Upstream's `page._performLocatorHandlersCheckpoint`, run before each
+/// attempt of an actionability-checked action.
+///
+/// A handler whose locator is visible runs; unless it was added with
+/// `noWaitAfter`, the action then waits for that locator to be hidden. While
+/// a handler runs no other handler is checked, so the actions a handler
+/// performs cannot re-enter it.
+Future<void> runLocatorHandlersCheckpoint(CorePage page) async {
+  final state = _locatorHandlers[page];
+  if (state == null || state.handlers.isEmpty || state.running > 0) return;
+  for (final entry in List.of(state.handlers)) {
+    if (!state.handlers.contains(entry)) continue;
+    state.running++;
+    try {
+      bool visible;
+      try {
+        visible = await entry.locator.isVisible();
+      } catch (_) {
+        visible = false;
+      }
+      if (!visible) continue;
+      final times = entry.times;
+      if (times != null) {
+        entry.times = times - 1;
+        if (entry.times == 0) state.handlers.remove(entry);
+      }
+      await entry.handler(entry.locator);
+      if (!entry.noWaitAfter) {
+        await entry.locator
+            .waitFor(state: WaitForSelectorState.hidden, strict: false);
+      }
+    } finally {
+      state.running--;
+    }
+  }
+}

@@ -16,7 +16,10 @@ import 'types.dart';
 /// Upstream imports an 80 KB JSON table here. This port keeps the table out
 /// of the codegen package and lets the embedder install it, because the
 /// device list belongs to the browser layer and a browserless trace viewer
-/// has no use for it. An empty table simply means no device is expanded.
+/// has no use for it. `package:playwright`'s recorder fills it from its
+/// `devices` catalogue (`installDeviceDescriptors`), in upstream's JSON shape:
+/// `userAgent`, `viewport`, `deviceScaleFactor`, `isMobile`, `hasTouch` and
+/// `defaultBrowserType`. An empty table simply means no device is expanded.
 final Map<String, Map<String, Object?>> deviceDescriptors =
     <String, Map<String, Object?>>{};
 

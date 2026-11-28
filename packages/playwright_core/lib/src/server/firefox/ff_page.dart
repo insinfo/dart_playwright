@@ -26,7 +26,9 @@ class FfPage extends EventEmitter
         CorePageAccessibility,
         CorePageInputHelpers,
         CorePageDialogs,
-        CorePageContentHelpers
+        CorePageContentHelpers,
+        CorePageRecords,
+        CorePageEmulation
     implements CorePage {
   final FfSession session;
   @override
@@ -695,6 +697,33 @@ class FfPage extends EventEmitter
     if (context is! FfExecutionContext) return;
     final handle = context.createHandle(Map<String, dynamic>.from(element));
     emitFileChooser(handle);
+  }
+
+  @override
+  Future<void> bringToFront() async {
+    await session.send('Page.bringToFront', {});
+  }
+
+  @override
+  Future<void> requestGC() async {
+    await session.send('Heap.collectGarbage');
+  }
+
+  /// Juggler takes every feature in one command (ffPage.ts
+  /// `updateEmulateMedia`); an omitted feature and an empty `type` reset.
+  @override
+  Future<void> applyEmulatedMedia(CoreEmulatedMedia media) async {
+    String? value(String v) => v == 'no-override' ? null : v;
+    await session.send('Page.setEmulatedMedia', {
+      'type': media.media == 'no-override' ? '' : media.media,
+      if (value(media.colorScheme) != null)
+        'colorScheme': value(media.colorScheme),
+      if (value(media.reducedMotion) != null)
+        'reducedMotion': value(media.reducedMotion),
+      if (value(media.forcedColors) != null)
+        'forcedColors': value(media.forcedColors),
+      if (value(media.contrast) != null) 'contrast': value(media.contrast),
+    });
   }
 
   @override

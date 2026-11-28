@@ -118,6 +118,73 @@ void main() {
           saveStorage: 'state.json',
         )).text;
 
+    // What `codegen --device ... --proxy-server ... --save-har ...` hands the
+    // generator: a device expanded field by field, options on top of it, an
+    // option this port's newContext lacks and a HAR it cannot replay.
+    deviceDescriptors.putIfAbsent(
+        'iPhone 13',
+        () => {
+              'userAgent': 'Mozilla/5.0 (iPhone)',
+              'viewport': {'width': 390, 'height': 664},
+              'deviceScaleFactor': 3,
+              'isMobile': true,
+              'hasTouch': true,
+              'defaultBrowserType': 'webkit',
+            });
+    const richOptions = LanguageGeneratorOptions(
+      browserName: 'webkit',
+      launchOptions: {
+        'headless': false,
+        'channel': 'chrome',
+        'proxy': {'server': 'http://127.0.0.1:3128', 'bypass': '.com'},
+      },
+      contextOptions: {
+        'userAgent': 'Mozilla/5.0 (iPhone)',
+        'viewport': {'width': 800, 'height': 600},
+        'isMobile': true,
+        'hasTouch': true,
+        'defaultBrowserType': 'webkit',
+        'geolocation': {'latitude': 37.819722, 'longitude': -122.478611},
+        'permissions': ['geolocation'],
+        'httpCredentials': {'username': 'user', 'password': 'pass'},
+        'locale': 'es',
+        'timezoneId': 'Europe/Rome',
+        'colorScheme': 'dark',
+        'recordHar': {'path': '/tmp/a.har', 'mode': 'minimal'},
+        'serviceWorkers': 'block',
+      },
+      deviceName: 'iPhone 13',
+      saveStorage: 'state.json',
+    );
+    const fixtureOptions = LanguageGeneratorOptions(
+      browserName: 'firefox',
+      launchOptions: {'headless': false},
+      contextOptions: {
+        'viewport': {'width': 800, 'height': 600},
+        'locale': 'pt-BR',
+        'timezoneId': 'America/Sao_Paulo',
+        'colorScheme': 'light',
+        'hasTouch': true,
+      },
+    );
+    final sources = {
+      'generated_rich_test_mode.dart': generateCode(_actions(),
+              DartLanguageGenerator(DartLanguageMode.test), richOptions)
+          .text,
+      'generated_rich_library_mode.dart': generateCode(_actions(),
+              DartLanguageGenerator(DartLanguageMode.library), richOptions)
+          .text,
+      'generated_fixture_options_test_mode.dart': generateCode(_actions(),
+              DartLanguageGenerator(DartLanguageMode.test), fixtureOptions)
+          .text,
+    };
+    expect(sources['generated_rich_library_mode.dart'],
+        contains("final device = devices['iPhone 13']!;"));
+    expect(sources['generated_fixture_options_test_mode.dart'],
+        contains('options: const PlaywrightTestOptions('));
+    sources.forEach((name, source) =>
+        File('${checkDir.path}/$name').writeAsStringSync(source));
+
     File('${checkDir.path}/generated_test_mode.dart')
         .writeAsStringSync(testSource);
     File('${checkDir.path}/generated_library_mode.dart')
@@ -134,6 +201,7 @@ void main() {
         reason: 'dart analyze rejected the generated code:\n'
             '${result.stdout}\n${result.stderr}\n\n'
             '--- test mode ---\n$testSource\n'
-            '--- library mode ---\n$librarySource');
+            '--- library mode ---\n$librarySource\n'
+            '${sources.entries.map((e) => '--- ${e.key} ---\n${e.value}').join('\n')}');
   }, timeout: const Timeout(Duration(minutes: 3)));
 }

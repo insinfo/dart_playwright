@@ -340,4 +340,70 @@ var context = await browser.NewContextAsync();
             {'isMobile': true, 'colorScheme': 'light'}),
         {'colorScheme': 'light'});
   });
+
+  group('dart context options', () {
+    test('a device missing from the table is not expanded', () {
+      // Upstream does the same: `deviceDescriptors[name]` is falsy, so the
+      // options are printed as they are.
+      final header = DartLanguageGenerator(DartLanguageMode.library)
+          .generateHeader(const LanguageGeneratorOptions(
+        browserName: 'chromium',
+        contextOptions: {'locale': 'es'},
+        deviceName: 'Not In The Table',
+      ));
+      expect(header, isNot(contains('devices[')));
+      expect(header,
+          contains("final context = await browser.newContext(locale: 'es');"));
+    });
+
+    test('options without a Dart spelling are named in a comment', () {
+      expect(
+          unsupportedDartContextOptions({
+            'locale': 'es',
+            'ignoreHTTPSErrors': true,
+            'storageState': 'auth.json',
+            'viewport': null,
+          }),
+          [
+            'ignoreHTTPSErrors: true',
+            "storageState: 'auth.json'",
+            'viewport: null',
+          ]);
+      final header = DartLanguageGenerator(DartLanguageMode.test)
+          .generateHeader(const LanguageGeneratorOptions(
+        browserName: 'chromium',
+        contextOptions: {'ignoreHTTPSErrors': true, 'colorScheme': 'dark'},
+      ));
+      expect(header, '''import 'package:playwright_test/playwright_test.dart';
+
+void main() {
+  playwrightTest('test', (t) async {
+    // Not supported by this port's newContext: ignoreHTTPSErrors: true
+    final page = t.page;''');
+      expect(DartLanguageGenerator(DartLanguageMode.test).generateFooter(null),
+          '\n  });\n}');
+    });
+
+    test('proxy, credentials and headers', () {
+      expect(
+          formatDartLaunchOptions({
+            'headless': false,
+            'proxy': {'server': 'socks5://p:1080', 'username': 'u'},
+          }),
+          "headless: false, proxy: (server: 'socks5://p:1080', bypass: null, "
+          "username: 'u', password: null)");
+      expect(
+          formatDartContextOptions({
+            'extraHTTPHeaders': {'X-A': '1'},
+            'httpCredentials': {
+              'username': 'u',
+              'password': 'p',
+              'origin': 'https://a.com',
+            },
+            'offline': true,
+          }),
+          "offline: true, httpCredentials: (username: 'u', password: 'p', "
+          "origin: 'https://a.com'), extraHTTPHeaders: {'X-A': '1'}");
+    });
+  });
 }
