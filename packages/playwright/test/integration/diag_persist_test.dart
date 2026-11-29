@@ -32,9 +32,11 @@ void main() {
             : const [];
         final sw = Stopwatch()..start();
         String stage = 'launch1';
+        final opened = <BrowserContext>[];
         try {
           final first = await type.launchPersistentContext(profile.path,
               headless: true, args: logArgs(1));
+          opened.add(first);
           final tLaunch1 = sw.elapsedMilliseconds;
           stage = 'run1';
           final page = await first.newPage();
@@ -49,6 +51,7 @@ void main() {
           stage = 'launch2 (close1 ended at ${tClose1}ms)';
           final second = await type.launchPersistentContext(profile.path,
               headless: true, args: logArgs(2));
+          opened.add(second);
           final tLaunch2 = sw.elapsedMilliseconds;
           stage = 'run2';
           final page2 = await second.newPage();
@@ -91,6 +94,12 @@ void main() {
                 in lines.skip(lines.length > 30 ? lines.length - 30 : 0)) {
               print('   $l');
             }
+          }
+        } finally {
+          // A failed iteration must not leave its browser running: leaked
+          // browsers load the machine and fail the iterations after them.
+          for (final context in opened) {
+            if (!context.isClosed()) await context.close().catchError((_) {});
           }
         }
       }
