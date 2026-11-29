@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.1
+
+- Registry: on Linux, Firefox and WebKit are downloaded for the host
+  distribution (Ubuntu 22.04/24.04/26.04, Debian 12/13), as upstream does.
+  Every Linux used to get the Ubuntu 22.04 build.
+
 ## 0.1.0
 
 First release, extracted as the engine layer under `playwright`.

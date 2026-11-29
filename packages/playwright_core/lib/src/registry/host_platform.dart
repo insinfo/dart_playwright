@@ -66,22 +66,57 @@ class HostPlatform {
   static String _linuxDistro() {
     try {
       final osRelease = File('/etc/os-release').readAsStringSync();
-      final lines = osRelease.split('\n');
-      String? id;
-      String? versionId;
-      for (final line in lines) {
-        if (line.startsWith('ID=')) id = line.substring(3).replaceAll('"', '');
-        if (line.startsWith('VERSION_ID=')) {
-          versionId = line.substring(11).replaceAll('"', '');
-        }
-      }
-      if (id == 'ubuntu' && versionId != null) return 'ubuntu$versionId';
-      if (id == 'debian' && versionId != null) {
-        return 'debian${versionId.split('.').first}';
-      }
-      return 'ubuntu22.04'; // Default fallback
+      return linuxBuildFor(osRelease) ?? 'ubuntu24.04';
     } catch (_) {
-      return 'ubuntu22.04';
+      return 'ubuntu24.04';
     }
   }
+
+  /// A distribuicao cujo build do Firefox e do WebKit serve a este Linux
+  /// (`ubuntu22.04`, `ubuntu24.04`, `debian12`...), ou `null` quando o
+  /// upstream nao tem build para ela.
+  static String? linuxBuild() {
+    try {
+      return linuxBuildFor(File('/etc/os-release').readAsStringSync());
+    } catch (_) {
+      return 'ubuntu24.04';
+    }
+  }
+
+  /// [linuxBuild] a partir do conteudo de `/etc/os-release`, com as regras
+  /// do `calculatePlatform` do upstream: derivados do Ubuntu com as mesmas
+  /// versoes, o Mint pela sua propria numeracao, o Debian 12 e 13 (e o
+  /// testing, sem versao), e o Ubuntu 24.04 para o resto.
+  static String? linuxBuildFor(String osRelease) {
+    String? id;
+    String? versionId;
+    for (final line in osRelease.split('\n')) {
+      if (line.startsWith('ID=')) id = _unquote(line.substring(3));
+      if (line.startsWith('VERSION_ID=')) {
+        versionId = _unquote(line.substring(11));
+      }
+    }
+    final major = int.tryParse((versionId ?? '').split('.').first);
+    if (const ['ubuntu', 'pop', 'neon', 'tuxedo'].contains(id) &&
+        major != null) {
+      if (major < 22) return null;
+      if (major < 24) return 'ubuntu22.04';
+      if (major < 26) return 'ubuntu24.04';
+      if (major < 28) return 'ubuntu26.04';
+      return null;
+    }
+    if (id == 'linuxmint' && major != null) {
+      if (major <= 20) return null;
+      if (major == 21) return 'ubuntu22.04';
+      return 'ubuntu24.04';
+    }
+    if (id == 'debian' || id == 'raspbian') {
+      if (versionId == '11') return null;
+      if (versionId == '12') return 'debian12';
+      if (versionId == '13' || (versionId ?? '').isEmpty) return 'debian13';
+    }
+    return 'ubuntu24.04';
+  }
+
+  static String _unquote(String value) => value.trim().replaceAll('"', '');
 }
