@@ -4,11 +4,6 @@ import 'package:test/test.dart';
 
 import 'page_specs_server.dart';
 
-/// No Chromium um iframe de outra origem e um OOPIF (alvo proprio); o porte
-/// nao o anexa como frame da pagina, entao `page.frames()` nao o lista.
-const _oopif = 'fixme(porte): iframe de outra origem no Chromium (OOPIF) nao '
-    'vira frame da pagina';
-
 void main() {
   pageSpecs('elementhandle-content-frame.spec.ts', (t) {
     Page page() => t.page;
@@ -28,7 +23,7 @@ void main() {
       final elementHandle = await page().mainFrame().querySelector('#frame1');
       final frame = await elementHandle!.contentFrame();
       expect(frame, page().frames()[1]);
-    }, skip: t.isChromium ? _oopif : null);
+    });
 
     test('should work for cross-frame evaluations', () async {
       await page().goto(t.server.EMPTY_PAGE);

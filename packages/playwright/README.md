@@ -64,8 +64,6 @@ What is **missing**:
 Known defects, each covered by a skipped test that names it:
 
 - WebKit does not finish a cross-origin navigation that swaps the web process.
-- Chromium does not attach out-of-process (cross-origin) iframes as frames of
-  the page, and clicks inside transformed iframes land in the wrong place.
 - Chromium does not intercept native HTML5 drag (`Input.setInterceptDrags`),
   so a drag between `draggable` elements does not fire the events upstream's
   does.

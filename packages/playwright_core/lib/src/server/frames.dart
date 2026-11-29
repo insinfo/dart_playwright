@@ -341,6 +341,15 @@ class CoreFrameManager {
     _frames[frameId]?.onNavigatedWithinDocument(url);
   }
 
+  /// Detaches [frame]'s subtree but keeps [frame], as upstream's
+  /// `removeChildFramesRecursively`: the frame moved to another renderer,
+  /// which reports its children afresh.
+  void removeChildFrames(CoreFrame frame) {
+    for (final child in frame.childFrames) {
+      frameDetached(child.id);
+    }
+  }
+
   void frameDetached(String frameId) {
     final frame = _frames[frameId];
     if (frame == null) return;

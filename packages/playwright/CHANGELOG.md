@@ -207,7 +207,12 @@ What the items above are built on.
   `waitForPopup`, `waitForConsoleMessage`, `waitForDialog`, `waitForEvent`,
   `waitForTimeout`.
 - `Frame` with ~45 methods and its own execution context per frame;
-  `FrameLocator` complete.
+  `FrameLocator` complete. On Chromium an out-of-process (cross-origin)
+  iframe is a frame of the page too, driven through its own CDP session, as
+  upstream's `FrameSession`.
+- Inside an iframe, the click point and `boundingBox` come from the engine's
+  content quads, so an iframe with a CSS `transform` or in another origin
+  gets the right coordinates.
 - `Locator` with composition (`first`, `last`, `nth`, `filter`, `and`, `or`,
   `visible`, `all`), actions, state, evaluation and `waitFor`.
 - `getByRole`, `getByText`, `getByLabel`, `getByPlaceholder`, `getByAltText`,
