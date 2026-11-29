@@ -278,7 +278,35 @@ What the items above are built on.
 engines: Chromium through `awaitPromise`, WebKit through
 `Runtime.callFunctionOn`, Firefox through Juggler's `Runtime.callFunction`.
 Return values go through upstream's serializer (`NaN`, `Date`, `RegExp`,
-cycles); arguments are still JSON.
+cycles), and so do arguments, on `evaluate`/`evaluateHandle` of `Page`,
+`Frame`, `JSHandle` and `Locator`, `evalOnSelector(All)`, `waitForFunction`
+and `dispatchEvent`'s `eventInit`:
+
+- `null` is JavaScript's `null`; the new constant `undefined` (type
+  `JSUndefined`) is its `undefined`. Leaving `arg` out, or passing `null` as
+  the whole argument, calls the function with `undefined`. Both come back as
+  `null`, as in upstream's Java, .NET and Python clients.
+- `NaN`, the infinities and `-0.0`, `DateTime` (`Date`), `Uri` (`URL`),
+  `RegExp`, `BigInt` (`bigint`), `EvaluatedJsError` (`Error`), the
+  `dart:typed_data` lists (typed arrays) and `ByteBuffer` (`ArrayBuffer`)
+  survive the trip both ways; lists and maps keep shared and cyclic
+  references. A `Map` with non-`String` keys and a `Set` arrive as empty
+  objects, which is what upstream does with a JavaScript `Map`/`Set`.
+- A `JSHandle`/`ElementHandle` anywhere inside the argument arrives as the
+  object it points at; one from another context fails with upstream's
+  `JSHandles can be evaluated only in the context they were created!`, a
+  disposed one with `JSHandle is disposed!`.
+- A value that cannot be serialized (a closure) throws `Attempting to
+  serialize unexpected value at position "a.b[1]"`; a result nested too
+  deep for the engine throws `Cannot serialize result: object reference
+  chain is too long.`.
+- **Breaking:** `Page`/`Frame.waitForFunction` take `arg:` and return a
+  `JSHandle` to the truthy value (which may be `window`) instead of the
+  value; use `jsonValue()` for the value. The predicate is polled in the
+  page, on every animation frame unless `polling:` is given.
+- **Breaking:** `ElementHandle.ownerFrame()` is asynchronous and asks the
+  engine for the frame of the node's document, as upstream: a node adopted
+  by another frame's (or a popup's) document reports that frame.
 
 ### Verified on
 

@@ -208,9 +208,8 @@ What is **missing**:
 | The inspector, so `page.pause()` returns at once, and the recorder's window | `codegen` runs in the terminal instead |
 | Android, Electron, WebView and BiDi | Each one is a new engine |
 | WebAuthn (`context.credentials`) and client certificates | They need the same server layer |
-| `evaluate` arguments that are not JSON (`Date`, `RegExp`, `NaN`, handles nested in objects) | Return values come back in full; arguments are still JSON |
 | `ConsoleMessage.args()` | The engines would have to keep each argument's object alive |
-| Some call options and results: `trial` and `modifiers` on actions, `goto`/`reload` returning the `Response`, `waitForFunction` with `arg` or returning a handle, `setInputFiles` with a directory or an in-memory file | Not ported yet |
+| Some call options and results: `trial` and `modifiers` on actions, `goto`/`reload` returning the `Response`, `setInputFiles` with a directory or an in-memory file | Not ported yet |
 
 Known defects, each covered by a skipped test that names it:
 
