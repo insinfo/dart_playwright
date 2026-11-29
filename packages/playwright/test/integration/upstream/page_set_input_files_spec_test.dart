@@ -160,12 +160,18 @@ void main() {
 
     Future<void> uploadLargeFile({required bool relative}) async {
       await page().goto('${t.server.PREFIX}/input/fileupload.html');
-      final dir = Directory.systemTemp.createTempSync('pw-upload-');
-      // No Windows o navegador ainda segura o arquivo enviado enquanto a
-      // pagina existe, e este tearDown roda antes do que fecha a pagina:
-      // tenta de novo e, se ainda estiver preso, deixa para a limpeza do
-      // diretorio temporario do sistema, como o outputPath do upstream.
+      // O testInfo.outputPath do upstream fica abaixo do diretorio atual, e
+      // e isso que deixa o teste do caminho relativo existir: o TEMP do
+      // sistema pode estar em outro drive (no runner do Windows, C: contra o
+      // repositorio em D:), e entre drives nao ha caminho relativo. O
+      // prefixo `.tmptest` esta no .gitignore.
+      final dir = Directory.current.createTempSync('.tmptest-upload-');
+      // No Windows o navegador segura o arquivo enviado enquanto a pagina
+      // existe, e este tearDown roda antes do que fecha o contexto: fecha
+      // primeiro (o do pageSpecs vira no-op) e tenta de novo enquanto o
+      // arquivo ainda estiver preso.
       addTearDown(() async {
+        await t.context.close().catchError((Object _) {});
         for (var attempt = 0; attempt < 10; attempt++) {
           try {
             dir.deleteSync(recursive: true);
@@ -175,7 +181,7 @@ void main() {
           }
         }
       });
-      final uploadFile = '${dir.path}/200MB.zip';
+      final uploadFile = p.join(dir.path, '200MB.zip');
       final str = 'A' * (4 * 1024);
       final sink = File(uploadFile).openWrite();
       for (var i = 0; i < 50 * 1024; i++) {
