@@ -299,10 +299,6 @@ void main() {
       await page().waitForSelector('div', state: WaitForSelectorState.hidden);
     });
 
-    test('should work when navigating before node adoption', () {},
-        skip: 'API ausente: gancho __testHookBeforeAdoptNode');
-    test('should fail when navigating while on handle', () {},
-        skip: 'API ausente: ElementHandle.waitForSelector');
     test('should fail if element handle was detached while waiting', () async {
       await page().setContent('<button>hello</button>');
       final button = (await page().querySelector('button'))!;
