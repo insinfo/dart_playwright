@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:async';
+import 'dart:io';
 import 'package:playwright_protocol/playwright_protocol.dart';
 import '../context_registry.dart';
 import '../core_page.dart';
@@ -10,6 +11,7 @@ import 'wk_execution_context.dart';
 import 'wk_input.dart';
 import 'wk_network_manager.dart';
 import 'wk_route.dart';
+import 'wk_webp.dart';
 
 /// A WebKit page, backed by a pageProxy session.
 ///
@@ -649,6 +651,11 @@ class WkPage extends EventEmitter
       {bool fitsViewport = true}) async {
     // WebKit takes the rectangle as plain fields plus the coordinate system
     // it is expressed in, and answers with a data URL rather than raw base64.
+    //
+    // WebKit on macOS has no WebP encoder: as upstream, capture a PNG and
+    // re-encode it. The re-encoding is always lossless (upstream goes lossy
+    // below quality 100).
+    final recodePngToWebp = options.type == 'webp' && Platform.isMacOS;
     final result = await session.sendToTarget('Page.snapshotRect', {
       'x': rect.x,
       'y': rect.y,
@@ -656,11 +663,13 @@ class WkPage extends EventEmitter
       'height': rect.height,
       'coordinateSystem': 'Page',
       'omitDeviceScaleFactor': options.scale == 'css',
-      'format': options.type,
-      if (options.effectiveQuality != null) 'quality': options.effectiveQuality,
+      'format': recodePngToWebp ? 'png' : options.type,
+      if (options.effectiveQuality != null && !recodePngToWebp)
+        'quality': options.effectiveQuality,
     });
     final dataUrl = result['dataURL'] as String;
-    return base64Decode(dataUrl.substring(dataUrl.indexOf(',') + 1));
+    final bytes = base64Decode(dataUrl.substring(dataUrl.indexOf(',') + 1));
+    return recodePngToWebp ? pngToLosslessWebp(bytes) : bytes;
   }
 
   @override

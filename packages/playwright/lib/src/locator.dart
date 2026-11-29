@@ -1391,11 +1391,18 @@ class LocatorImpl extends Locator {
               strict: strict);
           final rect = await _corePage.documentRectForTarget(
               target.frame, target.resolver);
+          // screenshotter.ts#screenshotElement: only an element larger than
+          // the viewport is captured beyond it. Chromium's
+          // captureBeyondViewport resizes the view, which the page sees as a
+          // `resize` event.
+          final viewport = await _corePage.evaluateInjected(_corePage.mainFrame,
+              '() => ({ width: innerWidth, height: innerHeight })') as Map;
+          final fitsViewport = rect.width <= (viewport['width'] as num) &&
+              rect.height <= (viewport['height'] as num);
           final bytes = await _corePage.screenshotWithDecorations(
               options,
               () => _corePage.screenshotRect(rect, options,
-                  // An element taller than the viewport is still captured whole.
-                  fitsViewport: false));
+                  fitsViewport: fitsViewport));
           if (path != null) {
             // `mkdirIfNeeded` do upstream: o caminho pode ter pastas novas.
             await File(path).parent.create(recursive: true);
