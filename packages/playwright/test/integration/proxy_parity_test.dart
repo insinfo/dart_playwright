@@ -42,6 +42,11 @@ class _RecordingProxy {
   Future<void> stop() => _server.close(force: true);
 }
 
+/// A host that only the proxy can answer, as upstream's proxy specs do with
+/// `non-existent.com`: the engines skip the proxy for loopback addresses
+/// (WebKit on macOS does from r2364), so a 127.0.0.1 URL proves nothing.
+const _proxiedUrl = 'http://proxied.invalid/title';
+
 void main() {
   group('proxy', () {
     late Playwright playwright;
@@ -95,7 +100,7 @@ void main() {
               ),
             );
             final page = await context.newPage();
-            await page.goto(server.url('/title'));
+            await page.goto(_proxiedUrl);
             expect(await page.title(), 'Proxied');
             expect(proxy.requested.length, greaterThan(before));
           } finally {
@@ -121,7 +126,7 @@ void main() {
             // is a real limitation of that build, not of this API, and it is
             // the only order in which the isolation can be observed there.
             final proxiedPage = await proxied.newPage();
-            await proxiedPage.goto(server.url('/title'));
+            await proxiedPage.goto(_proxiedUrl);
             expect(await proxiedPage.title(), 'Proxied');
 
             final direct = await browser.newContext();
@@ -148,7 +153,7 @@ void main() {
           try {
             final context = await browser.newContext();
             final page = await context.newPage();
-            await page.goto(server.url('/title'));
+            await page.goto(_proxiedUrl);
             expect(await page.title(), 'Proxied');
           } finally {
             await browser.close();
