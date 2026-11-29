@@ -8,6 +8,7 @@ import 'ff_network_manager.dart';
 import 'ff_route.dart';
 
 import '../context_registry.dart';
+import '../page_navigation.dart';
 import '../core_page.dart';
 import '../core_route.dart';
 import '../core_js_handle.dart';
@@ -28,7 +29,8 @@ class FfPage extends EventEmitter
         CorePageDialogs,
         CorePageContentHelpers,
         CorePageRecords,
-        CorePageEmulation
+        CorePageEmulation,
+        CorePageNavigation
     implements CorePage {
   final FfSession session;
   @override
@@ -42,6 +44,7 @@ class FfPage extends EventEmitter
   final ContextRegistry _contexts = ContextRegistry();
 
   bool _isClosed = false;
+  bool _crashed = false;
 
   FfPage(this.session) {
     frameManager = CoreFrameManager(this);
@@ -57,7 +60,11 @@ class FfPage extends EventEmitter
     session.on('Runtime.console', _onConsole);
     session.on('Page.uncaughtError', _onUncaughtError);
     session.on('Page.bindingCalled', _onBindingCalled);
-    session.on('Page.crashed', (_) => emit('crash', true));
+    session.on('Page.crashed', (_) {
+      _crashed = true;
+      session.markAsCrashed();
+      emit('crash', true);
+    });
     session.on('Page.frameAttached', (params) {
       frameManager.frameAttached(
           params['frameId'] as String, params['parentFrameId'] as String?);
@@ -79,6 +86,17 @@ class FfPage extends EventEmitter
         params['navigationId'] as String? ?? '',
         parentId: params['parentFrameId'] as String?,
       );
+    });
+    // ffPage.ts#_onNavigationStarted/_onNavigationAborted.
+    session.on('Page.navigationStarted', (params) {
+      frameManager
+          .frame(params['frameId'] as String)
+          ?.onNavigationRequested(params['navigationId'] as String?);
+    });
+    session.on('Page.navigationAborted', (params) {
+      frameManager.frame(params['frameId'] as String)?.onNavigationAborted(
+          params['errorText'] as String? ?? 'Navigation aborted',
+          documentId: params['navigationId'] as String?);
     });
     session.on('Page.sameDocumentNavigation', (params) {
       frameManager.frameNavigatedWithinDocument(
@@ -420,30 +438,6 @@ class FfPage extends EventEmitter
   }
 
   @override
-  Future<void> gotoFrame(CoreFrame frame, String url,
-      {WaitUntilState? waitUntil, Duration? timeout, String? referer}) async {
-    final loaded = frame.waitForNavigation(
-        waitUntil: waitUntil,
-        timeout: timeout ?? timeoutSettings.navigationTimeoutOrNull());
-    loaded.catchError((_) {});
-    // raceNavigation of main, plus ffPage.ts: no navigationId is a
-    // same-document navigation, which never fires another load.
-    final urlBefore = frame.url;
-    final navigated = session.send('Page.navigate', {
-      'url': url,
-      'frameId': frame.id,
-      if (referer != null) 'referer': referer,
-    }).then((dynamic result) async {
-      if (result['navigationId'] == null) {
-        await frame.settleSameDocument(urlBefore);
-        return;
-      }
-      await loaded;
-    });
-    await Future.any<void>([navigated, loaded.then((_) => navigated)]);
-  }
-
-  @override
   Future<CoreFrame?> contentFrame(CoreJSHandle handle) async {
     if (handle is! FfJSHandle) return null;
     final result = await session.send('Page.describeNode', {
@@ -466,78 +460,34 @@ class FfPage extends EventEmitter
     return frameManager.mainFrame?.id;
   }
 
-  @override
-  Future<void> waitForLoadState(
-      {WaitUntilState state = WaitUntilState.load, Duration? timeout}) async {
-    final frame = await frameManager.waitForMainFrame();
-    await frame.waitForLoadState(state, timeout: timeout);
-  }
+  // ------------------------------------------------------------ navigation
 
+  /// ffPage.ts#navigateFrame: no navigationId is a same-document navigation.
   @override
-  Future<void> waitForNavigation(
-      {WaitUntilState? waitUntil, Duration? timeout}) async {
-    await mainFrame.waitForNavigation(waitUntil: waitUntil, timeout: timeout);
-  }
-
-  /// Navigate to a URL.
-  @override
-  Future<void> goto(String url,
-      {WaitUntilState? waitUntil, Duration? timeout, String? referer}) async {
-    final frame = await frameManager.waitForMainFrame();
-    final loaded = frame.waitForNavigation(
-        waitUntil: waitUntil,
-        timeout: timeout ?? timeoutSettings.navigationTimeoutOrNull());
-    // Keep the waiter's timeout handled even while Page.navigate stalls on a
-    // slow server; the awaited rethrow below still surfaces it.
-    loaded.catchError((_) {});
-    // raceNavigation of main, plus ffPage.ts: no navigationId is a
-    // same-document navigation, which never fires another load.
-    final urlBefore = frame.url;
-    final navigated = session.send('Page.navigate', {
+  Future<String?> navigateFrame(
+      CoreFrame frame, String url, String? referer) async {
+    final result = await session.send('Page.navigate', {
       'url': url,
       'frameId': frame.id,
       if (referer != null) 'referer': referer,
-    }).then((dynamic result) async {
-      if (result['navigationId'] == null) {
-        await frame.settleSameDocument(urlBefore);
-        return;
-      }
-      await loaded;
     });
-    await Future.any<void>([navigated, loaded.then((_) => navigated)]);
+    final navigationId = result['navigationId'];
+    return navigationId is String && navigationId.isNotEmpty
+        ? navigationId
+        : null;
   }
 
   @override
-  Future<void> reload({WaitUntilState? waitUntil}) async {
-    final frame = await frameManager.waitForMainFrame();
-    final loaded = frame.waitForNavigation(
-        waitUntil: waitUntil,
-        timeout: timeoutSettings.navigationTimeoutOrNull());
+  Future<void> reloadPage() async {
     await session.send('Page.reload');
-    await loaded;
   }
 
   @override
-  Future<bool> goBack({WaitUntilState? waitUntil}) =>
-      _goHistory('Page.goBack', waitUntil);
-
-  @override
-  Future<bool> goForward({WaitUntilState? waitUntil}) =>
-      _goHistory('Page.goForward', waitUntil);
-
-  Future<bool> _goHistory(String method, WaitUntilState? waitUntil) async {
-    final frame = await frameManager.waitForMainFrame();
-    final loaded = frame.waitForNavigation(
-        waitUntil: waitUntil,
-        timeout: timeoutSettings.navigationTimeoutOrNull());
-    final result = await session.send(method, {'frameId': frame.id});
-    if (result['success'] != true) {
-      // Nothing will navigate; drop the waiter silently.
-      loaded.catchError((_) {});
-      return false;
-    }
-    await loaded;
-    return true;
+  Future<bool> navigateHistory(int delta) async {
+    final result = await session.send(
+        delta < 0 ? 'Page.goBack' : 'Page.goForward',
+        {'frameId': mainFrame.id});
+    return result['success'] == true;
   }
 
   /// Get the page title.
@@ -692,7 +642,14 @@ class FfPage extends EventEmitter
   /// Close the page.
   Future<void> close({bool runBeforeUnload = false}) async {
     if (_isClosed) return;
-    await session.send('Page.close', {'runBeforeUnload': runBeforeUnload});
+    try {
+      await session.sendEvenAfterCrash(
+          'Page.close', {'runBeforeUnload': runBeforeUnload});
+    } on PlaywrightException {
+      // page.ts#_close: a page whose content process crashed may already be
+      // gone from Juggler; it still reports the closure.
+      if (!_crashed) rethrow;
+    }
     // Upstream waits for the closure unless beforeunload may veto it.
     if (!runBeforeUnload && !_isClosed) {
       await waitForEvent<dynamic>('close', timeout: const Duration(seconds: 10))

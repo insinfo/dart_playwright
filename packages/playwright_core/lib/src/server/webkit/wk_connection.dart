@@ -47,6 +47,104 @@ class WkPageProxySession extends WkTargetSession {
 
   WkPageProxySession(this.connection, this.pageProxyId);
 
+  // ------------------------------------------------------ provisional target
+
+  /// The target a cross-process navigation is loading into, until WebKit
+  /// commits it (`Target.didCommitProvisionalTarget`) or drops it.
+  ///
+  /// wkProvisionalPage.ts: WebKit swaps the web process on a navigation to
+  /// another site (and on a `Cross-Origin-Opener-Policy` response). The new
+  /// target knows nothing of the page's state, so [_replayState] sends it
+  /// what the current one was told, and only its network events reach the
+  /// page before the commit.
+  String? provisionalTargetId;
+
+  /// The id of the page's main frame, which the provisional target's network
+  /// events are attributed to: its own main frame has another id until the
+  /// commit (`overrideFrameId` upstream).
+  String? Function()? mainFrameId;
+
+  /// The target each request lives in, for the commands that act on one
+  /// (interception, response body): a provisional target's request must be
+  /// answered there.
+  final _requestTargets = <String, String>{};
+
+  /// The commands that put state into a target, in the order they were last
+  /// sent, keyed so that a later command replaces what it overrides.
+  final _state = <String, ({String method, Map<String, dynamic>? params})>{};
+
+  static const _stateMethods = {
+    'Page.enable',
+    'Runtime.enable',
+    'Console.enable',
+    'Network.enable',
+    'Worker.enable',
+    'Page.setBootstrapScript',
+    'Page.overrideUserAgent',
+    'Page.overrideUserPreference',
+    'Page.overrideSetting',
+    'Page.setEmulatedMedia',
+    'Page.setForcedColors',
+    'Page.setTimeZone',
+    'Page.setScreenSizeOverride',
+    'Page.setTouchEmulationEnabled',
+    'Page.setInterceptFileChooserDialog',
+    'Page.setBypassCSP',
+    'Page.setDefaultBackgroundColorOverride',
+    'Network.setExtraHTTPHeaders',
+    'Network.setInterceptionEnabled',
+    'Network.setResourceCachingDisabled',
+    'Network.setEmulateOfflineState',
+    'Network.addInterception',
+    'Network.removeInterception',
+    'Runtime.addBinding',
+  };
+
+  void _recordState(String method, Map<String, dynamic>? params) {
+    if (!_stateMethods.contains(method)) return;
+    switch (method) {
+      case 'Network.addInterception':
+      case 'Network.removeInterception':
+        final key = 'interception:${params?['url']}:${params?['stage']}:'
+            '${params?['isRegex']}';
+        _state.remove(key);
+        if (method == 'Network.addInterception') {
+          _state[key] = (method: method, params: params);
+        }
+        return;
+      case 'Page.overrideUserPreference':
+      case 'Runtime.addBinding':
+        final key = '$method:${params?['name']}';
+        _state.remove(key);
+        _state[key] = (method: method, params: params);
+        return;
+      case 'Page.overrideSetting':
+        final key = '$method:${params?['setting']}';
+        _state.remove(key);
+        _state[key] = (method: method, params: params);
+        return;
+    }
+    _state.remove(method);
+    _state[method] = (method: method, params: params);
+  }
+
+  /// Sends [target] everything the current target was told, then lets it
+  /// run: wkPage.ts#_initializeSession for a provisional page.
+  Future<void> _replayState(String target, {required bool resume}) async {
+    try {
+      await Future.wait([
+        for (final command in _state.values.toList())
+          _sendTo(target, command.method, command.params)
+              .catchError((Object _) => <String, dynamic>{}),
+      ]);
+    } finally {
+      if (resume && !_isClosed) {
+        send('Target.resume', {'targetId': target})
+            .catchError((Object _) => <String, dynamic>{});
+      }
+    }
+  }
+
   /// Completes with the targetId of the first page target in this proxy.
   Future<String> waitForTarget(
       {Duration timeout = const Duration(seconds: 30)}) {
@@ -64,14 +162,33 @@ class WkPageProxySession extends WkTargetSession {
   }
 
   /// Send a page-level command, wrapped in `Target.sendMessageToTarget`.
+  ///
+  /// A command about one request goes to the target the request lives in.
+  /// A command that sets state is also sent to the provisional target, if
+  /// there is one, and remembered for the next.
   @override
   Future<Map<String, dynamic>> sendToTarget(String method,
       [Map<String, dynamic>? params]) {
     if (_isClosed) throw PlaywrightException('Session closed');
-    final tid = targetId;
+    final requestId = params?['requestId'];
+    final tid =
+        (requestId is String ? _requestTargets[requestId] : null) ?? targetId;
     if (tid == null) {
       throw PlaywrightException('No target attached to pageProxy $pageProxyId');
     }
+    _recordState(method, params);
+    final provisional = provisionalTargetId;
+    if (provisional != null &&
+        provisional != tid &&
+        _stateMethods.contains(method)) {
+      _sendTo(provisional, method, params)
+          .catchError((Object _) => <String, dynamic>{});
+    }
+    return _sendTo(tid, method, params);
+  }
+
+  Future<Map<String, dynamic>> _sendTo(
+      String tid, String method, Map<String, dynamic>? params) {
     final gone = _goneTargets[tid];
     // A future, not a throw: callers chain `.catchError` on this, which a
     // synchronous throw would bypass.
@@ -110,6 +227,16 @@ class WkPageProxySession extends WkTargetSession {
     if (method == 'Target.targetCreated') {
       final targetInfo =
           response.params?['targetInfo'] as Map<String, dynamic>?;
+      if (targetInfo != null &&
+          targetInfo['type'] == 'page' &&
+          targetInfo['isProvisional'] == true &&
+          targetId != null) {
+        final provisional = targetInfo['targetId'] as String;
+        provisionalTargetId = provisional;
+        _replayState(provisional, resume: targetInfo['isPaused'] == true)
+            .ignore();
+        return;
+      }
       if (targetInfo != null && targetInfo['type'] == 'page') {
         targetId = targetInfo['targetId'] as String?;
         targetIsPaused = targetInfo['isPaused'] == true;
@@ -121,9 +248,28 @@ class WkPageProxySession extends WkTargetSession {
       return;
     }
 
+    if (method == 'Target.didCommitProvisionalTarget') {
+      final newTarget = response.params?['newTargetId'] as String?;
+      if (newTarget != null) {
+        if (newTarget == provisionalTargetId) provisionalTargetId = null;
+        targetId = newTarget;
+      }
+      emit(method, response.params);
+      return;
+    }
+
     if (method == 'Target.targetDestroyed') {
       final destroyed = response.params?['targetId'] as String?;
       if (destroyed != null) {
+        if (destroyed == provisionalTargetId) {
+          // The provisional load was dropped: the page stays where it was.
+          provisionalTargetId = null;
+          _requestTargets.removeWhere((_, target) => target == destroyed);
+          _rejectPending(destroyed, _closedMessage);
+          emit('provisionalTargetDestroyed', response.params);
+          return;
+        }
+        _requestTargets.removeWhere((_, target) => target == destroyed);
         _rejectPending(
             destroyed,
             response.params?['crashed'] == true
@@ -153,13 +299,39 @@ class WkPageProxySession extends WkTargetSession {
           }
         }
       } else if (inner['method'] != null) {
+        final from = response.params?['targetId'] as String?;
+        final event = inner['method'] as String;
+        final params = inner['params'];
+        if (from != null && from == provisionalTargetId && from != targetId) {
+          _dispatchProvisional(from, event, params);
+          return;
+        }
+        // An event of a target the page left behind is no news of the page.
+        if (from != null && targetId != null && from != targetId) return;
         // Page-level event (e.g. Page.loadEventFired, Runtime.*).
-        emit(inner['method'] as String, inner['params']);
+        emit(event, params);
       }
       return;
     }
 
     emit(method, response.params);
+  }
+
+  /// wkProvisionalPage.ts: before the commit only the provisional target's
+  /// network events reach the page, attributed to the page's main frame.
+  void _dispatchProvisional(String from, String event, dynamic params) {
+    if (!event.startsWith('Network.') || params is! Map<String, dynamic>) {
+      return;
+    }
+    final requestId = params['requestId'];
+    if (requestId is String) _requestTargets[requestId] = from;
+    final mainFrame = mainFrameId?.call();
+    final rewritten = <String, dynamic>{
+      ...params,
+      if (params['frameId'] != null && mainFrame != null) 'frameId': mainFrame,
+      'provisional': true,
+    };
+    emit(event, rewritten);
   }
 
   /// Upstream's TargetClosedError message.

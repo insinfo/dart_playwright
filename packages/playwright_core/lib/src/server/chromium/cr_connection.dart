@@ -9,6 +9,7 @@ class CDPSession extends EventEmitter {
   final String targetType;
 
   bool _isClosed = false;
+  bool _crashed = false;
 
   CDPSession(this.connection, this.sessionId, this.targetType) {
     // Forward events from connection specific to this session
@@ -24,7 +25,18 @@ class CDPSession extends EventEmitter {
       throw TargetClosedException(
           'Session closed. Cannot send command: $method');
     }
+    // A future, not a throw: callers chain `.catchError` on this.
+    if (_crashed) return Future.error(ProtocolException('Target crashed'));
     return connection._sendMessage(method, params, sessionId);
+  }
+
+  /// crConnection.ts#markAsCrashed: the renderer died, so nothing pending in
+  /// it will ever be answered (an evaluation hangs forever otherwise) and
+  /// nothing sent from now on can be.
+  void markAsCrashed() {
+    if (_crashed) return;
+    _crashed = true;
+    connection._rejectSession(sessionId, 'Target crashed');
   }
 
   void _onClosed() {
@@ -38,6 +50,9 @@ class CRConnection extends EventEmitter {
   final ConnectionTransport _transport;
   final _callbacks = <int, Completer<Map<String, dynamic>>>{};
   final _sessions = <String, CDPSession>{};
+
+  /// The session each pending command went to.
+  final _callbackSessions = <int, String>{};
 
   int _lastId = 0;
   bool _isClosed = false;
@@ -82,6 +97,7 @@ class CRConnection extends EventEmitter {
     final id = ++_lastId;
     final completer = Completer<Map<String, dynamic>>();
     _callbacks[id] = completer;
+    if (sessionId != null) _callbackSessions[id] = sessionId;
 
     final request = ProtocolRequest(
       id: id,
@@ -94,6 +110,7 @@ class CRConnection extends EventEmitter {
       _transport.send(request);
     } catch (e) {
       _callbacks.remove(id);
+      _callbackSessions.remove(id);
       completer.completeError(e);
     }
 
@@ -104,6 +121,7 @@ class CRConnection extends EventEmitter {
     if (response.id != null) {
       // It's a response to a command
       final completer = _callbacks.remove(response.id);
+      _callbackSessions.remove(response.id);
       if (completer != null) {
         if (response.error != null) {
           completer.completeError(ProtocolException(
@@ -127,6 +145,22 @@ class CRConnection extends EventEmitter {
         // Root browser event
         emit(response.method!, response.params);
       }
+    }
+  }
+
+  /// Fails every command still pending in [sessionId].
+  void _rejectSession(String sessionId, String reason) {
+    final ids = [
+      for (final entry in _callbackSessions.entries)
+        if (entry.value == sessionId) entry.key,
+    ];
+    for (final id in ids) {
+      _callbackSessions.remove(id);
+      final completer = _callbacks.remove(id);
+      if (completer == null || completer.isCompleted) continue;
+      // ignore(): the caller may have stopped waiting already.
+      completer.future.ignore();
+      completer.completeError(ProtocolException(reason));
     }
   }
 

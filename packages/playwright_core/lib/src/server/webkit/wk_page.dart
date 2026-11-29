@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:async';
 import 'package:playwright_protocol/playwright_protocol.dart';
 import '../context_registry.dart';
+import '../page_navigation.dart';
 import '../core_page.dart';
 import '../core_js_handle.dart';
 import '../core_route.dart';
@@ -31,7 +32,8 @@ class WkPage extends EventEmitter
         CorePageDialogs,
         CorePageContentHelpers,
         CorePageRecords,
-        CorePageEmulation
+        CorePageEmulation,
+        CorePageNavigation
     implements CorePage {
   final WkPageProxySession session;
   final String? browserContextId;
@@ -64,8 +66,13 @@ class WkPage extends EventEmitter
     session.on('Runtime.bindingCalled', _onBindingCalled);
     // WebKit has no crash event: the target simply goes away with a flag.
     session.on('Target.targetDestroyed', (params) {
-      if (params['crashed'] == true) emit('crash', true);
+      // The target a cross-process navigation left behind is no crash of the
+      // page.
+      if (params['crashed'] == true && params['targetId'] == session.targetId) {
+        emit('crash', true);
+      }
     });
+    session.mainFrameId = () => frameManager.mainFrame?.id;
     session.on('Page.frameNavigated', (params) {
       final frame = params['frame'] as Map<String, dynamic>;
       // The document changed: the old context is gone (and never answers what
@@ -76,6 +83,12 @@ class WkPage extends EventEmitter
       _contexts.frameDetached(frame['id'] as String);
       // See the same call in cr_page: only the top document may clear it.
       if (frame['parentId'] == null) clearWebSockets();
+      // A main frame we do not know is the one a cross-process navigation
+      // committed: wkProvisionalPage.ts#commit keeps the frame, re-keyed.
+      if (frame['parentId'] == null &&
+          frameManager.frame(frame['id'] as String) == null) {
+        frameManager.mainFrameIdChanged(frame['id'] as String);
+      }
       frameManager.frameNavigated(
         frame['id'] as String,
         frame['url'] as String,
@@ -83,6 +96,24 @@ class WkPage extends EventEmitter
         frame['loaderId'] as String? ?? frame['navigationId'] as String? ?? '',
         parentId: frame['parentId'] as String?,
       );
+    });
+    session.on('Page.frameAttached', (params) {
+      frameManager.frameAttached(
+          params['frameId'] as String, params['parentFrameId'] as String?);
+    });
+    // wkPage.ts#_onWillCheckNavigationPolicy/_onDidCheckNavigationPolicy:
+    // during a provisional load the navigation is the provisional page's.
+    session.on('Page.willCheckNavigationPolicy', (params) {
+      if (session.provisionalTargetId != null) return;
+      frameManager.frame(params['frameId'] as String)?.onNavigationRequested();
+    });
+    session.on('Page.didCheckNavigationPolicy', (params) {
+      if (params['cancel'] != true || session.provisionalTargetId != null) {
+        return;
+      }
+      frameManager
+          .frame(params['frameId'] as String)
+          ?.onNavigationAborted('Navigation canceled by policy check');
     });
     // wkPage.ts#_onFrameNavigatedWithinDocument: an anchor or history.pushState
     // changes the URL without a new document.
@@ -450,31 +481,6 @@ class WkPage extends EventEmitter
   }
 
   @override
-  Future<void> gotoFrame(CoreFrame frame, String url,
-      {WaitUntilState? waitUntil, Duration? timeout, String? referer}) async {
-    final loaded = frame.waitForNavigation(
-        waitUntil: waitUntil,
-        timeout: timeout ?? timeoutSettings.navigationTimeoutOrNull());
-    loaded.catchError((_) {});
-    // wkPage.ts: no loaderId is a same-document navigation (an anchor),
-    // which commits at once and never fires another load.
-    final urlBefore = frame.url;
-    final navigated = session.connection.send('Playwright.navigate', {
-      'url': url,
-      'pageProxyId': session.pageProxyId,
-      'frameId': frame.id,
-      if (referer != null) 'referrer': referer,
-    }).then((dynamic result) async {
-      if (result is Map && result['loaderId'] == null) {
-        await frame.settleSameDocument(urlBefore);
-        return;
-      }
-      await loaded;
-    });
-    await Future.any<void>([navigated, loaded.then((_) => navigated)]);
-  }
-
-  @override
   Future<CoreFrame?> contentFrame(CoreJSHandle handle) async {
     if (handle is! WkJSHandle) return null;
     final info = await session
@@ -484,82 +490,53 @@ class WkPage extends EventEmitter
     return frameManager.frame(contentFrameId);
   }
 
-  @override
-  Future<void> waitForLoadState(
-      {WaitUntilState state = WaitUntilState.load, Duration? timeout}) async {
-    final frame = await frameManager.waitForMainFrame();
-    await frame.waitForLoadState(state, timeout: timeout);
+  // ------------------------------------------------------------ navigation
+
+  /// wkPage.ts#handleProvisionalLoadFailed: a cross-process navigation that
+  /// failed before committing is reported here, not by the network.
+  void handleProvisionalLoadFailed(Map<String, dynamic> params) {
+    if (session.provisionalTargetId == null) return;
+    var errorText = params['error'] as String? ?? 'Navigation failed';
+    if (errorText.contains('cancelled')) {
+      errorText += '; maybe frame was detached?';
+    }
+    frameManager.mainFrame?.onNavigationAborted(errorText,
+        documentId: params['loaderId'] as String?);
   }
 
+  /// wkPage.ts#navigateFrame: navigation is a Playwright-domain command on
+  /// the browser session, scoped by pageProxyId (WebKit's Page domain has no
+  /// Page.navigate). No loaderId is a same-document navigation (an anchor).
   @override
-  Future<void> waitForNavigation(
-      {WaitUntilState? waitUntil, Duration? timeout}) async {
-    await mainFrame.waitForNavigation(waitUntil: waitUntil, timeout: timeout);
-  }
-
-  @override
-  Future<void> goto(String url,
-      {WaitUntilState? waitUntil, Duration? timeout, String? referer}) async {
-    final frame = await frameManager.waitForMainFrame();
-    final loaded = frame.waitForNavigation(
-        waitUntil: waitUntil,
-        timeout: timeout ?? timeoutSettings.navigationTimeoutOrNull());
-    // Keep the waiter's timeout handled even while the navigate command
-    // stalls on a slow server; the awaited rethrow below still surfaces it.
-    loaded.catchError((_) {});
-    // Navigation is a Playwright-domain command on the browser session,
-    // scoped by pageProxyId (WebKit's Page domain has no Page.navigate).
-    // wkPage.ts: no loaderId is a same-document navigation (an anchor),
-    // which commits at once and never fires another load.
-    final urlBefore = frame.url;
-    final navigated = session.connection.send('Playwright.navigate', {
+  Future<String?> navigateFrame(
+      CoreFrame frame, String url, String? referer) async {
+    if (session.isClosed) {
+      throw TargetClosedException(
+          'Target page, context or browser has been closed');
+    }
+    final result = await session.connection.send('Playwright.navigate', {
       'url': url,
       'pageProxyId': session.pageProxyId,
+      'frameId': frame.id,
       if (referer != null) 'referrer': referer,
-    }).then((dynamic result) async {
-      if (result is Map && result['loaderId'] == null) {
-        await frame.settleSameDocument(urlBefore);
-        return;
-      }
-      await loaded;
     });
-    await Future.any<void>([navigated, loaded.then((_) => navigated)]);
+    return result['loaderId'] as String?;
   }
 
   @override
-  Future<void> reload({WaitUntilState? waitUntil}) async {
-    final frame = await frameManager.waitForMainFrame();
-    final loaded = frame.waitForNavigation(
-        waitUntil: waitUntil,
-        timeout: timeoutSettings.navigationTimeoutOrNull());
+  Future<void> reloadPage() async {
     await session.sendToTarget('Page.reload');
-    await loaded;
   }
 
   @override
-  Future<bool> goBack({WaitUntilState? waitUntil}) =>
-      _goHistory('Page.goBack', waitUntil);
-
-  @override
-  Future<bool> goForward({WaitUntilState? waitUntil}) =>
-      _goHistory('Page.goForward', waitUntil);
-
-  Future<bool> _goHistory(String method, WaitUntilState? waitUntil) async {
-    final frame = await frameManager.waitForMainFrame();
-    final loaded = frame.waitForNavigation(
-        waitUntil: waitUntil,
-        timeout: timeoutSettings.navigationTimeoutOrNull());
+  Future<bool> navigateHistory(int delta) async {
     try {
-      await session.sendToTarget(method);
+      await session.sendToTarget(delta < 0 ? 'Page.goBack' : 'Page.goForward');
     } on PlaywrightException catch (error) {
       // WebKit reports an exhausted history as "Failed to go back/forward".
-      if (error.message.contains('Failed to go')) {
-        loaded.catchError((_) {});
-        return false;
-      }
+      if (error.message.contains('Failed to go')) return false;
       rethrow;
     }
-    await loaded;
     return true;
   }
 

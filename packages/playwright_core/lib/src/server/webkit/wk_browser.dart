@@ -39,6 +39,11 @@ class WkBrowser extends EventEmitter implements CoreBrowser {
       }
     });
     connection.on('Playwright.downloadFinished', _onDownloadFinished);
+    // wkBrowser.ts#_onProvisionalLoadFailed.
+    connection.on('Playwright.provisionalLoadFailed', (params) {
+      _pagesByProxy[params['pageProxyId'] as String?]
+          ?.handleProvisionalLoadFailed(params as Map<String, dynamic>);
+    });
     connection.on('Playwright.pageProxyDestroyed', (params) {
       _pagesByProxy.remove(params['pageProxyId'] as String?);
     });

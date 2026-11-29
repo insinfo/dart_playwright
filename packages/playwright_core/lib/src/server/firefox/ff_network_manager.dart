@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'package:playwright_protocol/playwright_protocol.dart';
 import '../core_request.dart';
 import '../core_response.dart';
+import '../core_web_socket.dart' show stripFragmentFromUrl;
 
 /// Maps Juggler's nsIContentPolicy cause strings onto the upstream resource
 /// vocabulary. Ported from `ffNetworkManager.ts:185`; Firefox is the one
@@ -41,8 +42,10 @@ class FfRequest with CoreRequestState implements CoreRequest {
   final Map<String, dynamic> params;
   FfRequest(this.params);
 
+  /// network.ts#Request: the fragment never reaches the server, and Juggler
+  /// is the one engine that keeps it in the URL.
   @override
-  String get url => params['url'] as String? ?? '';
+  String get url => stripFragmentFromUrl(params['url'] as String? ?? '');
 
   @override
   String get method => params['method'] as String? ?? '';
@@ -91,6 +94,10 @@ class FfRequest with CoreRequestState implements CoreRequest {
   @override
   bool get isNavigationRequest =>
       resourceType == 'document' && params['frameId'] != null;
+
+  /// ffNetworkManager.ts: Juggler names the navigation a request belongs to.
+  @override
+  String? get documentId => params['navigationId'] as String?;
 
   @override
   dynamic get frame => params['frameId'];

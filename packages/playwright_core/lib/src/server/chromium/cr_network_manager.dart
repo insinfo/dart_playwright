@@ -73,6 +73,16 @@ class CrRequest with CoreRequestState implements CoreRequest {
   bool get isNavigationRequest =>
       resourceType == 'document' && params['frameId'] != null;
 
+  /// crNetworkManager.ts: a navigation request is the one whose id is its
+  /// loader's; the loader is the document it creates.
+  @override
+  String? get documentId {
+    final loaderId = params['loaderId'] as String?;
+    return params['type'] == 'Document' && params['requestId'] == loaderId
+        ? loaderId
+        : null;
+  }
+
   @override
   dynamic get frame => params['frameId'];
 }
@@ -136,6 +146,9 @@ class CrNetworkManager extends EventEmitter {
   }
 
   void _onRequestWillBeSent(Map<String, dynamic> params) {
+    // crNetworkManager.ts/wkPage.ts: data URLs fire no requests.
+    final request = params['request'];
+    if (request is Map && '${request['url']}'.startsWith('data:')) return;
     final requestId = params['requestId'] as String?;
 
     // A redirect reuses the same requestId: the hop that produced it is

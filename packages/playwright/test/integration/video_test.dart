@@ -426,7 +426,7 @@ void main() {
 
           final crashed = page.onCrash.first;
           // A navegacao em si nunca responde; o crash e o resultado.
-          unawaited(page.goto('chrome://crash').catchError((Object _) {}));
+          unawaited(page.goto('chrome://crash').catchError((Object _) => null));
           await crashed.timeout(const Duration(seconds: 30));
 
           // O contrato: resolve com um caminho ou falha com um erro claro.

@@ -127,6 +127,12 @@ abstract class CoreRequest {
   /// Whether this request is driving a frame navigation.
   bool get isNavigationRequest;
 
+  /// The id of the document this navigation request will create (upstream's
+  /// `_documentId`), or null for any other request. It is the id the
+  /// engine's frame events name that document by, which is how a commit is
+  /// matched to the request that brought it.
+  String? get documentId;
+
   /// The engine's id of the frame that issued the request, or null for a
   /// request that has no frame (a service worker's own fetches).
   ///
@@ -326,6 +332,9 @@ class BasicCoreRequest with CoreRequestState implements CoreRequest {
   @override
   final dynamic frame;
 
+  @override
+  final String? documentId;
+
   BasicCoreRequest({
     required this.url,
     this.method = 'GET',
@@ -335,5 +344,6 @@ class BasicCoreRequest with CoreRequestState implements CoreRequest {
     this.resourceType = 'other',
     this.isNavigationRequest = false,
     this.frame,
+    this.documentId,
   }) : headers = headers ?? const <String, String>{};
 }

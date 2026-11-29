@@ -21,6 +21,7 @@ class FfSession extends FfProtocolSession {
   final String targetType;
 
   bool _isClosed = false;
+  bool _crashed = false;
 
   FfSession(this.connection, this.sessionId, [this.targetType = 'page']) {
     connection.on('session-$sessionId', (ProtocolResponse event) {
@@ -32,7 +33,24 @@ class FfSession extends FfProtocolSession {
   Future<Map<String, dynamic>> send(String method,
       [Map<String, dynamic>? params]) {
     if (_isClosed) throw PlaywrightException('Session closed');
+    // A future, not a throw: callers chain `.catchError` on this.
+    if (_crashed) return Future.error(PlaywrightException('Target crashed'));
     return connection._sendMessage(method, params, sessionId);
+  }
+
+  /// [send], also after the crash: closing a crashed page still works.
+  Future<Map<String, dynamic>> sendEvenAfterCrash(String method,
+      [Map<String, dynamic>? params]) {
+    if (_isClosed) throw PlaywrightException('Session closed');
+    return connection._sendMessage(method, params, sessionId);
+  }
+
+  /// ffConnection.ts#markAsCrashed: the content process died, so what is
+  /// pending in it is never answered and nothing more can be sent.
+  void markAsCrashed() {
+    if (_crashed) return;
+    _crashed = true;
+    connection._rejectSession(sessionId, 'Target crashed');
   }
 
   void _onClosed() {
@@ -158,13 +176,33 @@ class FfConnection extends EventEmitter {
     final id = ++_lastId;
     final completer = Completer<Map<String, dynamic>>();
     _callbacks[id] = completer;
+    if (sessionId != null) _callbackSessions[id] = sessionId;
     transport.send(ProtocolRequest(
         id: id, method: method, params: params, sessionId: sessionId));
     return completer.future;
   }
 
+  /// The session each pending command went to.
+  final _callbackSessions = <int, String>{};
+
+  /// Fails every command still pending in [sessionId].
+  void _rejectSession(String sessionId, String reason) {
+    final ids = [
+      for (final entry in _callbackSessions.entries)
+        if (entry.value == sessionId) entry.key,
+    ];
+    for (final id in ids) {
+      _callbackSessions.remove(id);
+      final completer = _callbacks.remove(id);
+      if (completer == null || completer.isCompleted) continue;
+      completer.future.ignore();
+      completer.completeError(PlaywrightException(reason));
+    }
+  }
+
   void _onMessage(ProtocolResponse response) {
     if (response.id != null) {
+      _callbackSessions.remove(response.id);
       final completer = _callbacks.remove(response.id);
       if (completer != null) {
         if (response.error != null) {

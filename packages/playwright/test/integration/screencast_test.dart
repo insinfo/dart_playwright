@@ -268,7 +268,7 @@ void main() {
         await Future<void>.delayed(const Duration(milliseconds: 500));
 
         // `goto` nunca volta de uma pagina que mata o renderer.
-        unawaited(page.goto('chrome://crash').catchError((Object _) {}));
+        unawaited(page.goto('chrome://crash').catchError((Object _) => null));
 
         await expectLater(
             closed.future.timeout(const Duration(seconds: 20)), completes);

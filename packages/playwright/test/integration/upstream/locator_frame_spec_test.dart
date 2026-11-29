@@ -106,7 +106,7 @@ void main() {
       final page = t.page;
       await routeIframe(page);
       Timer(const Duration(milliseconds: 300),
-          () => page.goto(t.server.EMPTY_PAGE).catchError((_) {}));
+          () => page.goto(t.server.EMPTY_PAGE).catchError((_) => null));
       await page.frameLocator('iframe').locator('button').click();
     });
 

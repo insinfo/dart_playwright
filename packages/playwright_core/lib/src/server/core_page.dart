@@ -52,7 +52,8 @@ export 'core_events.dart'
 export 'dialog.dart' show Dialog;
 export 'keyboard.dart' show Keyboard;
 export 'mouse.dart' show Mouse, RawMouse, RawTouchscreen, Touchscreen;
-export 'frames.dart' show CoreFrame, CoreFrameManager;
+export 'frames.dart'
+    show CoreFrame, CoreFrameManager, NavigationAbortedException;
 export 'core_coverage.dart';
 export 'init_scripts.dart'
     show
@@ -128,17 +129,23 @@ abstract class CorePage extends EventEmitter {
   /// Whether the page has been closed (by [close], by the script, or because
   /// its context or browser went away).
   bool get isClosed;
-  Future<void> goto(String url,
+
+  /// Navigates the main frame to [url]: the main resource's response (the
+  /// last one of a redirect chain), or null when the navigation loaded
+  /// nothing from the network (`about:blank`, `data:`, an anchor).
+  Future<CoreResponse?> goto(String url,
       {WaitUntilState? waitUntil, Duration? timeout, String? referer});
 
   /// Reloads the page and waits for the navigation to reach [waitUntil].
-  Future<void> reload({WaitUntilState? waitUntil});
+  Future<CoreResponse?> reload({WaitUntilState? waitUntil, Duration? timeout});
 
-  /// Navigates back in history. Returns false when there is no entry.
-  Future<bool> goBack({WaitUntilState? waitUntil});
+  /// Navigates back in history. Null when there is no entry, or when the
+  /// entry is in the same document.
+  Future<CoreResponse?> goBack({WaitUntilState? waitUntil, Duration? timeout});
 
-  /// Navigates forward in history. Returns false when there is no entry.
-  Future<bool> goForward({WaitUntilState? waitUntil});
+  /// Navigates forward in history; see [goBack].
+  Future<CoreResponse?> goForward(
+      {WaitUntilState? waitUntil, Duration? timeout});
 
   /// Replaces the document content and waits for it to reach [waitUntil].
   Future<void> setContent(String html,
@@ -149,7 +156,10 @@ abstract class CorePage extends EventEmitter {
       {Duration? timeout, Duration? polling});
   Future<void> waitForLoadState(
       {WaitUntilState state = WaitUntilState.load, Duration? timeout});
-  Future<void> waitForNavigation(
+
+  /// Waits for the next navigation of the main frame; see [goto] for the
+  /// result.
+  Future<CoreResponse?> waitForNavigation(
       {WaitUntilState? waitUntil, Duration? timeout});
   Future<String> title();
   Future<dynamic> evaluate(String expression);
@@ -226,8 +236,9 @@ abstract class CorePage extends EventEmitter {
   Future<CoreExecutionContext> executionContextFor(CoreFrame frame,
       {Duration? timeout});
 
-  /// Navigates [frame] (not necessarily the main frame) to [url].
-  Future<void> gotoFrame(CoreFrame frame, String url,
+  /// Navigates [frame] (not necessarily the main frame) to [url]; see
+  /// [goto] for the result.
+  Future<CoreResponse?> gotoFrame(CoreFrame frame, String url,
       {WaitUntilState? waitUntil, Duration? timeout, String? referer});
 
   /// The frame owned by the `iframe`/`frame` element [handle] points at,
@@ -1250,17 +1261,6 @@ String describeRemoteObject(dynamic remoteObject) {
 String describeConsoleArgs(dynamic args) {
   if (args is! List) return '';
   return args.map(describeRemoteObject).join(' ');
-}
-
-/// Waits for a navigation: the engine's navigate command, then [loaded].
-///
-/// The navigate command itself can stall — Chromium answers `Page.navigate`
-/// only once the response headers arrived — so [loaded], which carries the
-/// navigation timeout, is raced against it: a slow server fails the call at
-/// the deadline instead of whenever it answers.
-Future<void> raceNavigation(Future<dynamic> navigate, Future<void> loaded) {
-  final navigated = navigate.then((_) => loaded);
-  return Future.any([navigated, loaded.then((_) => navigated)]);
 }
 
 /// Re-emits the engine network manager's events on the page, where the

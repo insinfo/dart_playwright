@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:async' as dart_async show TimeoutException;
 
 import 'package:playwright_core/src/server/core_events.dart' as core_events;
 import 'package:playwright_core/src/server/core_page.dart' hide Dialog;
@@ -32,6 +31,7 @@ import 'worker.dart';
 import 'package:playwright_isomorphic/playwright_isomorphic.dart'
     show constructURLBasedOnBaseURL, urlMatches, urlMatchesEqual;
 import 'instrumented.dart';
+import 'navigation.dart';
 import 'timeout_settings.dart';
 import 'web_storage.dart';
 import 'api_request.dart';
@@ -47,18 +47,32 @@ export 'package:playwright_core/src/server/core_page.dart' show WaitUntilState;
 abstract class Page {
   /// Navigate to a URL.
   ///
-  /// [referer] becomes the `Referer` header of the navigation request and
-  /// wins over one set with [setExtraHTTPHeaders]. A relative [url] is
-  /// resolved against the context's `baseURL`.
-  Future<void> goto(String url,
+  /// Returns the main resource's response; with redirects, the last one.
+  /// Returns null when the navigation loads nothing from the network:
+  /// `about:blank`, a `data:` URL, or a change of the URL fragment.
+  ///
+  /// Fails when the navigation fails: the server cannot be reached, the
+  /// response is a 204, another navigation replaces it, the page crashes or
+  /// closes, or [timeout] runs out. An HTTP error status (404, 500) is not
+  /// a failure; check [Response.status].
+  ///
+  /// [referer] becomes the `Referer` header of the navigation request; it
+  /// may not contradict a `referer` set with [setExtraHTTPHeaders]. A
+  /// relative [url] is resolved against the context's `baseURL`.
+  Future<Response?> goto(String url,
       {WaitUntilState? waitUntil, Duration? timeout, String? referer});
 
   /// Wait for the page to reach a specific load state.
   Future<void> waitForLoadState(
       {WaitUntilState state = WaitUntilState.load, Duration? timeout});
 
-  /// Wait for the page to navigate to a new URL.
-  Future<void> waitForNavigation(
+  /// Wait for the page to navigate, and for the navigation to reach
+  /// [waitUntil].
+  ///
+  /// Returns the main resource's response, or null for a navigation that
+  /// loads nothing from the network, such as `history.pushState`. Fails when
+  /// the navigation fails, or the page crashes or closes first.
+  Future<Response?> waitForNavigation(
       {WaitUntilState? waitUntil, Duration? timeout});
 
   /// Wait until the main frame URL matches [url].
@@ -68,13 +82,18 @@ abstract class Page {
   Future<void> waitForURL(Object url, {Duration? timeout});
 
   /// Reload the page and wait for the navigation to reach [waitUntil].
-  Future<void> reload({WaitUntilState? waitUntil});
+  ///
+  /// Returns the main resource's response, as [goto] does.
+  Future<Response?> reload({WaitUntilState? waitUntil, Duration? timeout});
 
-  /// Navigate back in history. Returns false when there is no entry.
-  Future<bool> goBack({WaitUntilState? waitUntil});
+  /// Navigate back in history.
+  ///
+  /// Returns the main resource's response. Returns null when there is no
+  /// previous entry, or when going back stays in the same document.
+  Future<Response?> goBack({WaitUntilState? waitUntil, Duration? timeout});
 
-  /// Navigate forward in history. Returns false when there is no entry.
-  Future<bool> goForward({WaitUntilState? waitUntil});
+  /// Navigate forward in history; see [goBack].
+  Future<Response?> goForward({WaitUntilState? waitUntil, Duration? timeout});
 
   /// Replace the document content and wait for it to reach [waitUntil].
   Future<void> setContent(String html,
@@ -879,38 +898,23 @@ class PageImpl implements Page {
   TimeoutSettings get _timeouts => timeoutSettingsForPage(_corePage);
 
   @override
-  Future<void> goto(String url,
+  Future<Response?> goto(String url,
           {WaitUntilState? waitUntil, Duration? timeout, String? referer}) =>
-      _call('Frame', 'goto', {'url': url}, () async {
+      _call('Frame', 'goto', {'url': url}, () {
         // helper.ts#completeUserURL: a bare `localhost:port/path` is http.
         var target = url;
         if (target.startsWith('localhost') || target.startsWith('127.0.0.1')) {
           target = 'http://$target';
         }
-        try {
-          await _corePage.goto(
-              constructURLBasedOnBaseURL(
-                  _corePage.browserContext?.options.baseURL, target),
-              waitUntil: waitUntil,
-              timeout: _timeouts.navigationTimeout(timeout),
-              referer: referer);
-        } on dart_async.TimeoutException catch (error) {
-          // The lifecycle wait times out with the bare dart:async error;
-          // upstream's message names the timeout and the URL.
-          final ms = error.duration?.inMilliseconds;
-          throw TimeoutException(
-              'Timeout ${ms}ms exceeded.\n  navigating to "$url"',
-              timeout: error.duration);
-        } on PlaywrightException catch (error) {
-          // The engine reports the URL it was handed, already encoded;
-          // upstream names the one the caller wrote.
-          if (error.message.contains(url)) rethrow;
-          final message = '${error.message}\n  navigating to "$url"';
-          if (error is TimeoutException) {
-            throw TimeoutException(message, timeout: error.timeout);
-          }
-          throw PlaywrightException(message);
-        }
+        return clientNavigation(
+            () => _corePage.goto(
+                constructURLBasedOnBaseURL(
+                    _corePage.browserContext?.options.baseURL, target),
+                waitUntil: waitUntil,
+                timeout: _timeouts.navigationTimeout(timeout),
+                referer: referer),
+            url: url,
+            what: 'navigating to "$url"');
       });
 
   @override
@@ -925,15 +929,15 @@ class PageImpl implements Page {
           title: 'Wait for load state');
 
   @override
-  Future<void> waitForNavigation(
+  Future<Response?> waitForNavigation(
           {WaitUntilState? waitUntil, Duration? timeout}) =>
       _call(
           'Frame',
           'waitForNavigation',
           const {},
-          () => _corePage.waitForNavigation(
+          () => clientNavigation(() => _corePage.waitForNavigation(
               waitUntil: waitUntil,
-              timeout: _timeouts.navigationTimeout(timeout)),
+              timeout: _timeouts.navigationTimeout(timeout))),
           title: 'Wait for navigation');
 
   @override
@@ -946,16 +950,36 @@ class PageImpl implements Page {
       title: 'Wait for URL');
 
   @override
-  Future<void> reload({WaitUntilState? waitUntil}) => _call(
-      'Page', 'reload', const {}, () => _corePage.reload(waitUntil: waitUntil));
+  Future<Response?> reload(
+          {WaitUntilState? waitUntil, Duration? timeout}) =>
+      _call(
+          'Page',
+          'reload',
+          const {},
+          () => clientNavigation(() => _corePage.reload(
+              waitUntil: waitUntil,
+              timeout: _timeouts.navigationTimeout(timeout))));
 
   @override
-  Future<bool> goBack({WaitUntilState? waitUntil}) => _call(
-      'Page', 'goBack', const {}, () => _corePage.goBack(waitUntil: waitUntil));
+  Future<Response?> goBack(
+          {WaitUntilState? waitUntil, Duration? timeout}) =>
+      _call(
+          'Page',
+          'goBack',
+          const {},
+          () => clientNavigation(() => _corePage.goBack(
+              waitUntil: waitUntil,
+              timeout: _timeouts.navigationTimeout(timeout))));
 
   @override
-  Future<bool> goForward({WaitUntilState? waitUntil}) => _call('Page',
-      'goForward', const {}, () => _corePage.goForward(waitUntil: waitUntil));
+  Future<Response?> goForward({WaitUntilState? waitUntil, Duration? timeout}) =>
+      _call(
+          'Page',
+          'goForward',
+          const {},
+          () => clientNavigation(() => _corePage.goForward(
+              waitUntil: waitUntil,
+              timeout: _timeouts.navigationTimeout(timeout))));
 
   @override
   Future<void> setContent(String html,
@@ -1916,7 +1940,29 @@ class PageImpl implements Page {
 
   @override
   Future<T> waitForEvent<T>(String event, {Duration? timeout}) {
-    return _corePage.waitForEvent<T>(event, timeout: timeout);
+    final waiting = _corePage.waitForEvent<T>(event, timeout: timeout);
+    if (event == 'crash' || event == 'close') return waiting;
+    // page.ts#waitForEvent: a page that crashes or closes ends the wait.
+    final gone = Completer<T>();
+    void onCrash([dynamic _]) {
+      if (!gone.isCompleted) {
+        gone.completeError(PlaywrightException('Page crashed'));
+      }
+    }
+
+    void onClose([dynamic _]) {
+      if (!gone.isCompleted) {
+        gone.completeError(TargetClosedException(
+            'Target page, context or browser has been closed'));
+      }
+    }
+
+    _corePage.once('crash', onCrash);
+    _corePage.once('close', onClose);
+    return Future.any([waiting, gone.future]).whenComplete(() {
+      _corePage.off('crash', onCrash);
+      _corePage.off('close', onClose);
+    });
   }
 }
 

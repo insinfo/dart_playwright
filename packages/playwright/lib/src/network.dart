@@ -459,4 +459,14 @@ class ResponseImpl implements Response {
 
   @override
   Future<dynamic> json() async => jsonDecode(await text());
+
+  @override
+  bool operator ==(Object other) =>
+      other is ResponseImpl && identical(other._coreResponse, _coreResponse);
+
+  @override
+  int get hashCode => identityHashCode(_coreResponse);
+
+  @override
+  String toString() => 'Response(${status()} ${url()})';
 }

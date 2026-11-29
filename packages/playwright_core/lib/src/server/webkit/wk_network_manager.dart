@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'package:playwright_protocol/playwright_protocol.dart';
 import '../core_request.dart';
 import '../core_response.dart';
+import '../core_web_socket.dart' show stripFragmentFromUrl;
 
 /// A network request reported by the WebKit Network domain.
 class WkRequest with CoreRequestState implements CoreRequest {
@@ -11,8 +12,9 @@ class WkRequest with CoreRequestState implements CoreRequest {
   Map<String, dynamic> get _request =>
       params['request'] as Map<String, dynamic>? ?? const {};
 
+  /// network.ts#Request: the fragment never reaches the server.
   @override
-  String get url => _request['url'] as String? ?? '';
+  String get url => stripFragmentFromUrl(_request['url'] as String? ?? '');
 
   @override
   String get method => _request['method'] as String? ?? '';
@@ -85,6 +87,12 @@ class WkRequest with CoreRequestState implements CoreRequest {
   bool get isNavigationRequest =>
       resourceType == 'document' && params['frameId'] != null;
 
+  /// wkPage.ts#_onRequestWillBeSent: a document request's loader is the
+  /// document it creates.
+  @override
+  String? get documentId =>
+      params['type'] == 'Document' ? params['loaderId'] as String? : null;
+
   @override
   dynamic get frame => params['frameId'];
 }
@@ -117,7 +125,8 @@ class WkResponse with CoreResponseState implements CoreResponse {
   CoreRequest get request => _request;
 
   @override
-  String get url => _response['url'] as String? ?? _request.url;
+  String get url =>
+      stripFragmentFromUrl(_response['url'] as String? ?? _request.url);
 
   @override
   int get status => _response['status'] as int? ?? 200;
@@ -157,7 +166,30 @@ class WkNetworkManager extends EventEmitter {
   }
 
   void _onRequestWillBeSent(Map<String, dynamic> params) {
+    // crNetworkManager.ts/wkPage.ts: data URLs fire no requests.
+    final request = params['request'];
+    if (request is Map && '${request['url']}'.startsWith('data:')) return;
     final requestId = params['requestId'] as String?;
+
+    // wkProvisionalPage.ts#_onRequestWillBeSent: a navigation whose response
+    // sent it to another process (Cross-Origin-Opener-Policy) goes on there
+    // under a new id. It is the same request, already reported.
+    if (params['provisional'] == true &&
+        requestId != null &&
+        params['redirectResponse'] == null &&
+        request is Map) {
+      final url = stripFragmentFromUrl('${request['url']}');
+      for (final entry in _requests.entries.toList()) {
+        final original = entry.value;
+        if (original.isNavigationRequest &&
+            original.url == url &&
+            original.params['frameId'] == params['frameId']) {
+          _requests.remove(entry.key);
+          _requests[requestId] = original;
+          return;
+        }
+      }
+    }
 
     // Like Chromium, WebKit reuses the request id across a redirect and
     // announces the previous hop's response inline.
@@ -189,6 +221,12 @@ class WkNetworkManager extends EventEmitter {
         (params['response'] as Map<String, dynamic>?)?['timing'], params);
     req.response = res;
     emit('response', res);
+    // wkPage.ts#_onResponseReceived: WebKit just shows an empty page for a
+    // navigation answered with 204; upstream fails it.
+    if (res.status == 204 && req.isNavigationRequest) {
+      _onLoadingFailed(
+          {'requestId': requestId, 'errorText': 'Aborted: 204 No Content'});
+    }
   }
 
   /// WebKit's ResourceTiming is already relative to the fetch start, but it

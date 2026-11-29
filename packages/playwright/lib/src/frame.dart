@@ -7,12 +7,16 @@ import 'package:playwright_core/src/server/core_element_handle.dart';
 import 'package:playwright_core/src/server/core_js_handle.dart';
 import 'package:playwright_core/src/server/core_page.dart';
 import 'package:playwright_core/src/server/selectors.dart';
+import 'package:playwright_isomorphic/playwright_isomorphic.dart'
+    show constructURLBasedOnBaseURL;
 import 'package:playwright_protocol/playwright_protocol.dart'
     show PlaywrightException;
 
 import 'element_handle.dart';
 import 'js_handle.dart';
 import 'locator.dart';
+import 'navigation.dart';
+import 'network.dart';
 import 'page.dart';
 import 'timeout_settings.dart';
 
@@ -41,8 +45,10 @@ abstract class Frame with LocatorFactory {
 
   // ------------------------------------------------------------ navigation
 
-  /// Navigate this frame to [url].
-  Future<void> goto(String url, {WaitUntilState? waitUntil, Duration? timeout});
+  /// Navigate this frame to [url]; see [Page.goto] for the result and the
+  /// failures.
+  Future<Response?> goto(String url,
+      {WaitUntilState? waitUntil, Duration? timeout, String? referer});
 
   /// The frame's full HTML.
   Future<String> content();
@@ -123,8 +129,8 @@ abstract class Frame with LocatorFactory {
   Future<void> waitForLoadState(
       {WaitUntilState state = WaitUntilState.load, Duration? timeout});
 
-  /// Wait for this frame to navigate.
-  Future<void> waitForNavigation(
+  /// Wait for this frame to navigate; see [Page.waitForNavigation].
+  Future<Response?> waitForNavigation(
       {WaitUntilState? waitUntil, Duration? timeout});
 
   /// Wait until this frame URL matches [url].
@@ -310,10 +316,17 @@ class FrameImpl extends Frame {
   // ------------------------------------------------------------ navigation
 
   @override
-  Future<void> goto(String url,
-          {WaitUntilState? waitUntil, Duration? timeout}) =>
-      _coreFrame.goto(url,
-          waitUntil: waitUntil, timeout: _timeouts.navigationTimeout(timeout));
+  Future<Response?> goto(String url,
+          {WaitUntilState? waitUntil, Duration? timeout, String? referer}) =>
+      clientNavigation(
+          () => _coreFrame.goto(
+              constructURLBasedOnBaseURL(
+                  _coreFrame.page.browserContext?.options.baseURL, url),
+              waitUntil: waitUntil,
+              timeout: _timeouts.navigationTimeout(timeout),
+              referer: referer),
+          url: url,
+          what: 'navigating to "$url"');
 
   @override
   Future<String> content() => _coreFrame.content();
@@ -570,10 +583,10 @@ class FrameImpl extends Frame {
           timeout: _timeouts.navigationTimeout(timeout));
 
   @override
-  Future<void> waitForNavigation(
+  Future<Response?> waitForNavigation(
           {WaitUntilState? waitUntil, Duration? timeout}) =>
-      _coreFrame.waitForNavigation(
-          waitUntil: waitUntil, timeout: _timeouts.navigationTimeout(timeout));
+      clientNavigation(() => _coreFrame.waitForNavigation(
+          waitUntil: waitUntil, timeout: _timeouts.navigationTimeout(timeout)));
 
   @override
   Future<void> waitForURL(Object url, {Duration? timeout}) =>

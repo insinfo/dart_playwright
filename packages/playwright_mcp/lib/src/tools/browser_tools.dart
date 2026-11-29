@@ -92,7 +92,11 @@ List<McpTool> defaultTools() => [
         description: 'Go back one entry in the current tab history.',
         run: (session, args) async {
           final page = await session.currentPage();
-          final moved = await page.goBack();
+          // goBack/goForward answer null both when there is no entry and
+          // when the entry is in the same document; the URL tells them apart.
+          final before = page.url();
+          final response = await page.goBack();
+          final moved = response != null || page.url() != before;
           return McpResult.text(await _withSnapshot(
               page, moved ? 'Went back.' : 'No previous entry in history.'));
         },
@@ -102,7 +106,11 @@ List<McpTool> defaultTools() => [
         description: 'Go forward one entry in the current tab history.',
         run: (session, args) async {
           final page = await session.currentPage();
-          final moved = await page.goForward();
+          // goBack/goForward answer null both when there is no entry and
+          // when the entry is in the same document; the URL tells them apart.
+          final before = page.url();
+          final response = await page.goForward();
+          final moved = response != null || page.url() != before;
           return McpResult.text(await _withSnapshot(
               page, moved ? 'Went forward.' : 'No next entry in history.'));
         },

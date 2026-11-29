@@ -3,17 +3,65 @@ import 'package:playwright_isomorphic/playwright_isomorphic.dart';
 import 'package:playwright_protocol/playwright_protocol.dart';
 import 'core_js_handle.dart';
 import 'core_page.dart';
+import 'core_request.dart';
+import 'core_response.dart';
 import 'trace/trace_utils.dart';
+
+/// frames.ts#DocumentInfo: a document a frame has (or is about to have), and
+/// the request that brought it, when there was one.
+class CoreDocumentInfo {
+  /// The engine's id for the document: Chromium's and WebKit's `loaderId`,
+  /// Juggler's `navigationId`. Null while the engine has not said.
+  String? documentId;
+
+  /// The navigation request, or null for a document that came from no
+  /// network request (`about:blank`, `data:`, `document.open`).
+  CoreRequest? request;
+
+  CoreDocumentInfo(this.documentId, this.request);
+}
+
+/// frames.ts#NavigationEvent: one navigation of a frame, committed or not.
+class CoreNavigationEvent {
+  /// The frame URL after the navigation.
+  final String url;
+
+  /// The frame name after the navigation.
+  final String name;
+
+  /// The new document of a cross-document navigation; null for a
+  /// same-document one (an anchor, `history.pushState`).
+  final CoreDocumentInfo? newDocument;
+
+  /// Why the navigation failed. When it is set the navigation did not commit.
+  final NavigationAbortedException? error;
+
+  CoreNavigationEvent(this.url, this.name, {this.newDocument, this.error});
+}
+
+/// frames.ts#NavigationAbortedError: a navigation the engine gave up on.
+class NavigationAbortedException extends PlaywrightException {
+  /// The document the failed navigation would have created.
+  final String? documentId;
+
+  NavigationAbortedException(this.documentId, super.message);
+
+  @override
+  String toString() => 'NavigationAbortedException: $message';
+}
 
 class CoreFrame {
   final CorePage page;
   final CoreFrameManager manager;
-  final String id;
+
+  /// The engine's id for this frame. Only the main frame's ever changes: a
+  /// WebKit cross-process navigation commits a new main frame with an id of
+  /// its own, and upstream re-keys the frame it had to keep its identity.
+  String id;
   final String? parentId;
   String url = '';
   String name = '';
   String currentLoaderId = '';
-  int _navigationOrdinal = 0;
   bool _detached = false;
   final Set<String> _lifecycleEvents = {};
 
@@ -81,10 +129,12 @@ class CoreFrame {
   Future<CoreJSHandle> evaluateHandleInjected(String expression) =>
       raceWithDetach(page.evaluateHandleInjected(this, expression));
 
-  /// Navigates this frame to [url].
-  Future<void> goto(String url,
-          {WaitUntilState? waitUntil, Duration? timeout}) =>
-      page.gotoFrame(this, url, waitUntil: waitUntil, timeout: timeout);
+  /// Navigates this frame to [url]; the main document's response, or null
+  /// for a navigation that loads nothing from the network.
+  Future<CoreResponse?> goto(String url,
+          {WaitUntilState? waitUntil, Duration? timeout, String? referer}) =>
+      page.gotoFrame(this, url,
+          waitUntil: waitUntil, timeout: timeout, referer: referer);
 
   /// The frame's document title.
   Future<String> title() async {
@@ -132,42 +182,261 @@ class CoreFrame {
     return true;
   }
 
+  /// frames.ts#_onClearLifecycle: a new document starts with only `commit`.
+  void clearLifecycle() {
+    _lifecycleEvents.clear();
+    onLifecycleEvent('commit');
+  }
+
+  // ------------------------------------------------------------ documents
+
+  /// The document the frame shows now.
+  CoreDocumentInfo _currentDocument = CoreDocumentInfo(null, null);
+
+  /// The document a navigation in flight will commit, if any.
+  CoreDocumentInfo? _pendingDocument;
+
+  /// The navigation requests of this frame that have not finished, which is
+  /// where [onNavigationRequested] finds the request of a document id.
+  final _navigationRequests = <CoreRequest>{};
+
+  /// The document a navigation in flight will commit, if any.
+  CoreDocumentInfo? get pendingDocument => _pendingDocument;
+
+  void _fireNavigation(CoreNavigationEvent event) =>
+      _emitter.emit('navigation', event);
+
+  /// frames.ts#frameCommittedNewDocumentNavigation.
   void onNavigated(String newUrl, String newName, String newLoaderId) {
-    final isNewDocument =
-        newLoaderId.isNotEmpty && newLoaderId != currentLoaderId;
     url = newUrl;
     name = newName;
-    if (isNewDocument || currentLoaderId.isEmpty) {
-      _navigationOrdinal++;
-      currentLoaderId = newLoaderId;
-      _lifecycleEvents.clear();
+    // The same document reported twice (the frame tree read at startup after
+    // the engine already announced it) is not a new navigation.
+    if (newLoaderId.isNotEmpty && newLoaderId == currentLoaderId) {
+      onLifecycleEvent('commit');
+      _emitter.emit('navigated', url);
+      return;
     }
-    onLifecycleEvent('commit');
+    var documentId = newLoaderId.isEmpty ? null : newLoaderId;
+    CoreDocumentInfo? keepPending;
+    final pending = _pendingDocument;
+    if (pending != null) {
+      // Pending with an unknown id: assume it is the one being committed.
+      pending.documentId ??= documentId;
+      // And the other way round: Juggler commits `about:blank` once without
+      // a navigation id, then again with the pending one's. The first is the
+      // pending document, and the second only repeats it.
+      documentId ??= pending.documentId;
+      if (pending.documentId == documentId) {
+        _currentDocument = pending;
+      } else {
+        // A newer navigation is already pending when the old one commits
+        // (Chromium's error page after the next request went out): commit,
+        // but keep the pending one, which is not done yet.
+        keepPending = pending;
+        _currentDocument = CoreDocumentInfo(documentId, null);
+      }
+      _pendingDocument = null;
+    } else {
+      _currentDocument = CoreDocumentInfo(documentId, null);
+    }
+    currentLoaderId = documentId ?? '';
+    clearLifecycle();
+    _fireNavigation(
+        CoreNavigationEvent(url, name, newDocument: _currentDocument));
     _emitter.emit('navigated', url);
+    _pendingDocument = keepPending;
   }
 
+  /// frames.ts#frameCommittedSameDocumentNavigation.
   void onNavigatedWithinDocument(String newUrl) {
+    final pending = _pendingDocument;
+    // WebKit announced the same-document navigation as requested; it is done.
+    if (pending != null &&
+        pending.documentId == null &&
+        pending.request == null) {
+      _pendingDocument = null;
+    }
     url = newUrl;
+    _fireNavigation(CoreNavigationEvent(url, name));
     _emitter.emit('navigated', url);
   }
 
-  /// After a same-document navigation the engine answers the navigate command
-  /// before (or after) it reports the new URL; upstream waits for
-  /// `navigatedWithinDocument`, so `page.url()` is already the new one when
-  /// goto returns. [urlBefore] is the URL read before the command went out.
-  Future<void> settleSameDocument(String urlBefore,
-      {Duration timeout = const Duration(seconds: 2)}) async {
-    if (url != urlBefore) return;
-    final done = Completer<void>();
-    void onNavigated(dynamic _) {
-      if (!done.isCompleted) done.complete();
+  /// frames.ts#frameRequestedNavigation: the engine says a navigation of this
+  /// frame is about to start, maybe naming the document it will create.
+  void onNavigationRequested([String? documentId]) {
+    final pending = _pendingDocument;
+    // Do not lose the request of the navigation already pending.
+    if (pending != null && pending.documentId == documentId) return;
+    CoreRequest? request;
+    if (documentId != null) {
+      for (final candidate in _navigationRequests) {
+        if (candidate.documentId == documentId) request = candidate;
+      }
+    }
+    _pendingDocument = CoreDocumentInfo(documentId, request);
+  }
+
+  /// frames.ts#frameAbortedNavigation: the pending navigation failed, and
+  /// whoever waits for it hears [errorText].
+  void onNavigationAborted(String errorText, {String? documentId}) {
+    final pending = _pendingDocument;
+    if (pending == null) return;
+    if (documentId != null && pending.documentId != documentId) return;
+    _pendingDocument = null;
+    _fireNavigation(CoreNavigationEvent(url, name,
+        newDocument: pending,
+        error: NavigationAbortedException(documentId, errorText)));
+  }
+
+  /// frames.ts#requestStarted: a navigation request makes its document the
+  /// pending one.
+  void onRequestStarted(CoreRequest request) {
+    final documentId = request.documentId;
+    if (documentId == null) return;
+    _navigationRequests.add(request);
+    _pendingDocument = CoreDocumentInfo(documentId, request);
+  }
+
+  void onRequestFinished(CoreRequest request) =>
+      _navigationRequests.remove(request);
+
+  /// frames.ts#requestFailed: the failure of the pending document's request
+  /// is the failure of its navigation.
+  void onRequestFailed(CoreRequest request) {
+    _navigationRequests.remove(request);
+    final pending = _pendingDocument;
+    if (pending == null || !identical(pending.request, request)) return;
+    onNavigationAborted(request.failure ?? 'Navigation failed',
+        documentId: pending.documentId);
+  }
+
+  // ----------------------------------------------------------- navigating
+
+  /// Runs [action], a navigation of this frame, failing it as soon as the
+  /// frame detaches or the page goes away, and after [timeout].
+  ///
+  /// frames.ts#raceNavigationAction, plus the client's navigation waiter
+  /// when [waiting] (`waitForNavigation`), whose messages differ: upstream's
+  /// `page.goto` reports `Page crashed`, `waitForNavigation` reports
+  /// `Navigation failed because page crashed!`. Upstream's `timeout: 0`
+  /// waits forever; the timeout fails with the bare `dart:async`
+  /// `TimeoutException`, which the client turns into upstream's message.
+  Future<T> raceNavigationAction<T>(Future<T> Function() action,
+      {Duration? timeout, bool waiting = false}) {
+    final gone = manager.disconnectedError(waiting: waiting);
+    if (gone != null) return Future<T>.error(gone);
+    if (_detached) return Future<T>.error(_detachedError(waiting));
+    final operation = action();
+    // The losers of the race fail later; nobody listens to them any more.
+    operation.ignore();
+    var raced = Future.any<T>([
+      operation,
+      manager.disconnected
+          .then<T>((_) => throw manager.disconnectedError(waiting: waiting)!),
+      _detachedSignal.future.then<T>((_) => throw _detachedError(waiting)),
+    ]);
+    if (timeout != null && timeout != Duration.zero) {
+      raced = raced.timeout(timeout);
+    }
+    return raced;
+  }
+
+  static PlaywrightException _detachedError(bool waiting) =>
+      PlaywrightException(
+          waiting ? 'Navigating frame was detached!' : 'Frame was detached');
+
+  /// frames.ts#gotoImpl: runs [navigate], the engine command, and waits for
+  /// the navigation it started to commit and reach [waitUntil].
+  ///
+  /// [navigate] completes with the id of the document the navigation will
+  /// create, or null for a same-document navigation, and fails with a
+  /// [NavigationAbortedException] when the engine refuses it. The result is
+  /// the main resource's response, or null when nothing came from the
+  /// network.
+  Future<CoreResponse?> navigateWith(
+      String url, Future<String?> Function() navigate,
+      {WaitUntilState? waitUntil}) async {
+    final waitUntilEvent = _eventForState(waitUntil ?? WaitUntilState.load);
+    final events = <CoreNavigationEvent>[];
+    void collect(dynamic event) => events.add(event as CoreNavigationEvent);
+    _emitter.on('navigation', collect);
+    String? newDocumentId;
+    try {
+      newDocumentId = await navigate();
+    } finally {
+      _emitter.off('navigation', collect);
     }
 
-    _emitter.on('navigated', onNavigated);
+    CoreNavigationEvent event;
+    if (newDocumentId != null) {
+      // This very document, or any other that committed in its place.
+      bool predicate(CoreNavigationEvent e) =>
+          e.newDocument != null &&
+          (e.newDocument!.documentId == newDocumentId || e.error == null);
+      event = events.where(predicate).firstOrNull ??
+          await _waitForNavigationEvent(predicate);
+      if (event.newDocument!.documentId != newDocumentId) {
+        throw NavigationAbortedException(
+            newDocumentId,
+            'Navigation to "$url" is interrupted by another navigation to '
+            '"${event.url}"');
+      }
+      final error = event.error;
+      if (error != null) throw error;
+    } else {
+      bool predicate(CoreNavigationEvent e) => e.newDocument == null;
+      event = events.where(predicate).firstOrNull ??
+          await _waitForNavigationEvent(predicate);
+    }
+
+    if (!_lifecycleEvents.contains(waitUntilEvent)) {
+      await _waitForLifecycleEvent(waitUntilEvent);
+    }
+    final request = event.newDocument?.request;
+    return request == null ? null : responseOfNavigation(request);
+  }
+
+  Future<CoreNavigationEvent> _waitForNavigationEvent(
+      bool Function(CoreNavigationEvent) predicate) {
+    final completer = Completer<CoreNavigationEvent>();
+    void listener(dynamic value) {
+      final event = value as CoreNavigationEvent;
+      if (!completer.isCompleted && predicate(event)) completer.complete(event);
+    }
+
+    _emitter.on('navigation', listener);
+    return completer.future
+        .whenComplete(() => _emitter.off('navigation', listener));
+  }
+
+  /// The response that ended the redirect chain [request] started, once it
+  /// arrived; null when the request failed without one.
+  Future<CoreResponse?> responseOfNavigation(CoreRequest request) async {
+    var last = request;
+    while (last.redirectedTo != null) {
+      last = last.redirectedTo!;
+    }
+    final known = last.response;
+    if (known != null) return known;
+    final completer = Completer<CoreResponse?>();
+    final finalRequest = last;
+    void onResponse(dynamic response) {
+      if (response is CoreResponse &&
+          identical(response.request, finalRequest) &&
+          !completer.isCompleted) {
+        completer.complete(response);
+      }
+    }
+
+    page.on('response', onResponse);
+    finalRequest.finished().then((_) {
+      if (!completer.isCompleted) completer.complete(finalRequest.response);
+    }).ignore();
     try {
-      await done.future.timeout(timeout, onTimeout: () {});
+      return await completer.future;
     } finally {
-      _emitter.off('navigated', onNavigated);
+      page.off('response', onResponse);
     }
   }
 
@@ -205,61 +474,60 @@ class CoreFrame {
   Future<void> waitForLoadState(WaitUntilState state,
       {Duration? timeout}) async {
     final targetEvent = _eventForState(state);
-
-    // If we already have the event, we are done!
-    if (_lifecycleEvents.contains(targetEvent)) {
-      return;
-    }
-
-    await _waitForLifecycleEvent(targetEvent, timeout: timeout);
+    if (_lifecycleEvents.contains(targetEvent)) return;
+    await raceNavigationAction(() => _waitForLifecycleEvent(targetEvent),
+        timeout: timeout, waiting: true);
   }
 
-  /// Waits for a new navigation to complete to a specific state.
-  Future<void> waitForNavigation(
-      {WaitUntilState? waitUntil, Duration? timeout}) async {
+  /// Waits for the next navigation of this frame and for it to reach
+  /// [waitUntil]; the main resource's response, or null when the navigation
+  /// loaded nothing from the network (or stayed in the same document).
+  ///
+  /// frames.ts#waitForNavigation, plus the client's waiter: the page
+  /// crashing, closing or this frame detaching fail the wait at once. With
+  /// [requiresNewDocument] a same-document navigation does not count, which
+  /// is what `reload` asks for.
+  Future<CoreResponse?> waitForNavigation(
+      {WaitUntilState? waitUntil,
+      Duration? timeout,
+      bool requiresNewDocument = false}) {
+    return raceNavigationAction(
+        () => waitForNextNavigation(
+            waitUntil: waitUntil, requiresNewDocument: requiresNewDocument),
+        timeout: timeout,
+        waiting: true);
+  }
+
+  /// [waitForNavigation] without the race, for a caller that already runs
+  /// inside [raceNavigationAction].
+  Future<CoreResponse?> waitForNextNavigation(
+      {WaitUntilState? waitUntil, bool requiresNewDocument = false}) async {
     final targetEvent = _eventForState(waitUntil ?? WaitUntilState.load);
-    final loaderId = currentLoaderId;
-    final ordinal = _navigationOrdinal;
-    await _waitForLifecycleEvent(
-      targetEvent,
-      requiredLoaderId: loaderId.isEmpty ? null : loaderId,
-      requiredNavigationOrdinal: ordinal,
-      timeout: timeout,
-    );
+    final event = await _waitForNavigationEvent((event) {
+      // Any failed navigation fails the wait.
+      if (event.error != null) return true;
+      return !requiresNewDocument || event.newDocument != null;
+    });
+    final error = event.error;
+    if (error != null) throw error;
+    if (!_lifecycleEvents.contains(targetEvent)) {
+      await _waitForLifecycleEvent(targetEvent);
+    }
+    final request = event.newDocument?.request;
+    return request == null ? null : responseOfNavigation(request);
   }
 
-  Future<void> _waitForLifecycleEvent(String targetEvent,
-      {String? requiredLoaderId,
-      int? requiredNavigationOrdinal,
-      Duration? timeout}) async {
+  Future<void> _waitForLifecycleEvent(String targetEvent) {
     final completer = Completer<void>();
-
     void onEvent(dynamic eventName) {
-      final loaderMatches = requiredLoaderId == null ||
-          currentLoaderId.isEmpty ||
-          currentLoaderId != requiredLoaderId;
-      final navigationMatches = requiredNavigationOrdinal == null ||
-          _navigationOrdinal != requiredNavigationOrdinal;
-      if (loaderMatches &&
-          navigationMatches &&
-          eventName == targetEvent &&
-          !completer.isCompleted) {
+      if (eventName == targetEvent && !completer.isCompleted) {
         completer.complete();
       }
     }
 
     _emitter.on('lifecycle', onEvent);
-
-    try {
-      // Upstream's `timeout: 0` waits forever.
-      if (timeout != null && timeout != Duration.zero) {
-        await completer.future.timeout(timeout);
-      } else {
-        await completer.future;
-      }
-    } finally {
-      _emitter.off('lifecycle', onEvent);
-    }
+    return completer.future
+        .whenComplete(() => _emitter.off('lifecycle', onEvent));
   }
 
   String _eventForState(WaitUntilState state) {
@@ -282,7 +550,66 @@ class CoreFrameManager {
   String? _mainFrameId;
   final _mainFrameCompleter = Completer<CoreFrame>();
 
-  CoreFrameManager(this.page);
+  CoreFrameManager(this.page) {
+    // frames.ts#requestStarted/requestFailed: the navigation requests are
+    // what tells a frame which document it is about to commit, and their
+    // failure is how most failed navigations are reported.
+    page.on('request', (dynamic request) {
+      if (request is CoreRequest && request.isNavigationRequest) {
+        _frameOf(request)?.onRequestStarted(request);
+      }
+    });
+    page.on('requestFinished', (dynamic request) {
+      if (request is CoreRequest && request.isNavigationRequest) {
+        _frameOf(request)?.onRequestFinished(request);
+      }
+    });
+    page.on('requestFailed', (dynamic request) {
+      if (request is CoreRequest && request.isNavigationRequest) {
+        _frameOf(request)?.onRequestFailed(request);
+      }
+    });
+    page.on('crash', ([dynamic _]) => _disconnect(crashed: true));
+    page.on('close', ([dynamic _]) => _disconnect(crashed: false));
+  }
+
+  CoreFrame? _frameOf(CoreRequest request) {
+    final frameId = request.frame;
+    return frameId == null ? null : _frames['$frameId'];
+  }
+
+  // ---------------------------------------------------------- disconnect
+
+  bool? _crashed;
+  final _disconnected = Completer<void>();
+
+  /// Completes when the page crashed or closed: page.ts#_didDisconnect, which
+  /// is what fails every navigation still waiting.
+  Future<void> get disconnected => _disconnected.future;
+
+  void _disconnect({required bool crashed}) {
+    if (_crashed != null) return;
+    _crashed = crashed;
+    _disconnected.complete();
+  }
+
+  /// Why a navigation cannot go on, or null while the page is open.
+  ///
+  /// A navigation ([waiting] false) fails as upstream's server fails it,
+  /// with the page's own reason; a navigation waiter fails as upstream's
+  /// client waiter does (`frame.ts#_setupNavigationWaiter`).
+  PlaywrightException? disconnectedError({bool waiting = false}) {
+    final crashed = _crashed;
+    if (crashed == null) return null;
+    if (crashed) {
+      return PlaywrightException(
+          waiting ? 'Navigation failed because page crashed!' : 'Page crashed');
+    }
+    final reason = page.closeReason;
+    return TargetClosedException(
+        'Target page, context or browser has been closed'
+        '${reason == null ? '' : '\n$reason'}');
+  }
 
   CoreFrame? get mainFrame =>
       _mainFrameId != null ? _frames[_mainFrameId!] : null;
@@ -314,6 +641,18 @@ class CoreFrameManager {
       }
     }
     page.emit('frameAttached', frame);
+  }
+
+  /// frames.ts#frameAttached for a main frame that already exists: a WebKit
+  /// cross-process navigation commits a main frame with an id of its own,
+  /// and the frame object stays, under the new id.
+  void mainFrameIdChanged(String frameId) {
+    final main = mainFrame;
+    if (main == null || main.id == frameId) return;
+    _frames.remove(main.id);
+    main.id = frameId;
+    _frames[frameId] = main;
+    _mainFrameId = frameId;
   }
 
   void frameNavigated(String frameId, String url, String name, String loaderId,
@@ -361,14 +700,13 @@ class CoreFrameManager {
       {String? loaderId}) {
     final frame = _frames[frameId];
     if (frame == null) return;
-    // Recent Chromium versions can send the lifecycle `commit` without a
-    // Page.frameNavigated event. Treat its loader as the new-document commit
-    // so navigation waiters advance before DOMContentLoaded/load arrive.
-    if (eventName == 'commit' &&
-        loaderId != null &&
+    // Chromium names the document of each event: one of a document that has
+    // not committed yet (its `init`) or of the one it replaced must not touch
+    // the current document's lifecycle. The commit itself is
+    // Page.frameNavigated's.
+    if (loaderId != null &&
         loaderId.isNotEmpty &&
         loaderId != frame.currentLoaderId) {
-      frame.onNavigated(frame.url, frame.name, loaderId);
       return;
     }
     final isNewEvent = frame.onLifecycleEvent(eventName);

@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 import 'package:playwright_protocol/playwright_protocol.dart';
+import 'cr_connection.dart';
 import 'cr_coverage.dart';
 import 'cr_execution_context.dart';
 import 'cr_js_handle.dart';
@@ -10,6 +11,7 @@ import 'cr_route.dart';
 import '../context_registry.dart';
 import '../core_request.dart';
 import '../core_route.dart';
+import '../page_navigation.dart';
 import '../core_page.dart';
 import '../core_js_handle.dart';
 
@@ -29,7 +31,8 @@ class CrPage extends EventEmitter
         CorePageDialogs,
         CorePageContentHelpers,
         CorePageRecords,
-        CorePageEmulation
+        CorePageEmulation,
+        CorePageNavigation
     implements CorePage {
   final dynamic session;
 
@@ -79,7 +82,11 @@ class CrPage extends EventEmitter
     session.on('Runtime.bindingCalled', _onBindingCalled);
     // The renderer died: the tab is showing "Aw, Snap!". The session survives,
     // so the page object stays usable enough to report the crash.
-    session.on('Inspector.targetCrashed', (_) => emit('crash', true));
+    session.on('Inspector.targetCrashed', (_) {
+      final crashed = session;
+      if (crashed is CDPSession) crashed.markAsCrashed();
+      emit('crash', true);
+    });
     _wireWebSocketEvents();
     _wireWorkerEvents();
 
@@ -106,6 +113,14 @@ class CrPage extends EventEmitter
       final frameId = params['frameId'] as String;
       _contexts.frameDetached(frameId);
       frameManager.frameDetached(frameId);
+    });
+    // crPage.ts#_onFrameRequestedNavigation.
+    session.on('Page.frameRequestedNavigation', (params) {
+      if (params['disposition'] == 'currentTab') {
+        frameManager
+            .frame(params['frameId'] as String)
+            ?.onNavigationRequested();
+      }
     });
     session.on('Page.navigatedWithinDocument', (params) {
       frameManager.frameNavigatedWithinDocument(
@@ -506,36 +521,6 @@ class CrPage extends EventEmitter
   }
 
   @override
-  Future<void> gotoFrame(CoreFrame frame, String url,
-      {WaitUntilState? waitUntil, Duration? timeout, String? referer}) async {
-    final loaded = frame.waitForNavigation(
-        waitUntil: waitUntil,
-        timeout: timeout ?? timeoutSettings.navigationTimeoutOrNull());
-    loaded.catchError((_) {});
-    // raceNavigation of main, plus: no loaderId is a same-document
-    // navigation (an anchor), which never fires another load; and the
-    // referer goes out as given, also to another origin (crPage.ts).
-    final urlBefore = frame.url;
-    final navigated = session.send('Page.navigate', {
-      'url': url,
-      'frameId': frame.id,
-      if (referer != null) 'referrer': referer,
-      if (referer != null) 'referrerPolicy': 'unsafeUrl',
-    }).then((dynamic result) async {
-      if (result['errorText'] != null) {
-        throw PlaywrightException(
-            'Navigation to $url failed: ${result['errorText']}');
-      }
-      if (result['loaderId'] == null) {
-        await frame.settleSameDocument(urlBefore);
-        return;
-      }
-      await loaded;
-    });
-    await Future.any<void>([navigated, loaded.then((_) => navigated)]);
-  }
-
-  @override
   Future<CoreFrame?> contentFrame(CoreJSHandle handle) async {
     if (handle is! CrJSHandle) return null;
     final info =
@@ -545,77 +530,40 @@ class CrPage extends EventEmitter
     return frameManager.frame(frameId);
   }
 
-  @override
-  Future<void> waitForLoadState(
-      {WaitUntilState state = WaitUntilState.load, Duration? timeout}) async {
-    final frame = await frameManager.waitForMainFrame();
-    await frame.waitForLoadState(state, timeout: timeout);
-  }
+  // ------------------------------------------------------------ navigation
 
+  /// crPage.ts#_navigate: the referer goes out as given, also to another
+  /// origin; no loaderId is a same-document navigation (an anchor).
   @override
-  Future<void> waitForNavigation(
-      {WaitUntilState? waitUntil, Duration? timeout}) async {
-    await mainFrame.waitForNavigation(waitUntil: waitUntil, timeout: timeout);
-  }
-
-  @override
-  Future<void> goto(String url,
-      {WaitUntilState? waitUntil, Duration? timeout, String? referer}) async {
-    final frame = await frameManager.waitForMainFrame();
-    final loaded = frame.waitForNavigation(
-        waitUntil: waitUntil,
-        timeout: timeout ?? timeoutSettings.navigationTimeoutOrNull());
-    // Keep the waiter's timeout handled even while Page.navigate stalls on a
-    // slow server; the awaited rethrow below still surfaces it.
-    loaded.catchError((_) {});
-    final urlBefore = frame.url;
-    final navigated = session.send('Page.navigate', {
+  Future<String?> navigateFrame(
+      CoreFrame frame, String url, String? referer) async {
+    final result = await session.send('Page.navigate', {
       'url': url,
+      'frameId': frame.id,
       if (referer != null) 'referrer': referer,
       if (referer != null) 'referrerPolicy': 'unsafeUrl',
-    }).then((dynamic result) async {
-      if (result['errorText'] != null) {
-        throw PlaywrightException(
-            'Navigation to $url failed: ${result['errorText']}');
-      }
-      if (result['loaderId'] == null) {
-        await frame.settleSameDocument(urlBefore);
-        return;
-      }
-      await loaded;
     });
-    await Future.any<void>([navigated, loaded.then((_) => navigated)]);
+    final loaderId = result['loaderId'] as String?;
+    final errorText = result['errorText'] as String?;
+    if (errorText != null) {
+      throw NavigationAbortedException(loaderId, '$errorText at $url');
+    }
+    return loaderId;
   }
 
   @override
-  Future<void> reload({WaitUntilState? waitUntil}) async {
-    final frame = await frameManager.waitForMainFrame();
-    final loaded = frame.waitForNavigation(
-        waitUntil: waitUntil,
-        timeout: timeoutSettings.navigationTimeoutOrNull());
+  Future<void> reloadPage() async {
     await session.send('Page.reload');
-    await loaded;
   }
 
   @override
-  Future<bool> goBack({WaitUntilState? waitUntil}) => _goHistory(-1, waitUntil);
-
-  @override
-  Future<bool> goForward({WaitUntilState? waitUntil}) =>
-      _goHistory(1, waitUntil);
-
-  Future<bool> _goHistory(int delta, WaitUntilState? waitUntil) async {
+  Future<bool> navigateHistory(int delta) async {
     final history = await session.send('Page.getNavigationHistory');
     final entries = history['entries'] as List;
     final targetIndex = (history['currentIndex'] as int) + delta;
     if (targetIndex < 0 || targetIndex >= entries.length) return false;
     final entry = entries[targetIndex] as Map<String, dynamic>;
-    final frame = await frameManager.waitForMainFrame();
-    final loaded = frame.waitForNavigation(
-        waitUntil: waitUntil,
-        timeout: timeoutSettings.navigationTimeoutOrNull());
     await session.send('Page.navigateToHistoryEntry', {'entryId': entry['id']});
-    await loaded;
     return true;
   }
 

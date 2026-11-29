@@ -315,7 +315,7 @@ void main() {
       final page = await context.newPage();
       final crashed = page.onCrash.first;
       // The navigation never completes: the renderer dies serving it.
-      unawaited(page.goto('chrome://crash').catchError((Object _) {}));
+      unawaited(page.goto('chrome://crash').catchError((Object _) => null));
       // Generous on purpose. This test launches its own browser while the
       // three engine groups are still busy, and a loaded machine has made
       // the whole thing miss a 20s budget before.
