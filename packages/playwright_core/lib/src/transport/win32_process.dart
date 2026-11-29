@@ -37,15 +37,15 @@ class Win32Process {
   /// Whether the process is still running.
   bool get isAlive => !_released && _stillActive();
 
-  bool _stillActive() {
-    final code = calloc<DWORD>();
-    try {
-      if (GetExitCodeProcess(processHandle, code) == 0) return false;
-      return code.value == 259; // STILL_ACTIVE
-    } finally {
-      calloc.free(code);
-    }
-  }
+  /// Whether the process object is still unsignaled, i.e. not fully gone.
+  ///
+  /// Not `GetExitCodeProcess`: `TerminateProcess` sets the exit code the
+  /// moment it is called, while the process can stay alive for seconds more
+  /// — a thread stuck in a driver call (a crashed GPU process, say) holds the
+  /// teardown — and keeps every handle it has open, its profile lock among
+  /// them. The object is signaled only after the handle table is gone.
+  bool _stillActive() =>
+      WaitForSingleObject(processHandle, 0) == WAIT_EVENT.WAIT_TIMEOUT;
 
   /// Closes our end of the command pipe (the child's fd 3), so the browser
   /// reads end-of-file after whatever was already written to it — which is
