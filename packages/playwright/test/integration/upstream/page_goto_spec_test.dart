@@ -395,10 +395,7 @@ void main() {
     test('should work with lazy loading iframes', () async {
       await page().goto('${t.server.PREFIX}/frames/lazy-frame.html');
       expect(page().frames().length, 2);
-    },
-        skip: t.isWebKit
-            ? 'fixme(porte): no WebKit o iframe lazy nao aparece em page.frames()'
-            : null);
+    });
 
     test('should report raw buffer for main resource', () {},
         skip: _noResponse);

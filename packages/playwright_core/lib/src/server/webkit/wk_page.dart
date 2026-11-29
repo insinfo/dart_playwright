@@ -90,6 +90,13 @@ class WkPage extends EventEmitter
       frameManager.frameNavigatedWithinDocument(
           params['frameId'] as String, params['url'] as String);
     });
+    // wkPage.ts#_onFrameAttached: a frame exists from the moment it is
+    // attached, before it navigates anywhere (a lazy iframe out of view
+    // never does until scrolled to).
+    session.on('Page.frameAttached', (params) {
+      frameManager.frameAttached(
+          params['frameId'] as String, params['parentFrameId'] as String?);
+    });
     session.on('Page.frameDetached', (params) {
       final frameId = params['frameId'] as String;
       _contexts.frameDetached(frameId);
