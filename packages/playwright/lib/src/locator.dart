@@ -1602,13 +1602,15 @@ class LocatorImpl extends Locator {
           {Map<String, dynamic>? eventInit,
           Duration? timeout,
           bool strict = true}) =>
-      _call('dispatchEvent', {'selector': _selector.description, 'type': type},
-          () async {
-        final init = jsonEncode(eventInit ?? const <String, dynamic>{});
-        await _run('''
+      _call(
+          'dispatchEvent',
+          {'selector': _selector.description, 'type': type},
+          // eventInit is serialized like an evaluation argument, so a
+          // handle in it (a DataTransfer) arrives as the object.
+          () => withArgument(
+              eventInit ?? const <String, dynamic>{}, (init) => _run('''
         window.__pwDart.dispatchEvent(el, ${jsonEncode(type)}, $init);
-      ''', timeout: timeout, strict: strict);
-      });
+      ''', timeout: timeout, strict: strict)));
 
   // ----------------------------------------------------------------- state
 
@@ -1831,29 +1833,29 @@ class LocatorImpl extends Locator {
   @override
   Future<dynamic> evaluate(String expression,
           {Object? arg, Duration? timeout, bool strict = true}) =>
-      _run('return ($expression)(el, ${_argJs(arg)});',
-          timeout: timeout, strict: strict);
+      withArgument(
+          arg,
+          (argJs) => _run('return ($expression)(el, $argJs);',
+              timeout: timeout, strict: strict));
 
   @override
-  Future<dynamic> evaluateAll(String expression, {Object? arg}) async {
-    final ({CoreFrame frame, List<Map<String, dynamic>> parts}) resolved;
-    try {
-      resolved = await _resolveFrames(false);
-    } on _NotResolved {
-      // No frame, no elements: the function still runs, on an empty array.
-      return _unwrapGuard(await _frame.coreFrame.evaluateInjected(
-          '() => window.__pwDart.guard(() => ($expression)([], ${_argJs(arg)}))'));
-    }
-    final result = await resolved.frame
-        .evaluateInjected('() => window.__pwDart.guard(() => ($expression)('
-            'window.__pwDart.queryAll(${jsonEncode(resolved.parts)}), '
-            '${_argJs(arg)}))');
-    return _unwrapGuard(result);
-  }
-
-  /// The JS literal for an evaluation argument: JSON, or `undefined`.
-  static String _argJs(Object? arg) =>
-      arg == null ? 'undefined' : jsonEncode(arg);
+  Future<dynamic> evaluateAll(String expression, {Object? arg}) =>
+      withArgument(arg, (argJs) async {
+        final ({CoreFrame frame, List<Map<String, dynamic>> parts}) resolved;
+        try {
+          resolved = await _resolveFrames(false);
+        } on _NotResolved {
+          // No frame, no elements: the function still runs, on an empty
+          // array.
+          return _unwrapGuard(await _frame.coreFrame.evaluateInjected(
+              '() => window.__pwDart.guard(() => ($expression)([], $argJs))'));
+        }
+        final result = await resolved.frame
+            .evaluateInjected('() => window.__pwDart.guard(() => ($expression)('
+                'window.__pwDart.queryAll(${jsonEncode(resolved.parts)}), '
+                '$argJs))');
+        return _unwrapGuard(result);
+      });
 
   @override
   Future<JSHandle> evaluateHandle(String expression,

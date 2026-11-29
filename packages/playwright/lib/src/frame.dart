@@ -1,14 +1,15 @@
+import 'dart:async' as async;
 import 'dart:convert';
 import 'dart:io';
 
 import 'package:playwright_core/src/server/evaluation_serializer.dart'
-    show evaluateSerialized;
+    show evaluateSerialized, kEvaluationSerializerSource;
 import 'package:playwright_core/src/server/core_element_handle.dart';
 import 'package:playwright_core/src/server/core_js_handle.dart';
 import 'package:playwright_core/src/server/core_page.dart';
 import 'package:playwright_core/src/server/selectors.dart';
 import 'package:playwright_protocol/playwright_protocol.dart'
-    show PlaywrightException;
+    show PlaywrightException, TimeoutException;
 
 import 'element_handle.dart';
 import 'js_handle.dart';
@@ -243,13 +244,6 @@ abstract class Frame with LocatorFactory {
   Future<bool> isChecked(String selector, {Duration? timeout});
 }
 
-/// The call [Frame.evaluate] sends: a function gets [arg], anything else is
-/// evaluated as is.
-String _evaluationWithArg(String expression, Object? arg) {
-  if (arg == null || !isFunctionExpression(expression)) return expression;
-  return '() => ($expression)(${jsonEncode(arg)})';
-}
-
 class FrameImpl extends Frame {
   final CoreFrame _coreFrame;
   final Page _page;
@@ -453,9 +447,16 @@ class FrameImpl extends Frame {
   // ------------------------------------------------------------ evaluation
 
   @override
-  Future<dynamic> evaluate(String expression, {Object? arg}) =>
-      evaluateSerialized(
-          _coreFrame.evaluate, _evaluationWithArg(expression, arg));
+  Future<dynamic> evaluate(String expression, {Object? arg}) async {
+    // A string that is not a function ignores the argument, as upstream's.
+    if (arg == null || !isFunctionExpression(expression)) {
+      return evaluateSerialized(_coreFrame.evaluate, expression);
+    }
+    return withArgument(
+        arg,
+        (argJs) => evaluateSerialized(
+            _coreFrame.evaluate, '() => ($expression)($argJs)'));
+  }
 
   @override
   Future<ElementHandle?> querySelector(String selector) async {
@@ -484,9 +485,7 @@ class FrameImpl extends Frame {
   @override
   Future<dynamic> evalOnSelectorAll(String selector, String expression,
           {Object? arg}) =>
-      locator(selector).evaluateAll(arg == null
-          ? expression
-          : '(elements) => ($expression)(elements, ${jsonEncode(arg)})');
+      locator(selector).evaluateAll(expression, arg: arg);
 
   @override
   Future<void> dispatchEvent(String selector, String type,
@@ -514,7 +513,8 @@ class FrameImpl extends Frame {
             typeof value === 'function';
         if (!isObject && slots)
           slots.delete($literal);
-        return isObject ? { object: true } : { object: false, value };
+        return isObject ? { object: true } :
+            { object: false, value: ($kEvaluationSerializerSource)(value) };
       }
     ''');
     if (probe is Map && probe['object'] != true) {
@@ -538,12 +538,14 @@ class FrameImpl extends Frame {
     // getters are implemented on top of it. The value is parked first, so a
     // primitive result still produces a handle.
     final key = newSlotKey();
-    final value = isFunctionExpression(expression)
-        ? '($expression)(${arg == null ? '' : jsonEncode(arg)})'
-        : '($expression)';
-    await _coreFrame.evaluateInjected('async () => { '
-        '(globalThis.__pwDartSlots ||= new Map())'
-        '.set(${jsonEncode(key)}, await $value); }');
+    await withArgument(arg, (argJs) {
+      final value = isFunctionExpression(expression)
+          ? '($expression)(${arg == null ? '' : argJs})'
+          : '($expression)';
+      return _coreFrame.evaluateInjected('async () => { '
+          '(globalThis.__pwDartSlots ||= new Map())'
+          '.set(${jsonEncode(key)}, await $value); }');
+    });
     return takeSlotHandle(key);
   }
 

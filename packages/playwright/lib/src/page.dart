@@ -257,8 +257,18 @@ abstract class Page {
 
   /// Evaluate JavaScript expression in the page.
   ///
-  /// When [expression] is a function, [arg] is passed to it, encoded as
-  /// JSON — so it carries what `jsonEncode` carries, and no handles.
+  /// When [expression] is a function, [arg] is passed to it, serialized as
+  /// upstream serializes it: `null` is JavaScript's `null` and [undefined]
+  /// its `undefined`; NaN, the infinities and -0 survive; [DateTime], [Uri],
+  /// [RegExp], [BigInt] and the `dart:typed_data` lists arrive as `Date`,
+  /// `URL`, `RegExp`, `bigint` and typed arrays; lists and maps keep shared
+  /// and cyclic references; a [JSHandle] anywhere inside arrives as the
+  /// object it points at. Leaving [arg] out (or passing null) calls the
+  /// function with `undefined`.
+  ///
+  /// The result comes back the same way: `undefined` and `null` as `null`, a
+  /// returned `Error` as [EvaluatedJsError], a value that cannot be
+  /// serialized (a function) as `null`.
   Future<dynamic> evaluate(String expression, {Object? arg});
 
   /// Evaluate JavaScript expression and return a handle.

@@ -1,20 +1,20 @@
 // Porte de tests/page/page-evaluate.spec.ts.
 //
-// O argumento do `Page.evaluate` do porte vai como JSON: os testes cujo
-// assunto e transferir NaN, -0, typed arrays, datas ou handles ficam como
-// `API ausente`. `undefined` volta como `null`; um `Error` volta como
-// `EvaluatedJsError`; data, URL e RegExp como DateTime, Uri e RegExp.
+// O argumento vai pelo serializador do upstream: `null` e o null do JS e a
+// constante `undefined` o undefined; NaN, -0, Infinity, DateTime, Uri,
+// RegExp, BigInt, typed data e handles chegam como tais. Na volta
+// `undefined` vira `null`; um `Error` vira `EvaluatedJsError`.
+//
+// Removidos por nao terem equivalente em Dart: 'should work with function
+// shorthands' (o assunto e o `String(fn)` de um metodo abreviado; no porte a
+// funcao ja e texto) e 'should throw when passed more than one parameter'
+// (a assinatura tipada so aceita um `arg`).
+import 'dart:typed_data';
+
 import 'package:playwright/playwright.dart';
-import 'package:playwright_core/src/server/evaluation_serializer.dart'
-    show EvaluatedJsError;
 import 'package:test/test.dart';
 
 import 'page_specs_server.dart';
-
-const _noArg = 'API ausente: argumento nao-JSON em Page.evaluate '
-    '(NaN, -0, Infinity, undefined, Date, RegExp, Map, typed array, handle)';
-const _ffThrown = 'fixme(porte): Juggler devolve exceptionDetails vazio para '
-    'um valor primitivo lancado';
 
 void main() {
   pageSpecs('page-evaluate.spec.ts', (t) {
@@ -110,25 +110,114 @@ void main() {
           {'data': 'data', 'toJSON': <String, dynamic>{}});
     });
 
-    for (final name in [
-      'should transfer NaN',
-      'should transfer -0',
-      'should transfer Infinity',
-      'should transfer -Infinity',
-      'should roundtrip unserializable values',
-      'should roundtrip promise to value',
-      'should roundtrip promise to unserializable values',
-      'should transfer typed arrays',
-    ]) {
-      test(name, () {}, skip: _noArg);
-    }
+    test('should transfer NaN', () async {
+      final result = await page().evaluate('(a) => a', arg: double.nan);
+      expect((result as double).isNaN, true);
+    });
+
+    test('should transfer -0', () async {
+      final result = await page().evaluate('(a) => a', arg: -0.0) as double;
+      expect(result == 0 && result.isNegative, true);
+    });
+
+    test('should transfer Infinity', () async {
+      expect(await page().evaluate('(a) => a', arg: double.infinity),
+          double.infinity);
+    });
+
+    test('should transfer -Infinity', () async {
+      expect(await page().evaluate('(a) => a', arg: double.negativeInfinity),
+          double.negativeInfinity);
+    });
+
+    Matcher isNegativeZero() =>
+        predicate<Object?>((v) => v is double && v == 0 && v.isNegative, '-0');
+
+    test('should roundtrip unserializable values', () async {
+      final value = {
+        'infinity': double.infinity,
+        'nInfinity': double.negativeInfinity,
+        'nZero': -0.0,
+        'nan': double.nan,
+      };
+      final result =
+          await page().evaluate('(value) => value', arg: value) as Map;
+      expect(result['infinity'], double.infinity);
+      expect(result['nInfinity'], double.negativeInfinity);
+      expect(result['nZero'], isNegativeZero());
+      expect((result['nan'] as double).isNaN, true);
+    });
+
+    test('should roundtrip promise to value', () async {
+      // `arg: null` e "sem argumento": chega undefined, que tambem volta null.
+      expect(
+          await page().evaluate('(value) => Promise.resolve(value)', arg: null),
+          isNull);
+      expect(
+          await page().evaluate('(value) => Promise.resolve(value)',
+              arg: double.infinity),
+          double.infinity);
+      expect(
+          await page().evaluate('(value) => Promise.resolve(value)', arg: -0.0),
+          isNegativeZero());
+      expect(
+          await page()
+              .evaluate('(value) => Promise.resolve(value)', arg: undefined),
+          isNull);
+    });
+
+    test('should roundtrip promise to unserializable values', () async {
+      final value = {
+        'infinity': double.infinity,
+        'nInfinity': double.negativeInfinity,
+        'nZero': -0.0,
+        'nan': double.nan,
+      };
+      final result = await page()
+          .evaluate('(value) => Promise.resolve(value)', arg: value) as Map;
+      expect(result['infinity'], double.infinity);
+      expect(result['nInfinity'], double.negativeInfinity);
+      expect(result['nZero'], isNegativeZero());
+      expect((result['nan'] as double).isNaN, true);
+    });
+
+    test('should transfer typed arrays', () async {
+      final testCases = <(TypedData, Matcher)>[
+        (Int8List.fromList([1, 2, 3]), isA<Int8List>()),
+        (Uint8List.fromList([1, 2, 3]), isA<Uint8List>()),
+        (Uint8ClampedList.fromList([1, 2, 3]), isA<Uint8ClampedList>()),
+        (Int16List.fromList([1, 2, 3]), isA<Int16List>()),
+        (Uint16List.fromList([1, 2, 3]), isA<Uint16List>()),
+        (Int32List.fromList([1, 2, 3]), isA<Int32List>()),
+        (Uint32List.fromList([1, 2, 3]), isA<Uint32List>()),
+        (Float32List.fromList([1.1, 2.2, 3.3]), isA<Float32List>()),
+        (Float64List.fromList([1.1, 2.2, 3.3]), isA<Float64List>()),
+        (Int64List.fromList([1, 2, 3]), isA<Int64List>()),
+        (Uint64List.fromList([1, 2, 3]), isA<Uint64List>()),
+      ];
+      for (final (typedArray, type) in testCases) {
+        final result = await page().evaluate('(a) => a', arg: typedArray);
+        expect(result, type);
+        expect(result, typedArray);
+      }
+    });
 
     test('should transfer bigint', () async {
       expect(await page().evaluate('() => 42n'), BigInt.from(42));
-      // A metade com argumento (`a => a, 17n`) nao tem como ser portada.
+      expect(await page().evaluate('(a) => a', arg: BigInt.from(17)),
+          BigInt.from(17));
     });
 
-    test('should transfer maps as empty objects', () {}, skip: _noArg);
+    test('should transfer maps as empty objects', () async {
+      // O `Map` do JS e, no Dart, um mapa de chaves nao-String (um mapa de
+      // chaves String e o objeto); o upstream o manda como objeto vazio.
+      final result = await page().evaluate(
+          "(a) => a.x.constructor.name + ' ' + JSON.stringify(a.x)",
+          arg: {
+            'x': {1: 2}
+          });
+      expect(result, 'Object {}');
+    });
 
     test('should modify global environment', () async {
       await page().evaluate('() => window["globalVar"] = 123');
@@ -154,12 +243,6 @@ void main() {
         ]
       });
     });
-
-    for (final name in [
-      'should work with function shorthands',
-    ]) {
-      test(name, () {}, skip: _noArg);
-    }
 
     test('should throw when evaluation triggers reload', () async {
       final error = await errorOf(page().evaluate('''() => {
@@ -203,12 +286,12 @@ void main() {
     test('should support thrown strings as error messages', () async {
       final error = await errorOf(page().evaluate("() => { throw 'qwerty'; }"));
       expect('$error', contains('qwerty'));
-    }, skip: t.isFirefox ? _ffThrown : null);
+    });
 
     test('should support thrown numbers as error messages', () async {
       final error = await errorOf(page().evaluate('() => { throw 100500; }'));
       expect('$error', contains('100500'));
-    }, skip: t.isFirefox ? _ffThrown : null);
+    });
 
     test('should return NaN', () async {
       expect((await page().evaluate('() => NaN') as double).isNaN, true);
@@ -268,13 +351,19 @@ void main() {
       expect(await page().evaluate('() => Promise.resolve(42)'), 42);
     });
 
-    for (final name in [
-      'should throw when passed more than one parameter',
-      'should accept "undefined" as one of multiple parameters',
-      'should properly serialize undefined arguments',
-    ]) {
-      test(name, () {}, skip: _noArg);
-    }
+    test('should accept "undefined" as one of multiple parameters', () async {
+      expect(
+          await page().evaluate(
+              '({ a, b }) => Object.is(a, undefined) && Object.is(b, "foo")',
+              arg: {'a': undefined, 'b': 'foo'}),
+          true);
+    });
+
+    test('should properly serialize undefined arguments', () async {
+      // `{a: undefined}` volta como `{a: null}`: Dart nao tem undefined.
+      expect(await page().evaluate('(x) => ({ a: x })', arg: undefined),
+          {'a': null});
+    });
 
     test('should properly serialize undefined fields', () async {
       // `{a: undefined}` volta como `{a: null}`: Dart nao tem undefined.
@@ -345,21 +434,88 @@ void main() {
       expect(await page().evaluate('() => function() {}'), isNull);
     });
 
-    test('should throw for too deep reference chain', () {},
-        skip:
-            'fixme(porte): o serializador do porte nao limita a profundidade');
-    test('should throw for too deep reference chain 2', () {},
-        skip:
-            'fixme(porte): o serializador do porte nao limita a profundidade');
-
-    for (final name in [
-      'should throw usable message for unserializable shallow function',
-      'should throw usable message for unserializable object one deep function',
-      'should throw usable message for unserializable object nested function',
-      'should throw usable message for unserializable array nested function',
-    ]) {
-      test(name, () {}, skip: _noArg);
+    test('should throw for too deep reference chain', () async {
+      final error = await errorOf(page().evaluate('''(depth) => {
+    const obj = {};
+    let temp = obj;
+    for (let i = 0; i < depth; i++) {
+      temp[i] = {};
+      temp = temp[i];
     }
+    return obj;
+  }''', arg: 1000));
+      expect(
+          '$error',
+          contains(
+              'Cannot serialize result: object reference chain is too long.'));
+    },
+        skip: t.isFirefox
+            ? 'Firefox Juggler -> Playwright serialiser does not throw for '
+                'deep references.'
+            : null);
+
+    test('should throw for too deep reference chain 2', () async {
+      final error = await errorOf(page().evaluate('''(depth) => {
+    let node = {};
+    for (let i = 0; i < depth; i++)
+      node = { child: node };
+    return node;
+  }''', arg: 200));
+      expect(
+          '$error',
+          contains(
+              'Cannot serialize result: object reference chain is too long.'));
+    }, skip: t.isChromium ? null : 'this is a chromium-only limitation');
+
+    // O upstream imprime a funcao JS (`() => {}`); aqui e a closure do Dart.
+    void noop() {}
+
+    test('should throw usable message for unserializable shallow function',
+        () async {
+      final error = await errorOf(page().evaluate('(arg) => arg', arg: noop));
+      expect('$error', contains('Attempting to serialize unexpected value: '));
+    });
+
+    test(
+        'should throw usable message for unserializable object one deep function',
+        () async {
+      final error = await errorOf(
+          page().evaluate('(arg) => arg', arg: {'aProperty': noop}));
+      expect(
+          '$error',
+          contains('Attempting to serialize unexpected value at position '
+              '"aProperty": '));
+    });
+
+    test(
+        'should throw usable message for unserializable object nested function',
+        () async {
+      final error = await errorOf(page().evaluate('(arg) => arg', arg: {
+        'a': {
+          'inner': {'property': noop}
+        }
+      }));
+      expect(
+          '$error',
+          contains('Attempting to serialize unexpected value at position '
+              '"a.inner.property": '));
+    });
+
+    test('should throw usable message for unserializable array nested function',
+        () async {
+      final error = await errorOf(page().evaluate('(arg) => arg', arg: {
+        'a': {
+          'inner': [
+            'firstValue',
+            {'property': noop}
+          ]
+        }
+      }));
+      expect(
+          '$error',
+          contains('Attempting to serialize unexpected value at position '
+              '"a.inner[1].property": '));
+    });
 
     test('should alias Window, Document and Node', () async {
       expect(await page().evaluate('[window, document, document.body]'),
@@ -387,9 +543,23 @@ void main() {
       expect(await page().evaluate('2 + 5;\n// do some math!'), 7);
     });
 
-    test('should accept element handle as an argument', () {}, skip: _noArg);
-    test('should throw if underlying element was disposed', () {},
-        skip: _noArg);
+    test('should accept element handle as an argument', () async {
+      await page().setContent('<section>42</section>');
+      final element = await page().querySelector('section');
+      expect(await page().evaluate('(e) => e.textContent', arg: element), '42');
+    });
+
+    test('should throw if underlying element was disposed', () async {
+      await page().setContent('<section>39</section>');
+      final element = await page().querySelector('section');
+      expect(element, isNotNull);
+      await element!.dispose();
+      final error =
+          await errorOf(page().evaluate('(e) => e.textContent', arg: element));
+      // O upstream acusa o guid que o protocolo ja esqueceu; aqui nao ha
+      // protocolo, e o erro e o do proprio handle.
+      expect('$error', contains('JSHandle is disposed'));
+    });
 
     test('should simulate a user gesture', () async {
       expect(await page().evaluate('''() => {
@@ -543,7 +713,16 @@ void main() {
       expect(error.stack, contains('innerFunction'));
     });
 
-    test('should pass exception argument', () {}, skip: _noArg);
+    test('should pass exception argument', () async {
+      EvaluatedJsError innerFunction() => EvaluatedJsError(
+          'foobar', 'error message', StackTrace.current.toString());
+      final received = await page().evaluate(
+          '(e) => ({ message: e.message, name: e.name, stack: e.stack })',
+          arg: innerFunction()) as Map;
+      expect(received['message'], 'error message');
+      expect(received['name'], 'foobar');
+      expect(received['stack'], contains('innerFunction'));
+    });
 
     test('should evaluate date', () async {
       final result = await page()
@@ -551,8 +730,22 @@ void main() {
       expect(result, {'date': DateTime.parse('2020-05-27T01:31:38.506Z')});
     });
 
-    test('should roundtrip date', () {}, skip: _noArg);
-    test('should roundtrip regex', () {}, skip: _noArg);
+    test('should roundtrip date', () async {
+      final date = DateTime.parse('2020-05-27T01:31:38.506Z');
+      final result = await page().evaluate('(date) => date', arg: date);
+      expect(result, date);
+    });
+
+    test('should roundtrip regex', () async {
+      final regex = RegExp('hello', caseSensitive: false, multiLine: true);
+      final result =
+          await page().evaluate('(regex) => regex', arg: regex) as RegExp;
+      expect(result.pattern, regex.pattern);
+      expect(result.isCaseSensitive, false);
+      expect(result.isMultiLine, true);
+      expect(await page().evaluate('(regex) => regex.toString()', arg: regex),
+          '/hello/im');
+    });
 
     test('should evaluate url', () async {
       final result = await page()
@@ -560,7 +753,11 @@ void main() {
       expect(result, {'url': Uri.parse('https://example.com/')});
     });
 
-    test('should roundtrip url', () {}, skip: _noArg);
+    test('should roundtrip url', () async {
+      final url = Uri.parse('https://example.com');
+      final result = await page().evaluate('(url) => url', arg: url);
+      expect('$result', 'https://example.com/');
+    });
 
     test('should not use toJSON when evaluating', () async {
       final result = await page()

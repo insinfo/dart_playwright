@@ -290,9 +290,7 @@ class ElementHandleImpl extends JSHandleImpl implements ElementHandle {
   @override
   Future<dynamic> evalOnSelectorAll(String selector, String expression,
           {Object? arg}) async =>
-      (await _inner(selector)).evaluateAll(arg == null
-          ? expression
-          : '(elements) => ($expression)(elements, ${jsonEncode(arg)})');
+      (await _inner(selector)).evaluateAll(expression, arg: arg);
 
   @override
   Future<ElementHandle?> waitForSelector(String selector,

@@ -1,8 +1,18 @@
 import 'dart:convert';
 
 import 'package:playwright_core/src/server/core_js_handle.dart';
+import 'package:playwright_core/src/server/core_page.dart'
+    show isFunctionExpression;
 import 'package:playwright_core/src/server/evaluation_serializer.dart'
-    show kEvaluationSerializerSource, parseEvaluationResult;
+    show
+        argumentExpression,
+        isReferenceChainTooLong,
+        kEvaluationSerializerSource,
+        kReferenceChainTooLong,
+        parseEvaluationResult,
+        serializeArgument,
+        wrapForSerialization,
+        undefined;
 import 'package:playwright_protocol/playwright_protocol.dart'
     show PlaywrightException;
 
@@ -13,9 +23,9 @@ import 'frame.dart';
 abstract class JSHandle {
   /// Evaluates the expression using this handle as an argument.
   ///
-  /// [arg], when given, is the function's second argument. It travels as
-  /// JSON, so it carries what `jsonEncode` carries; handles cannot be passed
-  /// this way.
+  /// [arg], when given, is the function's second argument, serialized as
+  /// [Page.evaluate] serializes it: handles inside it arrive as the objects
+  /// they point at.
   Future<dynamic> evaluate(String expression, {Object? arg});
 
   /// Like [evaluate], but returns a handle to the result instead of its
@@ -44,10 +54,106 @@ abstract class JSHandle {
   Future<void> dispose();
 }
 
-/// The `(handle) => fn(handle, arg)` wrapper [JSHandle.evaluate] sends.
-String handleCallExpression(String expression, Object? arg) => arg == null
-    ? expression
-    : '(handle) => ($expression)(handle, ${jsonEncode(arg)})';
+/// An evaluation argument turned into a JS expression, see
+/// [prepareArgument].
+class PreparedArgument {
+  /// A JS expression that evaluates to the argument in the page.
+  final String js;
+
+  final Future<void> Function()? _release;
+
+  const PreparedArgument._(this.js, [this._release]);
+
+  /// Forgets the handles parked for [js]. Never throws.
+  Future<void> release() async {
+    await _release?.call().catchError((Object _) {});
+  }
+}
+
+/// Reads the object parked under a key, failing as upstream does when the
+/// evaluation runs in another context than the handle's (the slot lives on
+/// the handle context's global object).
+const String _kSlotReadJs = '((key) => { '
+    'const slots = globalThis.__pwDartSlots; '
+    'if (!slots || !slots.has(key)) '
+    "throw new Error('JSHandles can be evaluated only in the context they "
+    "were created!'); "
+    'return slots.get(key); })';
+
+/// Port of the client's `serializeArgument` (jsHandle.ts): turns [arg] into a
+/// JS expression for the page, see [serializeArgument] for what each Dart
+/// value becomes.
+///
+/// A [JSHandle] anywhere inside [arg] arrives as the object it points at.
+/// Upstream ships handles next to the serialized value; the engines here
+/// only evaluate source, so each object is first parked on its own
+/// context's global under a fresh key and the expression reads it back from
+/// there. Reading does not consume the slot (an action retries its
+/// evaluation); [PreparedArgument.release] does. A null [arg] is no
+/// argument: the expression is `undefined`.
+Future<PreparedArgument> prepareArgument(Object? arg) async {
+  if (arg == null) return const PreparedArgument._('undefined');
+  final handles = <JSHandleImpl>[];
+  final serialized = serializeArgument(arg, handleSerializer: (value) {
+    if (value is PrimitiveJSHandle) return value._serialized;
+    if (value is! JSHandleImpl) return null;
+    var index = handles.indexWhere((handle) => identical(handle, value));
+    if (index < 0) {
+      if (value._disposed) throw PlaywrightException('JSHandle is disposed!');
+      handles.add(value);
+      index = handles.length - 1;
+    }
+    return {'h': index};
+  });
+  if (handles.isEmpty) {
+    return PreparedArgument._(argumentExpression(serialized));
+  }
+  final keys = [for (final _ in handles) FrameImpl.newSlotKey()];
+  Future<void> release() => Future.wait([
+        for (var i = 0; i < handles.length; i++)
+          handles[i]
+              ._coreHandle
+              .evaluate('() => { globalThis.__pwDartSlots?.delete('
+                  '${jsonEncode(keys[i])}); }')
+              .catchError((Object _) => null),
+      ]);
+  try {
+    await Future.wait([
+      for (var i = 0; i < handles.length; i++)
+        handles[i]._coreHandle.evaluate('(object) => { '
+            '(globalThis.__pwDartSlots ||= new Map())'
+            '.set(${jsonEncode(keys[i])}, object); }'),
+    ]);
+  } catch (_) {
+    await release();
+    rethrow;
+  }
+  final reads = [for (final key in keys) '$_kSlotReadJs(${jsonEncode(key)})'];
+  return PreparedArgument._(argumentExpression(serialized, reads), release);
+}
+
+/// Runs [body] with [arg] prepared, releasing it afterwards.
+Future<T> withArgument<T>(
+    Object? arg, Future<T> Function(String argJs) body) async {
+  final prepared = await prepareArgument(arg);
+  try {
+    return await body(prepared.js);
+  } finally {
+    await prepared.release();
+  }
+}
+
+/// Maps the engines' "too deep to hand back" refusals to upstream's message.
+Future<T> _mapSerializationErrors<T>(Future<T> evaluation) async {
+  try {
+    return await evaluation;
+  } catch (error) {
+    if (isReferenceChainTooLong(error)) {
+      throw PlaywrightException(kReferenceChainTooLong);
+    }
+    rethrow;
+  }
+}
 
 class JSHandleImpl implements JSHandle {
   final CoreJSHandle _coreHandle;
@@ -115,9 +221,29 @@ class JSHandleImpl implements JSHandle {
     return String(o);
   }''';
 
+  void _checkNotDisposed() {
+    if (_disposed) throw PlaywrightException('JSHandle is disposed!');
+  }
+
+  /// The call [evaluate] and [evaluateHandle] make with the handle in
+  /// `handle` and the argument expression [argJs].
+  static String _callOn(String expression, String argJs) =>
+      isFunctionExpression(expression)
+          ? '($expression)(handle, $argJs)'
+          : '($expression)';
+
   @override
-  Future<dynamic> evaluate(String expression, {Object? arg}) =>
-      _coreHandle.evaluate(handleCallExpression(expression, arg));
+  Future<dynamic> evaluate(String expression, {Object? arg}) async {
+    _checkNotDisposed();
+    return withArgument(arg, (argJs) async {
+      // Through the serializer, as upstream's utility script does: NaN, -0,
+      // dates, cycles and the like come back as such.
+      final serialized = await _mapSerializationErrors(_coreHandle.evaluate(
+          '(handle) => '
+          '${wrapForSerialization(_callOn(expression, argJs))}'));
+      return parseEvaluationResult(serialized);
+    });
+  }
 
   /// The result is parked in the page under a fresh key by an evaluation on
   /// this handle, then fetched as a handle from the frame's context.
@@ -127,6 +253,7 @@ class JSHandleImpl implements JSHandle {
   /// the two are chained through the page.
   @override
   Future<JSHandle> evaluateHandle(String expression, {Object? arg}) async {
+    _checkNotDisposed();
     final frame = handleFrame;
     if (frame == null) {
       throw PlaywrightException(
@@ -134,12 +261,11 @@ class JSHandleImpl implements JSHandle {
           'handle was not created from one');
     }
     final key = FrameImpl.newSlotKey();
-    final call = arg == null
-        ? '($expression)(handle)'
-        : '($expression)(handle, ${jsonEncode(arg)})';
-    await _coreHandle.evaluate('async (handle) => { '
-        '(globalThis.__pwDartSlots ||= new Map())'
-        '.set(${jsonEncode(key)}, await $call); }');
+    await withArgument(
+        arg,
+        (argJs) => _coreHandle.evaluate('async (handle) => { '
+            '(globalThis.__pwDartSlots ||= new Map())'
+            '.set(${jsonEncode(key)}, await ${_callOn(expression, argJs)}); }'));
     return frame.takeSlotHandle(key);
   }
 
@@ -177,26 +303,31 @@ class JSHandleImpl implements JSHandle {
 /// Upstream's handles can point at primitives because its protocol keeps
 /// their value next to the (absent) object id. The engines here only make
 /// handles for objects, so a primitive result is carried by value, which is
-/// all a primitive is.
+/// all a primitive is: it is kept serialized, so that NaN, -0, `undefined`
+/// or a bigint go back into the page unchanged when the handle is passed as
+/// an argument.
 class PrimitiveJSHandle implements JSHandle {
-  final Object? _value;
+  /// The value, as the in-page serializer wrote it.
+  final Object? _serialized;
+  final dynamic _value;
   final FrameImpl _frame;
 
-  PrimitiveJSHandle(this._value, this._frame);
+  PrimitiveJSHandle(Object? serialized, this._frame)
+      : _serialized = serialized ?? const {'v': 'undefined'},
+        _value = parseEvaluationResult(serialized);
 
-  String get _literal => jsonEncode(_value);
-
-  String _call(String expression, Object? arg) => arg == null
-      ? '() => ($expression)($_literal)'
-      : '() => ($expression)($_literal, ${jsonEncode(arg)})';
+  /// The handle and the argument, unpacked again in the page.
+  String _call(String expression) => isFunctionExpression(expression)
+      ? '(args) => ($expression)(args[0], args[1])'
+      : expression;
 
   @override
   Future<dynamic> evaluate(String expression, {Object? arg}) =>
-      _frame.coreFrame.evaluate(_call(expression, arg));
+      _frame.evaluate(_call(expression), arg: [this, arg ?? undefined]);
 
   @override
   Future<JSHandle> evaluateHandle(String expression, {Object? arg}) =>
-      _frame.evaluateHandle(_call(expression, arg));
+      _frame.evaluateHandle(_call(expression), arg: [this, arg ?? undefined]);
 
   @override
   Future<dynamic> jsonValue() async => _value;
@@ -217,5 +348,11 @@ class PrimitiveJSHandle implements JSHandle {
   Future<void> dispose() async {}
 
   @override
-  String toString() => 'JSHandle@$_value';
+  String toString() {
+    final serialized = _serialized;
+    if (serialized is Map && serialized['v'] is String) {
+      return 'JSHandle@${serialized['v']}';
+    }
+    return 'JSHandle@$_value';
+  }
 }
