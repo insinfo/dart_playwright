@@ -73,6 +73,16 @@ class WkPage extends EventEmitter
       }
     });
     session.mainFrameId = () => frameManager.mainFrame?.id;
+    // The page moved to another web process: its contexts (and their ids,
+    // which the new process reuses) are gone.
+    session.on('Target.didCommitProvisionalTarget', (_) {
+      for (final frame in frameManager.frames) {
+        final context = _contexts.contextFor(frame.id);
+        if (context is WkExecutionContext) context.markDestroyed();
+      }
+      _contexts.clear();
+      forgetAllExecutionContexts();
+    });
     session.on('Page.frameNavigated', (params) {
       final frame = params['frame'] as Map<String, dynamic>;
       // The document changed: the old context is gone (and never answers what

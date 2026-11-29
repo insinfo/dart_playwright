@@ -1350,6 +1350,12 @@ mixin CorePageFrameEvaluation {
   void forgetExecutionContext(Object contextId) {
     _injectedContexts.remove(contextId);
   }
+
+  /// Forgets every context: a WebKit cross-process navigation moves the page
+  /// to a process whose context ids start over.
+  void forgetAllExecutionContexts() {
+    _injectedContexts.clear();
+  }
 }
 
 /// The accessibility tree and the aria snapshot, shared by the engine pages.

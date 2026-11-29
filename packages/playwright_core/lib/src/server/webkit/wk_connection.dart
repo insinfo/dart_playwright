@@ -270,11 +270,17 @@ class WkPageProxySession extends WkTargetSession {
           return;
         }
         _requestTargets.removeWhere((_, target) => target == destroyed);
+        // The target a cross-process navigation left behind: what was
+        // pending there ran in documents that are gone, which is what the
+        // callers retry on.
+        final leftBehind = targetId != null && destroyed != targetId;
         _rejectPending(
             destroyed,
             response.params?['crashed'] == true
                 ? 'Target crashed'
-                : _closedMessage);
+                : leftBehind
+                    ? 'Inspected target navigated or closed'
+                    : _closedMessage);
       }
       emit(method, response.params);
       return;
