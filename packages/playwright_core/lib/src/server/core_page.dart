@@ -234,6 +234,11 @@ abstract class CorePage extends EventEmitter {
   /// or null when the element is not a frame owner.
   Future<CoreFrame?> contentFrame(CoreJSHandle handle);
 
+  /// The engine id of the frame whose document the node behind [handle]
+  /// belongs to (upstream's `getOwnerFrame`). It may be a frame of another
+  /// page of the context, for a node adopted by a popup's document.
+  Future<String?> ownerFrameId(CoreJSHandle handle) async => null;
+
   /// Evaluates [expression] in [frame]'s context.
   Future<dynamic> evaluateInFrame(CoreFrame frame, String expression);
 

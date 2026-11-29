@@ -136,7 +136,7 @@ void main() {
       await otherFrame.evaluate(addElement('div'));
       await page().evaluate(addElement('div'));
       final eHandle = (await watchdog)!;
-      expect(eHandle.ownerFrame(), page().mainFrame());
+      expect(await eHandle.ownerFrame(), page().mainFrame());
     });
 
     test('should run in specified frame', () async {
@@ -149,7 +149,7 @@ void main() {
       await frame1.evaluate(addElement('div'));
       await frame2.evaluate(addElement('div'));
       final eHandle = (await waitForSelectorPromise)!;
-      expect(eHandle.ownerFrame(), frame2);
+      expect(await eHandle.ownerFrame(), frame2);
     });
 
     test('should throw when frame is detached', () async {
