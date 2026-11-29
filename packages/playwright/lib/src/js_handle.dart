@@ -238,9 +238,9 @@ class JSHandleImpl implements JSHandle {
     return withArgument(arg, (argJs) async {
       // Through the serializer, as upstream's utility script does: NaN, -0,
       // dates, cycles and the like come back as such.
-      final serialized = await _mapSerializationErrors(_coreHandle.evaluate(
-          '(handle) => '
-          '${wrapForSerialization(_callOn(expression, argJs))}'));
+      final serialized =
+          await _mapSerializationErrors(_coreHandle.evaluate('(handle) => '
+              '${wrapForSerialization(_callOn(expression, argJs))}'));
       return parseEvaluationResult(serialized);
     });
   }
