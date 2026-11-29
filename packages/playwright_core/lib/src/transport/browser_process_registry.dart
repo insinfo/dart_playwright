@@ -31,6 +31,16 @@ void killProcessTree(int pid) {
   } catch (_) {}
 }
 
+/// How long a browser that was asked to close gets to exit on its own before
+/// its process tree is killed.
+///
+/// Upstream's `closeOrKill` gives `gracefullyClose` the default Playwright
+/// timeout, 30 seconds. Five was not enough: on a loaded Windows machine a
+/// Chromium whose GPU process crashed (as it does in a service session)
+/// takes 6 to 10 seconds to exit, and killing it mid-shutdown is what loses
+/// the profile writes a persistent context exists to keep.
+const kGracefulExitTimeout = Duration(seconds: 30);
+
 /// Every browser process this Dart process launched, and the signal handlers
 /// that keep one from outliving us.
 ///

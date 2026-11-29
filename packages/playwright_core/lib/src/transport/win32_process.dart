@@ -28,20 +28,32 @@ class Win32Process {
   );
 
   bool _killed = false;
+  bool _released = false;
+  bool _commandPipeClosed = false;
 
   /// Whether [kill] already ran. Handles must not be closed twice.
   bool get isKilled => _killed;
 
   /// Whether the process is still running.
-  bool get isAlive {
-    if (_killed) return false;
-    final code = calloc<DWORD>();
-    try {
-      if (GetExitCodeProcess(processHandle, code) == 0) return false;
-      return code.value == 259; // STILL_ACTIVE
-    } finally {
-      calloc.free(code);
-    }
+  bool get isAlive => !_released && _stillActive();
+
+  /// Whether the process object is still unsignaled, i.e. not fully gone.
+  ///
+  /// Not `GetExitCodeProcess`: `TerminateProcess` sets the exit code the
+  /// moment it is called, while the process can stay alive for seconds more
+  /// — a thread stuck in a driver call (a crashed GPU process, say) holds the
+  /// teardown — and keeps every handle it has open, its profile lock among
+  /// them. The object is signaled only after the handle table is gone.
+  bool _stillActive() =>
+      WaitForSingleObject(processHandle, 0) == WAIT_EVENT.WAIT_TIMEOUT;
+
+  /// Closes our end of the command pipe (the child's fd 3), so the browser
+  /// reads end-of-file after whatever was already written to it — which is
+  /// how it learns that we are gone, as upstream's pipe does.
+  void closeCommandPipe() {
+    if (_commandPipeClosed) return;
+    _commandPipeClosed = true;
+    CloseHandle(jugglerWriteHandle);
   }
 
   /// Lets the browser finish exiting on its own, then reaps whatever is left.
@@ -52,38 +64,67 @@ class Win32Process {
   /// the pipe drops loses exactly the state the profile exists to keep.
   /// After [grace] the tree goes down regardless — a browser that will not
   /// exit is the case that was leaking processes in the first place.
-  Future<void> terminate({Duration grace = const Duration(seconds: 5)}) async {
-    if (_killed) return;
-    final deadline = DateTime.now().add(grace);
-    while (isAlive && DateTime.now().isBefore(deadline)) {
-      await Future<void>.delayed(const Duration(milliseconds: 25));
+  ///
+  /// Returning means the process is gone, killed or not, as upstream's
+  /// `kill()` awaits the actual exit. `TerminateProcess` only starts the
+  /// termination; until it completes the old browser still holds its
+  /// profile (Firefox's `parent.lock`, Chromium's `lockfile`), and a relaunch
+  /// on the same `userDataDir` in that window is refused by the browser.
+  Future<void> terminate({Duration grace = kGracefulExitTimeout}) async {
+    if (!_killed) {
+      await _waitWhileActive(grace);
+      _forceKill();
     }
-    kill();
+    await _waitWhileActive(_exitAfterKillTimeout);
+    _release();
   }
 
+  static const _exitAfterKillTimeout = Duration(seconds: 10);
+
+  Future<void> _waitWhileActive(Duration timeout) async {
+    final deadline = DateTime.now().add(timeout);
+    while (!_released && _stillActive() && DateTime.now().isBefore(deadline)) {
+      await Future<void>.delayed(const Duration(milliseconds: 25));
+    }
+  }
+
+  /// Kills the process tree and releases every handle right away, for the
+  /// paths that cannot wait (a failed launch, an interrupted run).
   void kill() {
+    _forceKill();
+    _release();
+  }
+
+  void _forceKill() {
     // Closing a handle twice is undefined behaviour, and `kill` is reached
     // from both the transport's explicit close and its end-of-pipe handler.
     if (_killed) return;
-    // Read before `_killed` is set: [isAlive] answers false once it is.
-    final alive = isAlive;
     _killed = true;
     BrowserProcessRegistry.unregister(processId);
-    // TerminateProcess reaches only the browser process itself; its renderer
-    // and GPU children stay alive and orphaned. taskkill /T walks the tree,
-    // but only from a parent that is still running -- it finds the children
-    // through the parent -- so it goes first, and it takes the parent down
-    // with them.
-    if (alive) killProcessTree(processId);
-    // Then the parent for certain (taskkill may be missing): the browser's
-    // death breaks the inspector pipe, which is what releases the reader
-    // isolate blocked in ReadFile. Closing that handle while a thread is
-    // still blocked on it never unblocks it, and a stuck isolate keeps the
-    // whole Dart VM from exiting.
-    TerminateProcess(processHandle, 0);
+    // A browser that already exited on its own has nothing left to kill, and
+    // its pid may by now belong to an unrelated process that taskkill /T
+    // would take down with its whole tree.
+    if (_stillActive()) {
+      // TerminateProcess reaches only the browser process itself; its
+      // renderer and GPU children stay alive and orphaned. taskkill /T walks
+      // the tree — while the root is still there to walk it from, so it goes
+      // first, and TerminateProcess is the fallback for the root.
+      killProcessTree(processId);
+      // Kill before closing the read handle: the browser's death breaks the
+      // inspector pipe, which is what releases the reader isolate blocked in
+      // ReadFile. Closing that handle while a thread is still blocked on it
+      // never unblocks it, and a stuck isolate keeps the Dart VM from
+      // exiting.
+      TerminateProcess(processHandle, 0);
+    }
+    closeCommandPipe();
+  }
+
+  void _release() {
+    if (_released) return;
+    _released = true;
     CloseHandle(processHandle);
     CloseHandle(threadHandle);
-    CloseHandle(jugglerWriteHandle);
     CloseHandle(jugglerReadHandle);
   }
 

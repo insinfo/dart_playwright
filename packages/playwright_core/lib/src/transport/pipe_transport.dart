@@ -107,6 +107,9 @@ class PipeTransport implements ConnectionTransport {
   @override
   Future<void> close() async {
     _handleClose('User initiated close');
+    // End-of-file on its command pipe is how the browser learns we are gone,
+    // the way it does upstream when the pipe's other end closes.
+    _process.closeCommandPipe();
     // Awaited here, unlike in the end-of-pipe path: `browser.close()` must
     // not return until the browser has actually gone.
     await _process.terminate();
