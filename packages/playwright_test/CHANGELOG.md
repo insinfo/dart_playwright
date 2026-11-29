@@ -46,6 +46,24 @@ First release on pub.dev.
 - An invalid argument (a `toHaveValues` on a `<select>` without `multiple`)
   fails at once instead of waiting out the whole timeout.
 
+### Snapshots and screenshots
+
+- `expectSnapshot(value).toMatchSnapshot(path)` compares bytes or a string
+  with a reference file, with `.not` and `.soft`. Images (`.png`, `.jpg`,
+  `.webp`) go through a port of upstream's comparator: pixelmatch
+  (`threshold`, default 0.2), `maxDiffPixels`, `maxDiffPixelRatio`, and the
+  `ssim-cie94` comparator; `.txt` is diffed line by line; anything else is
+  compared byte by byte.
+- `toHaveScreenshot(path)` on `LocatorAssertions` and `PageAssertions` waits
+  for two consecutive equal screenshots (animations disabled, caret hidden)
+  and compares the stable one, as upstream's `expectScreenshot` loop does.
+- A missing reference is written and the assertion fails, upstream's default;
+  `PLAYWRIGHT_UPDATE_SNAPSHOTS` / `updateSnapshots:` (`all`, `changed`,
+  `missing`, `none`) change it. Mismatches leave `-actual`, `-expected` and
+  `-diff` images under `outputDir`.
+- `getComparator`, `ImageComparatorOptions` and `ComparatorResult` are
+  exported for direct use.
+
 ### Reports
 
 - `dart run playwright_test:report [options] -- <dart test arguments>` runs
@@ -117,5 +135,5 @@ out, and every one accepts `.not`.
 
 This is a layer over `package:test`, not a runner: `dart test` keeps its CLI,
 its console reporters, its filtering and its parallelism. Video and trace on
-failure, snapshot and screenshot assertions, projects, sharding and UI mode are
-not here; the README says why for each.
+failure, projects, sharding and UI mode are not here; the README says why for
+each.
