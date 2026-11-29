@@ -68,8 +68,14 @@ class WkBrowser extends EventEmitter implements CoreBrowser {
       await session.waitForTarget(timeout: const Duration(seconds: 30));
 
       final page = WkPage(session, browserContextId: contextId);
-      await page.initialize();
-      await context.applyContextOptions(session);
+      try {
+        await page.initialize();
+        // The viewport and the rest of the emulation go in while the target
+        // is still paused: see WkPage.resumeIfPaused.
+        await context.applyContextOptions(session);
+      } finally {
+        await page.resumeIfPaused();
+      }
       // The page must carry the context's init scripts and bindings before
       // anyone can navigate it.
       page.browserContext = context;
