@@ -493,10 +493,7 @@ Future<_ExpectScreenshotResult> _expectScreenshot({
         log.add('failed to take screenshot - $error');
         actual = null;
       }
-      if (actual == null) {
-        isFirstIteration = false;
-        continue;
-      }
+      if (actual == null) continue;
       // Compare against the expectation on the first iteration.
       final expectation =
           expected != null && isFirstIteration ? expected : previous;
