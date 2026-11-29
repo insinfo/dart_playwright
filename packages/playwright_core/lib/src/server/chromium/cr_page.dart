@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'package:playwright_protocol/playwright_protocol.dart';
 import 'cr_coverage.dart';
+import 'cr_drag_drop.dart';
 import 'cr_execution_context.dart';
 import 'cr_js_handle.dart';
 import 'cr_input.dart';
@@ -50,8 +51,10 @@ class CrPage extends EventEmitter
   CrPage._(this.session, this.targetId)
       : networkManager = CrNetworkManager(session) {
     frameManager = CoreFrameManager(this);
-    keyboard = Keyboard(CrRawKeyboard(session));
-    mouse = Mouse(CrRawMouse(session), modifiers: () => keyboard.modifiers);
+    final dragManager = CrDragManager(session, _evaluateInAllFrames);
+    keyboard = Keyboard(CrRawKeyboard(session, dragManager: dragManager));
+    mouse = Mouse(CrRawMouse(session, dragManager: dragManager),
+        modifiers: () => keyboard.modifiers);
     touchscreen = Touchscreen(CrRawTouchscreen(session));
     forwardNetworkEvents(networkManager, this);
 
@@ -134,6 +137,18 @@ class CrPage extends EventEmitter
       }
     });
   }
+
+  // ------------------------------------------------------- drag and drop
+
+  /// Upstream's `safeNonStallingEvaluateInAllFrames`, for the drag manager:
+  /// a frame that cannot answer (no context yet, gone, stalled) is null
+  /// instead of holding the drag up.
+  Future<List<Object?>> _evaluateInAllFrames(String expression) => Future.wait([
+        for (final frame in frames)
+          evaluateInFrame(frame, expression)
+              .timeout(const Duration(seconds: 2))
+              .then<Object?>((value) => value, onError: (Object _) => null),
+      ]);
 
   // ------------------------------------------------------------ websockets
 
