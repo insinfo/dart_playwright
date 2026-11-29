@@ -161,7 +161,20 @@ void main() {
     Future<void> uploadLargeFile({required bool relative}) async {
       await page().goto('${t.server.PREFIX}/input/fileupload.html');
       final dir = Directory.systemTemp.createTempSync('pw-upload-');
-      addTearDown(() => dir.deleteSync(recursive: true));
+      // No Windows o navegador ainda segura o arquivo enviado enquanto a
+      // pagina existe, e este tearDown roda antes do que fecha a pagina:
+      // tenta de novo e, se ainda estiver preso, deixa para a limpeza do
+      // diretorio temporario do sistema, como o outputPath do upstream.
+      addTearDown(() async {
+        for (var attempt = 0; attempt < 10; attempt++) {
+          try {
+            dir.deleteSync(recursive: true);
+            return;
+          } on FileSystemException {
+            await Future<void>.delayed(const Duration(milliseconds: 200));
+          }
+        }
+      });
       final uploadFile = '${dir.path}/200MB.zip';
       final str = 'A' * (4 * 1024);
       final sink = File(uploadFile).openWrite();
