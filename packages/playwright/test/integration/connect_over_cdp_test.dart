@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:playwright/playwright.dart';
 import 'package:playwright_core/playwright_core.dart';
+import 'package:playwright_core/src/server/chromium/chromium_switches.dart';
 import 'package:test/test.dart';
 
 import 'test_server.dart';
@@ -35,11 +36,17 @@ void main() {
       // Port 0 lets the OS pick; Chromium writes the one it got into
       // DevToolsActivePort, which is how the endpoint is discovered without
       // guessing a free port.
+      // The switches `chromium.launch()` would use, as upstream's test
+      // starts this browser with `browserType.launch()`. A bare Chromium on
+      // a fresh profile is still bringing the profile up (sync, component
+      // updates, field trials...) when the DevTools port appears, and on the
+      // Windows runner that start-up cancelled the first navigation of a
+      // page created over the connection with net::ERR_ABORTED.
       chromium = await Process.start(executable, [
-        '--headless',
-        '--no-first-run',
-        '--no-default-browser-check',
+        ...ChromiumSwitches.defaultSwitches,
+        ...ChromiumSwitches.headlessSwitches,
         '--disable-gpu',
+        '--no-startup-window',
         '--remote-debugging-port=0',
         '--user-data-dir=${profile!.path}',
       ]);
