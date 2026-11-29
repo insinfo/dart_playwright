@@ -39,30 +39,61 @@ class PosixProcess {
   /// Whether [kill] already ran.
   bool get isKilled => _killed;
 
+  bool _exited = false;
+  bool _commandPipeClosed = false;
+
+  /// Closes our end of the command pipe (the child's fd 3), so the browser
+  /// reads end-of-file after whatever was already written to it.
+  ///
+  /// Upstream's socketpair gives this for free. Juggler's `Browser.close`
+  /// stops its pipe with `shutdown(2)` before quitting, and on a FIFO
+  /// `shutdown` fails (ENOTSOCK): the pipe's reader thread stays blocked in
+  /// `read()` while a writer exists, joining it never returns, and Firefox
+  /// hangs mid-quit until it is killed. Closing the writer lets that read
+  /// return.
+  void closeCommandPipe() {
+    if (_commandPipeClosed) return;
+    _commandPipeClosed = true;
+    libc.close(jugglerWriteFd);
+  }
+
   /// Lets the browser finish exiting on its own, then reaps whatever is left.
   ///
   /// See [Win32Process.terminate]: the inspector pipe closes well before the
   /// profile is written back to disk, so killing on end-of-pipe throws away
   /// the cookies and localStorage a persistent profile is meant to keep.
+  ///
+  /// Returning means the process is gone, killed or not, as upstream's
+  /// `kill()` awaits the actual exit: a relaunch on the same profile must
+  /// not find the old browser still holding it.
   Future<void> terminate({Duration grace = const Duration(seconds: 5)}) async {
-    if (_killed) return;
-    try {
-      await process.exitCode.timeout(grace);
-    } catch (_) {
-      // Still running after the grace period, or already reaped.
+    if (!_killed) {
+      try {
+        await process.exitCode.timeout(grace);
+        _exited = true;
+      } catch (_) {
+        // Still running after the grace period.
+      }
+      kill();
     }
-    kill();
+    try {
+      await process.exitCode.timeout(_exitAfterKillTimeout);
+      _exited = true;
+    } catch (_) {}
   }
+
+  static const _exitAfterKillTimeout = Duration(seconds: 10);
 
   void kill() {
     if (_killed) return;
     _killed = true;
     // The browser's content/renderer children are not signalled with their
-    // parent, so reap the tree before the parent itself.
-    killProcessTree(process.pid);
+    // parent, so reap the tree before the parent itself. Not once it has
+    // exited and been reaped, though: by then the pid may be someone else's.
+    if (!_exited) killProcessTree(process.pid);
     BrowserProcessRegistry.unregister(process.pid);
     process.kill(ProcessSignal.sigkill);
-    libc.close(jugglerWriteFd);
+    closeCommandPipe();
     libc.close(jugglerReadFd);
     try {
       _fifoDir.deleteSync(recursive: true);
