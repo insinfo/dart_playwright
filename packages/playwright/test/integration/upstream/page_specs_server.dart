@@ -400,6 +400,19 @@ void pageSpecs(String name, void Function(PageSpecs t) body) {
 const kWebKitProcessSwap = 'fixme(porte): WebKit troca de processo em '
     'navegacao cross-origin e o porte nao trata o alvo provisorio';
 
+/// A imagem de referencia de um spec, pelo `snapshotPathTemplate` de
+/// tests/library/playwright.config.ts:
+/// `{testFileDir}/{testFileName}-snapshots/{arg}-{browserName}{ext}`. As
+/// imagens sao as do upstream, copiadas sem mudanca; nao dependem de
+/// plataforma, so do motor.
+String upstreamSnapshotPath(String specFile, String name, String browserName) {
+  final dot = name.lastIndexOf('.');
+  final stem = name.substring(0, dot);
+  final ext = name.substring(dot);
+  return '${PageSpecsServer.assetsDirectory().parent.path}/integration/'
+      'upstream/$specFile-snapshots/$stem-$browserName$ext';
+}
+
 /// O `rafraf` de tests/config/utils.ts: espera [count] pares de quadros.
 Future<void> rafraf(Page page, [int count = 1]) async {
   for (var i = 0; i < count; i++) {
