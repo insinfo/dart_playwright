@@ -495,6 +495,18 @@ class FfPage extends EventEmitter
     }
   }
 
+  /// ffPage.ts#getOwnerFrame.
+  @override
+  Future<String?> ownerFrameId(CoreJSHandle handle) async {
+    if (handle is! FfJSHandle) return null;
+    final result = await session.send('Page.describeNode', {
+      'frameId': frameIdForContext(handle.context),
+      'objectId': handle.objectId,
+    });
+    final ownerFrameId = result['ownerFrameId'];
+    return ownerFrameId is String ? ownerFrameId : null;
+  }
+
   /// The frame a handle's context belongs to; Juggler's `Page.describeNode`
   /// needs the frame id alongside the object id.
   String? frameIdForContext(FfExecutionContext context) {

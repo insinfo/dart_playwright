@@ -218,7 +218,7 @@ void main() {
               '() => { setTimeout(() => { window.__flag = 42; }, 200); }');
           final value = await page.waitForFunction('() => window.__flag',
               timeout: Duration(seconds: 5));
-          expect(value, equals(42));
+          expect(await value.jsonValue(), equals(42));
         });
 
         test('Deve expor content() e url()', () async {
@@ -378,7 +378,7 @@ void main() {
           ''');
           final result = await page.waitForFunction('() => window.__api',
               timeout: Duration(seconds: 10));
-          final map = result as Map;
+          final map = await result.jsonValue() as Map;
           expect(map['ct'], contains('application/json'));
           expect(map['j'], equals({'ok': true, 'n': 7}));
         });

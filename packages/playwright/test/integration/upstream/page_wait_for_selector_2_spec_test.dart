@@ -255,7 +255,7 @@ void main() {
       await frame1.evaluate(addElement('div'));
       await frame2.evaluate(addElement('div'));
       final eHandle = (await waitForXPathPromise)!;
-      expect(eHandle.ownerFrame(), frame2);
+      expect(await eHandle.ownerFrame(), frame2);
     });
 
     test('should throw when frame is detached xpath', () async {

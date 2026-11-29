@@ -1,14 +1,8 @@
 // Porte de tests/page/elementhandle-owner-frame.spec.ts.
-//
-// `ownerFrame()` do porte e sincrono e devolve o frame em que o handle foi
-// criado; o upstream pergunta ao navegador a qual frame o no pertence agora.
 import 'package:playwright/playwright.dart';
 import 'package:test/test.dart';
 
 import 'page_specs_server.dart';
-
-const _ownerFromCreation = 'fixme(porte): ownerFrame devolve o frame em que '
-    'o handle foi criado, nao o documento a que o no pertence';
 
 void main() {
   pageSpecs('elementhandle-owner-frame.spec.ts', (t) {
@@ -21,7 +15,7 @@ void main() {
       await attachFrame(page(), 'frame1', t.server.EMPTY_PAGE);
       final frame = page().frames()[1];
       final elementHandle = await handleIn(frame, '() => document.body');
-      expect(elementHandle.ownerFrame(), frame);
+      expect(await elementHandle.ownerFrame(), frame);
     });
 
     test('should work for cross-process iframes', () async {
@@ -30,7 +24,7 @@ void main() {
           page(), 'frame1', '${t.server.CROSS_PROCESS_PREFIX}/empty.html');
       final frame = page().frames()[1];
       final elementHandle = await handleIn(frame, '() => document.body');
-      expect(elementHandle.ownerFrame(), frame);
+      expect(await elementHandle.ownerFrame(), frame);
     });
 
     test('should work for document', () async {
@@ -38,7 +32,7 @@ void main() {
       await attachFrame(page(), 'frame1', t.server.EMPTY_PAGE);
       final frame = page().frames()[1];
       final elementHandle = await handleIn(frame, '() => document');
-      expect(elementHandle.ownerFrame(), frame);
+      expect(await elementHandle.ownerFrame(), frame);
     });
 
     test('should work for iframe elements', () async {
@@ -47,11 +41,17 @@ void main() {
       final frame = page().mainFrame();
       final elementHandle =
           await handleIn(frame, '() => document.querySelector("#frame1")');
-      expect(elementHandle.ownerFrame(), frame);
+      expect(await elementHandle.ownerFrame(), frame);
     });
 
-    test('should work for cross-frame evaluations', () {},
-        skip: _ownerFromCreation);
+    test('should work for cross-frame evaluations', () async {
+      await page().goto(t.server.EMPTY_PAGE);
+      await attachFrame(page(), 'frame1', t.server.EMPTY_PAGE);
+      final frame = page().mainFrame();
+      final elementHandle = await handleIn(frame,
+          "() => document.querySelector('iframe').contentWindow.document.body");
+      expect(await elementHandle.ownerFrame(), frame.childFrames()[0]);
+    });
 
     test('should work for detached elements', () async {
       await page().goto(t.server.EMPTY_PAGE);
@@ -60,14 +60,32 @@ void main() {
     document.body.appendChild(div);
     return div;
   }''');
-      expect(divHandle.ownerFrame(), page().mainFrame());
+      expect(await divHandle.ownerFrame(), page().mainFrame());
       await page().evaluate('''() => {
     const div = document.querySelector('div');
     document.body.removeChild(div);
   }''');
-      expect(divHandle.ownerFrame(), page().mainFrame());
+      expect(await divHandle.ownerFrame(), page().mainFrame());
     });
 
-    test('should work for adopted elements', () {}, skip: _ownerFromCreation);
+    test('should work for adopted elements', () async {
+      await page().goto(t.server.EMPTY_PAGE);
+      final popupEvent = page().waitForPopup();
+      await page().evaluate("(url) => window['__popup'] = window.open(url)",
+          arg: t.server.EMPTY_PAGE);
+      final popup = await popupEvent;
+      final divHandle = await handleIn(page().mainFrame(), '''() => {
+    const div = document.createElement('div');
+    document.body.appendChild(div);
+    return div;
+  }''');
+      expect(await divHandle.ownerFrame(), page().mainFrame());
+      await popup.waitForLoadState(state: WaitUntilState.domcontentloaded);
+      await page().evaluate('''() => {
+    const div = document.querySelector('div');
+    window['__popup'].document.body.appendChild(div);
+  }''');
+      expect(await divHandle.ownerFrame(), popup.mainFrame());
+    });
   });
 }

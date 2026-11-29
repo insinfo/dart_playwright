@@ -780,6 +780,39 @@ class CrPage extends EventEmitter
     return frameManager.frame(frameId);
   }
 
+  /// crPage.ts#_getOwnerFrame: CDP reports the frame on the document
+  /// element, so the node's document element is described.
+  @override
+  Future<String?> ownerFrameId(CoreJSHandle handle) async {
+    if (handle is! CrJSHandle) return null;
+    final client = handle.context.session;
+    final result = await client.send('Runtime.callFunctionOn', {
+      'functionDeclaration': '''(node) => {
+        const doc = node;
+        if (doc.documentElement && doc.documentElement.ownerDocument === doc)
+          return doc.documentElement;
+        return node.ownerDocument ? node.ownerDocument.documentElement : null;
+      }''',
+      'objectId': handle.objectId,
+      'arguments': [
+        {'objectId': handle.objectId}
+      ],
+      'returnByValue': false,
+    });
+    final objectId = result['result']?['objectId'];
+    if (objectId is! String) return null;
+    try {
+      final info =
+          await client.send('DOM.describeNode', {'objectId': objectId});
+      final frameId = info['node']?['frameId'];
+      return frameId is String ? frameId : null;
+    } finally {
+      final Future<dynamic> released =
+          client.send('Runtime.releaseObject', {'objectId': objectId});
+      released.ignore();
+    }
+  }
+
   @override
   Future<List<CoreQuad>?> getContentQuads(CoreJSHandle handle) async {
     final s = _sessionOf(handle);

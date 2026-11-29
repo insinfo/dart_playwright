@@ -493,6 +493,16 @@ class WkPage extends EventEmitter
     return frameManager.frame(contentFrameId);
   }
 
+  /// wkPage.ts#getOwnerFrame.
+  @override
+  Future<String?> ownerFrameId(CoreJSHandle handle) async {
+    if (handle is! WkJSHandle) return null;
+    final info = await session
+        .sendToTarget('DOM.describeNode', {'objectId': handle.objectId});
+    final ownerFrameId = info['ownerFrameId'];
+    return ownerFrameId is String ? ownerFrameId : null;
+  }
+
   @override
   Future<List<CoreQuad>?> getContentQuads(CoreJSHandle handle) async {
     try {

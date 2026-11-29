@@ -80,9 +80,10 @@ abstract class Page {
   Future<void> setContent(String html,
       {WaitUntilState? waitUntil, Duration? timeout});
 
-  /// Poll [expression] until it evaluates to a truthy value and return it.
-  Future<dynamic> waitForFunction(String expression,
-      {Duration? timeout, Duration? polling});
+  /// Wait until [expression] is truthy in the main frame and return a handle
+  /// to that value. See [Frame.waitForFunction].
+  Future<JSHandle> waitForFunction(String expression,
+      {Object? arg, Duration? timeout, Duration? polling});
 
   /// Wait for [timeout] to elapse.
   ///
@@ -258,8 +259,18 @@ abstract class Page {
 
   /// Evaluate JavaScript expression in the page.
   ///
-  /// When [expression] is a function, [arg] is passed to it, encoded as
-  /// JSON — so it carries what `jsonEncode` carries, and no handles.
+  /// When [expression] is a function, [arg] is passed to it, serialized as
+  /// upstream serializes it: `null` is JavaScript's `null` and [undefined]
+  /// its `undefined`; NaN, the infinities and -0 survive; [DateTime], [Uri],
+  /// [RegExp], [BigInt] and the `dart:typed_data` lists arrive as `Date`,
+  /// `URL`, `RegExp`, `bigint` and typed arrays; lists and maps keep shared
+  /// and cyclic references; a [JSHandle] anywhere inside arrives as the
+  /// object it points at. Leaving [arg] out (or passing null) calls the
+  /// function with `undefined`.
+  ///
+  /// The result comes back the same way: `undefined` and `null` as `null`, a
+  /// returned `Error` as [EvaluatedJsError], a value that cannot be
+  /// serialized (a function) as `null`.
   Future<dynamic> evaluate(String expression, {Object? arg});
 
   /// Evaluate JavaScript expression and return a handle.
@@ -970,14 +981,14 @@ class PageImpl implements Page {
               timeout: _timeouts.navigationTimeout(timeout)));
 
   @override
-  Future<dynamic> waitForFunction(String expression,
-          {Duration? timeout, Duration? polling}) =>
+  Future<JSHandle> waitForFunction(String expression,
+          {Object? arg, Duration? timeout, Duration? polling}) =>
       _call(
           'Frame',
           'waitForFunction',
           {'expression': expression},
-          () => _corePage.waitForFunction(expression,
-              timeout: _timeouts.timeout(timeout), polling: polling));
+          () => _mainFrame.waitForFunction(expression,
+              arg: arg, timeout: timeout, polling: polling));
 
   @override
   Future<void> waitForTimeout(Duration timeout) => _call(

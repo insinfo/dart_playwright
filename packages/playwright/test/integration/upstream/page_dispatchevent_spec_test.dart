@@ -127,10 +127,40 @@ void main() {
       await main().dispatchEvent('dispatchEvent=div', 'click');
       expect(await page().evaluate('() => window["_clicked"]'), true);
     });
-    test('should dispatch drag drop events', () {},
-        skip: 'API ausente: JSHandle como valor de eventInit (dataTransfer)');
-    test('should dispatch drag drop events via ElementHandles', () {},
-        skip: 'API ausente: ElementHandle.dispatchEvent');
+
+    test('should dispatch drag drop events', () async {
+      await page().goto('${t.server.PREFIX}/drag-n-drop.html');
+      final dataTransfer =
+          await page().evaluateHandle('() => new DataTransfer()');
+      await page().dispatchEvent('#source', 'dragstart',
+          eventInit: {'dataTransfer': dataTransfer});
+      await page().dispatchEvent('#target', 'drop',
+          eventInit: {'dataTransfer': dataTransfer});
+      final source = await page().querySelector('#source');
+      final target = await page().querySelector('#target');
+      expect(
+          await page().evaluate(
+              '({ source, target }) => source.parentElement === target',
+              arg: {'source': source, 'target': target}),
+          true);
+    });
+
+    test('should dispatch drag drop events via ElementHandles', () async {
+      await page().goto('${t.server.PREFIX}/drag-n-drop.html');
+      final dataTransfer =
+          await page().evaluateHandle('() => new DataTransfer()');
+      final source = (await page().querySelector('#source'))!;
+      await source.dispatchEvent('dragstart',
+          eventInit: {'dataTransfer': dataTransfer});
+      final target = (await page().querySelector('#target'))!;
+      await target
+          .dispatchEvent('drop', eventInit: {'dataTransfer': dataTransfer});
+      expect(
+          await page().evaluate(
+              '({ source, target }) => source.parentElement === target',
+              arg: {'source': source, 'target': target}),
+          true);
+    });
     test('should dispatch click event via ElementHandles', () async {
       await page().goto('${t.server.PREFIX}/input/button.html');
       final button = (await page().querySelector('button'))!;
@@ -205,7 +235,28 @@ void main() {
       expect(await page().evaluate('interval'), 16);
     });
 
-    test('should throw if argument is from different frame', () {},
-        skip: 'API ausente: JSHandle como valor de eventInit (dataTransfer)');
+    test('should throw if argument is from different frame', () async {
+      await page().goto('${t.server.PREFIX}/frames/one-frame.html');
+      {
+        final dataTransfer =
+            await page().frames()[1].evaluateHandle('() => new DataTransfer()');
+        await page()
+            .frameLocator('iframe')
+            .locator('div')
+            .dispatchEvent('drop', eventInit: {'dataTransfer': dataTransfer});
+      }
+      {
+        final dataTransfer =
+            await page().evaluateHandle('() => new DataTransfer()');
+        final error = await errorOf(page()
+            .frameLocator('iframe')
+            .locator('div')
+            .dispatchEvent('drop', eventInit: {'dataTransfer': dataTransfer}));
+        expect(
+            '$error',
+            contains(
+                'JSHandles can be evaluated only in the context they were created!'));
+      }
+    });
   });
 }

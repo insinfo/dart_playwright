@@ -253,6 +253,11 @@ abstract class CorePage extends EventEmitter {
   /// Best effort; a node with no layout box is left alone.
   Future<void> scrollIntoViewIfNeeded(CoreJSHandle handle);
 
+  /// The engine id of the frame whose document the node behind [handle]
+  /// belongs to (upstream's `getOwnerFrame`). It may be a frame of another
+  /// page of the context, for a node adopted by a popup's document.
+  Future<String?> ownerFrameId(CoreJSHandle handle) async => null;
+
   /// Evaluates [expression] in [frame]'s context.
   Future<dynamic> evaluateInFrame(CoreFrame frame, String expression);
 
@@ -1459,6 +1464,10 @@ bool isExecutionContextGone(Object error) {
       message.contains('Cannot find default execution context') ||
       message.contains('Execution context is not available') ||
       message.contains('context was destroyed') ||
+      // Juggler, for an evaluation still awaiting when the document went
+      // away (upstream maps every protocol error of an evaluation to a
+      // destroyed context, ffExecutionContext.ts#rewriteError).
+      message.contains('evaluation terminated') ||
       // WebKit, for an object that belonged to the document that went away.
       message.contains('Missing injected script for given objectId');
 }

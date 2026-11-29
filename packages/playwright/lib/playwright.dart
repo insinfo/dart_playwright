@@ -18,7 +18,10 @@ export 'src/network.dart';
 export 'src/web_socket.dart';
 export 'src/web_socket_route.dart';
 export 'src/worker.dart';
-export 'src/js_handle.dart';
+export 'src/js_handle.dart'
+    hide PreparedArgument, prepareArgument, withArgument;
+export 'package:playwright_core/src/server/evaluation_serializer.dart'
+    show EvaluatedJsError, JSUndefined, undefined;
 export 'src/element_handle.dart';
 export 'src/console_message.dart';
 export 'src/dialog.dart';

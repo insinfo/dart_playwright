@@ -230,8 +230,10 @@ void main() {
                     { timeout: 5000 });
                 }
               ''');
-              final position = await page.waitForFunction('() => window.__geo',
-                  timeout: const Duration(seconds: 15)) as Map;
+              final position = await (await page.waitForFunction(
+                      '() => window.__geo',
+                      timeout: const Duration(seconds: 15)))
+                  .jsonValue() as Map;
               expect(position['error'], isNull,
                   reason: 'geolocation was refused: ${position['error']}');
               expect((position['lat'] as num).toStringAsFixed(4),
