@@ -4,8 +4,10 @@
 // (ou `main().X`), que e o que o `page.X` do upstream faz por baixo: os
 // testes foram escritos antes de o `Page` do porte ganhar esses atalhos.
 //
-// No porte, `waitForFunction` devolve o valor e nao um JSHandle; onde o
-// upstream faz `(await handle).jsonValue()` o teste compara o valor direto.
+// `polling` e um Duration; sem ele o predicado roda a cada quadro, como o
+// `'raf'` do upstream. Removidos por isso: 'should throw on polling:mutation'
+// e 'should throw on bad polling value' (um valor de polling que nao e
+// numero nem 'raf' nao passa pelo tipo).
 import 'package:playwright/playwright.dart';
 import 'package:test/test.dart';
 
@@ -48,7 +50,7 @@ void main() {
     }
     return Date.now() - window['__startTime'];
   }''', polling: const Duration(milliseconds: polling));
-      expect(timeDelta, greaterThanOrEqualTo(polling));
+      expect(await timeDelta.jsonValue(), greaterThanOrEqualTo(polling));
     });
 
     test('should avoid side effects after timeout', () async {
@@ -67,9 +69,12 @@ void main() {
       expect(counter, savedCounter);
     });
 
-    test('should throw on polling:mutation', () {},
-        skip: 'Dart e tipado: polling e um Duration');
-    test('should poll on raf', () {}, skip: "API ausente: polling 'raf'");
+    test('should poll on raf', () async {
+      final watchdog =
+          page().waitForFunction("() => window['__FOO'] === 'hit'");
+      await page().evaluate("() => window['__FOO'] = 'hit'");
+      await watchdog;
+    });
 
     test('should fail with predicate throwing on first call', () async {
       final error = await errorOf(
@@ -93,10 +98,22 @@ void main() {
       expect('$error', contains('globalVar'));
     });
 
-    test('should work with strict CSP policy', () {},
-        skip: "API ausente: polling 'raf'");
-    test('should throw on bad polling value', () {},
-        skip: 'Dart e tipado: polling e um Duration');
+    test('should work with strict CSP policy', () async {
+      t.server.setRoute('/empty.html', (req, res) async {
+        res.headers
+            .set('Content-Security-Policy', 'script-src ${t.server.PREFIX}');
+        await t.server.serveFile(req.raw);
+      });
+      await page().goto(t.server.EMPTY_PAGE);
+      Object? error;
+      final p = page()
+          .waitForFunction("() => window['__FOO'] === 'hit'")
+          .then<void>((_) {}, onError: (Object e) => error = e);
+      await page().waitForTimeout(const Duration(seconds: 1));
+      await page().evaluate("() => window['__FOO'] = 'hit'");
+      await p;
+      expect(error, isNull);
+    });
 
     test('should throw negative polling interval', () async {
       final error = await errorOf(page().waitForFunction(
@@ -106,15 +123,24 @@ void main() {
     });
 
     test('should return the success value as a JSHandle', () async {
-      expect(await page().waitForFunction('() => 5'), 5);
+      expect(await (await page().waitForFunction('() => 5')).jsonValue(), 5);
     });
 
-    test('should return the window as a success value', () {},
-        skip: 'API ausente: waitForFunction devolvendo JSHandle (o valor '
-            'window nao e serializavel)');
+    test('should return the window as a success value', () async {
+      expect(await page().waitForFunction('() => window'), isNotNull);
+    });
 
-    test('should accept ElementHandle arguments', () {},
-        skip: 'API ausente: argumentos em Page.waitForFunction');
+    test('should accept ElementHandle arguments', () async {
+      await page().setContent('<div></div>');
+      final div = await page().querySelector('div');
+      var resolved = false;
+      final waitForFunction = page()
+          .waitForFunction('(element) => !element.parentElement', arg: div)
+          .then((_) => resolved = true);
+      expect(resolved, false);
+      await page().evaluate('(element) => element.remove()', arg: div);
+      await waitForFunction;
+    });
 
     test('should respect timeout', () async {
       final error = await errorOf(page()
@@ -168,11 +194,13 @@ void main() {
       final result = await page().waitForFunction('''
     (() => true)()
   ''');
-      expect(result, true);
+      expect(await result.jsonValue(), true);
     });
 
-    test('should wait for predicate with arguments', () {},
-        skip: 'API ausente: argumentos em Page.waitForFunction');
+    test('should wait for predicate with arguments', () async {
+      await page().waitForFunction('({ arg1, arg2 }) => arg1 + arg2 === 3',
+          arg: {'arg1': 1, 'arg2': 2});
+    });
 
     Future<void> notCalledAfter(bool fail) async {
       await page().goto(t.server.EMPTY_PAGE);
@@ -185,7 +213,9 @@ void main() {
         final body = fail
             ? "() => { console.log('waitForFunction$i'); throw new Error('waitForFunction$i'); }"
             : "() => { console.log('waitForFunction$i'); return true; }";
-        await page().waitForFunction(body).catchError((_) => null);
+        await page()
+            .waitForFunction(body)
+            .then<void>((_) {}, onError: (Object _) {});
         if (i < 3) await page().reload();
       }
       await expectPoll(() async => messages.join('|'),
