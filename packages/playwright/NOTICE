@@ -39,3 +39,12 @@ lib/src/recorder/*.dart
     port has no debugger), no `api` recorder mode, no auto-expect
     precondition, and the user interface of packages/recorder/src is
     replaced by terminal output.
+
+test/assets/, test/integration/upstream/*-snapshots/ and
+test/integration/upstream/testserver/
+    Copied unmodified from the upstream tests (Apache-2.0): pages and
+    scripts of tests/assets/ (serviceworkers/fetch among them), the
+    reference images of tests/page/*.spec.ts-snapshots/, and the
+    self-signed certificate and key of tests/config/testserver/ that the
+    HTTPS test server presents. They are test fixtures only and are not
+    part of the library.
