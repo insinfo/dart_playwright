@@ -99,6 +99,9 @@ class PosixPipeTransport implements ConnectionTransport {
   @override
   Future<void> close() async {
     _handleClose('User initiated close');
+    // End-of-file on its command pipe is how the browser learns we are gone,
+    // and Firefox needs it to finish quitting (see closeCommandPipe).
+    _process.closeCommandPipe();
     // Awaited, unlike the end-of-pipe path: `browser.close()` must not
     // return until the browser has gone. The process dying closes the fd4
     // FIFO, read() returns EOF and the reader isolate exits on its own.

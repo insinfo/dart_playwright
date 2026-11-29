@@ -853,7 +853,11 @@ mixin CorePageScreenshot {
     } finally {
       await restorePageAfterScreenshot();
     }
-    if (path != null) await File(path).writeAsBytes(bytes);
+    if (path != null) {
+      // `mkdirIfNeeded` do upstream: o caminho pode ter pastas novas.
+      await File(path).parent.create(recursive: true);
+      await File(path).writeAsBytes(bytes);
+    }
     return bytes;
   }
 
