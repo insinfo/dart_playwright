@@ -104,6 +104,17 @@ Future<void> main(List<String> args) async {
   await page.waitForFunction(
       "() => document.querySelector('.err') || document.querySelector('.att')",
       timeout: const Duration(seconds: 10));
+  // The detail pane is in the DOM the moment it is opened, but its images are
+  // still loading: `naturalWidth` is 0 until the file is read and decoded, and
+  // on a busy machine that is long enough to read a good screenshot as a
+  // broken one. So wait for each image to settle first -- `decode()` resolves
+  // once it can be drawn and rejects if it cannot, which is the difference
+  // this check is after.
+  await page.evaluate('''
+    async () => {
+      await Promise.all([...document.querySelectorAll('.att img')].map(
+          img => img.decode().catch(() => {})));
+    }''');
   final detail = await page.evaluate('''
     () => ({
       heading: document.querySelector('h1.detail').textContent.replace(/\\s+/g, ' ').trim(),

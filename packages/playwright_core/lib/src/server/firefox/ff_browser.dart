@@ -401,10 +401,16 @@ class FfBrowser extends EventEmitter implements CoreBrowser {
 
   @override
   Future<void> close() async {
-    // Ask Firefox to shut down gracefully; fall back to killing the process
-    // if it does not comply in time.
+    // Ask Firefox to shut down gracefully, then wait for the process to go;
+    // the transport kills it if it does not exit in time.
+    //
+    // Not awaited: Juggler never answers `Browser.close` (it stops the pipe
+    // before the reply would go out, see Juggler.js), so waiting for one
+    // only ever burnt the whole timeout. Upstream's
+    // `attemptToGracefullyCloseBrowser` sends it the same way and waits for
+    // the process exit instead.
     try {
-      await session.send('Browser.close').timeout(const Duration(seconds: 3));
+      session.send('Browser.close').ignore();
     } catch (_) {}
     await connection.transport.close();
     // `close()` returning has to mean disconnected. The transport announces

@@ -338,6 +338,16 @@ void main() {
 
     test('should work if not doing a drag', () async {
       final eventsHandle = await trackEvents(main(), 'html');
+      // Diferente do upstream: espera a pagina desenhar um quadro antes do
+      // primeiro movimento. Aqui a pagina chega ao teste ~15ms depois de o
+      // about:blank nascer, antes do primeiro tick de refresh dele, e nessa
+      // janela o Firefox entrega o primeiro mousemove ao Document, nao ao
+      // <html> debaixo do ponteiro -- o evento chega, mas o ouvinte no html
+      // nao o ve, e a lista sai sem o 'mousemove at 50;50' (~1 em 10 rodadas
+      // do arquivo inteiro no macOS; so com o navegador ja quente, que e
+      // quando a pagina nasce tao rapido). O mouseover do mesmo movimento ja
+      // vai para o HTML; so o alvo do mousemove sai errado.
+      await rafraf(page());
       await page().mouse.move(50, 50);
       await page().mouse.down();
       await page().mouse.move(100, 100);

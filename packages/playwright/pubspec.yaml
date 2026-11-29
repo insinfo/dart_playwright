@@ -39,3 +39,6 @@ dev_dependencies:
   # is checked by a real decoder instead of by the same header parser the
   # implementation uses.
   image: ^4.5.0
+  # `expectSnapshot(...).toMatchSnapshot` nos specs portados do upstream que
+  # comparam com as imagens de referencia de tests/page/*-snapshots.
+  playwright_test: ^0.1.0
