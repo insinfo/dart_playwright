@@ -489,8 +489,9 @@ valores, sem âncoras para agir depois.
   `cssTokenizer.ts`, `cssParser.ts`, `layoutSelectorUtils.ts` e
   `selectorEvaluator.ts` estão portados no script injetado.
 - ~~**`ariaSnapshot`** e a assertion `toMatchAriaSnapshot`~~ — FEITOS em
-  2026-09-14. Falta `toHaveScreenshot`, que depende de baseline em disco e de
-  comparação de imagem.
+  2026-09-14. `toHaveScreenshot` e `toMatchSnapshot` vieram em 2026-11-28,
+  em package:playwright_test, com o comparador do upstream (pixelmatch e
+  ssim-cie94) portado.
 - ~~**`accessibilitySnapshot` real no Firefox e no WebKit.**~~ — FEITO em
   2026-09-14, e não do jeito que a linha original imaginava: o upstream
   removeu os três backends por protocolo, e o porte seguiu a árvore injetada
@@ -2313,7 +2314,8 @@ esta rodada.
 
 ### Skips e por que
 
-- `sem comparador de snapshot`: `should take screenshot` (`toMatchSnapshot`).
+- ~~`sem comparador de snapshot`: `should take screenshot` (`toMatchSnapshot`).~~
+  Passa desde 2026-11-28, contra a imagem de referencia do upstream.
 - `sem equivalente em Dart`: RegExp com flag `v`.
 - `locator-frame` COEP/COOP: `fixme` do upstream no Firefox; no Chromium o
   iframe de outro processo (OOPIF) nao e modelado pelo porte.

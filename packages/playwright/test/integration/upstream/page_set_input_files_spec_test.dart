@@ -1,7 +1,8 @@
 // Porte de tests/page/page-set-input-files.spec.ts.
 //
-// Os testes que leem o upload no servidor (formidable no upstream) esperam o
-// multipart/form-data do servidor de teste.
+// O upload lido no servidor (formidable no upstream) usa o `parseMultipart`
+// do servidor de teste.
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -10,8 +11,6 @@ import 'package:playwright/playwright.dart';
 import 'package:test/test.dart';
 
 import 'page_specs_server.dart';
-
-const _multipart = 'depende do multipart do servidor de teste';
 
 void main() {
   pageSpecs('page-set-input-files.spec.ts', (t) {
@@ -158,9 +157,52 @@ void main() {
           contains(
               '[webkitdirectory] input requires passing a path to a directory'));
     });
-    test('should upload large file', () {}, skip: _multipart);
-    test('should upload large file with relative path', () {},
-        skip: _multipart);
+
+    Future<void> uploadLargeFile({required bool relative}) async {
+      await page().goto('${t.server.PREFIX}/input/fileupload.html');
+      final dir = Directory.systemTemp.createTempSync('pw-upload-');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      final uploadFile = '${dir.path}/200MB.zip';
+      final str = 'A' * (4 * 1024);
+      final sink = File(uploadFile).openWrite();
+      for (var i = 0; i < 50 * 1024; i++) {
+        sink.write(str);
+      }
+      await sink.close();
+      final input = page().locator('input[type="file"]');
+      final events = await input.evaluateHandle('''(e) => {
+    const events = [];
+    e.addEventListener('input', () => events.push('input'));
+    e.addEventListener('change', () => events.push('change'));
+    return events;
+  }''');
+      var path = uploadFile;
+      if (relative) {
+        path = p.relative(uploadFile);
+        expect(p.isAbsolute(path), false);
+      }
+      await input.setInputFiles([path]);
+      expect(await input.evaluate('(e) => e.files[0].name'), '200MB.zip');
+      expect(await events.evaluate('(e) => e'), ['input', 'change']);
+      final serverFile = Completer<MultipartFile>();
+      t.server.setRoute('/upload', (req, res) {
+        serverFile.complete(parseMultipart(req).files['file1']);
+        return res.close();
+      });
+      final results = await Future.wait<Object?>([
+        serverFile.future,
+        page().click('input[type=submit]'),
+      ]);
+      final file1 = results[0] as MultipartFile;
+      expect(file1.originalFilename, '200MB.zip');
+      expect(file1.size, 200 * 1024 * 1024);
+    }
+
+    test('should upload large file', () => uploadLargeFile(relative: false),
+        timeout: const Timeout.factor(3));
+    test('should upload large file with relative path',
+        () => uploadLargeFile(relative: true),
+        timeout: const Timeout.factor(3));
 
     test('should work @smoke', () async {
       await page().setContent('<input type=file>');
@@ -209,8 +251,59 @@ void main() {
           'file-to-upload.txt');
     });
 
-    test('should detect mime type', () {}, skip: _multipart);
-    test('should not trim big uploaded files', () {}, skip: _multipart);
+    test('should detect mime type', () async {
+      late Map<String, MultipartFile> files;
+      t.server.setRoute('/upload', (req, res) {
+        files = parseMultipart(req).files;
+        return res.close();
+      });
+      await page().goto(t.server.EMPTY_PAGE);
+      await page().setContent('''
+    <form action="/upload" method="post" enctype="multipart/form-data" >
+      <input type="file" name="file1">
+      <input type="file" name="file2">
+      <input type="submit" value="Submit">
+    </form>''');
+      await (await page().querySelector('input[name=file1]'))!
+          .setInputFiles([t.server.asset('file-to-upload.txt')]);
+      await (await page().querySelector('input[name=file2]'))!
+          .setInputFiles([t.server.asset('pptr.png')]);
+      await Future.wait<Object?>([
+        page().click('input[type=submit]'),
+        t.server.waitForRequest('/upload'),
+      ]);
+      final file1 = files['file1']!;
+      final file2 = files['file2']!;
+      expect(file1.originalFilename, 'file-to-upload.txt');
+      expect(file1.mimetype, 'text/plain');
+      expect(file1.bytes,
+          File(t.server.asset('file-to-upload.txt')).readAsBytesSync());
+      expect(file2.originalFilename, 'pptr.png');
+      expect(file2.mimetype, 'image/png');
+      expect(file2.bytes, File(t.server.asset('pptr.png')).readAsBytesSync());
+    });
+
+    // @see https://github.com/microsoft/playwright/issues/4704
+    test('should not trim big uploaded files', () async {
+      late Map<String, MultipartFile> files;
+      t.server.setRoute('/upload', (req, res) {
+        files = parseMultipart(req).files;
+        return res.close();
+      });
+      await page().goto(t.server.EMPTY_PAGE);
+
+      const dataSize = 1 << 20;
+      await Future.wait<Object?>([
+        page().evaluate('''async size => {
+      const body = new FormData();
+      body.set('file', new Blob([new Uint8Array(size)]));
+      await fetch('/upload', { method: 'POST', body });
+    }''', arg: dataSize),
+        t.server.waitForRequest('/upload'),
+      ]);
+      expect(files['file']!.size, dataSize);
+    });
+
     test('should emit input and change events', () async {
       final events = <dynamic>[];
       await page()

@@ -1,7 +1,9 @@
 // Ported from upstream tests/page/locator-misc-2.spec.ts.
 import 'package:playwright/playwright.dart';
+import 'package:playwright_test/playwright_test.dart' show expectSnapshot;
 import 'package:test/test.dart';
 
+import 'page_specs_server.dart' show upstreamSnapshotPath;
 import 'upstream.dart';
 
 List<double>? _box(BoundingBox? box) =>
@@ -95,8 +97,18 @@ void main() {
       expect(await t.$eval('input', 'input => input.value'), 'hello');
     });
 
-    test('should take screenshot', () async {},
-        skip: 'sem comparador de snapshot: toMatchSnapshot nao foi portado');
+    test('should take screenshot', () async {
+      final page = t.page;
+      await page.setViewportSize(500, 500);
+      await page.goto('${t.server.PREFIX}/grid.html');
+      await page.evaluate('() => window.scrollBy(50, 100)');
+      final element = page.locator('.box:nth-of-type(3)');
+      final screenshot = await element.screenshot();
+      expectSnapshot(screenshot).toMatchSnapshot(upstreamSnapshotPath(
+          'locator-misc-2.spec.ts',
+          'screenshot-element-bounding-box.png',
+          t.browserName));
+    });
 
     test('should return bounding box', () async {
       final page = t.page;

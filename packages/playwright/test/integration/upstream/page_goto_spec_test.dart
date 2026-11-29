@@ -3,6 +3,7 @@
 // O `Page.goto` do porte nao devolve a Response: todo teste que le o
 // `response` fica como `API ausente`. `page.url()` e assincrono aqui.
 import 'dart:async';
+import 'dart:io';
 
 import 'package:playwright/playwright.dart';
 import 'package:test/test.dart';
@@ -15,7 +16,21 @@ import 'page_specs_server.dart';
 const _wkNavFailure = 'fixme(porte): no WebKit e no Firefox a falha ou a '
     'troca da navegacao nao chega ao goto';
 const _noResponse = 'API ausente: Page.goto devolvendo Response';
-const _noHttps = 'Sem equivalente: o servidor de teste do porte nao tem HTTPS';
+
+/// O `expectedSSLError` de tests/config/utils.ts.
+RegExp _expectedSSLError(PageSpecs t) {
+  if (t.isChromium) {
+    return RegExp(r'net::(ERR_CERT_AUTHORITY_INVALID|ERR_CERT_INVALID)');
+  }
+  if (t.isWebKit) {
+    if (t.isMac) return RegExp('The certificate for this server is invalid');
+    if (t.isWindows) {
+      return RegExp('SSL peer certificate or SSH remote key was not OK');
+    }
+    return RegExp('Unacceptable TLS certificate|Operation was cancelled');
+  }
+  return RegExp('SSL_ERROR_UNKNOWN');
+}
 
 void main() {
   pageSpecs('page-goto.spec.ts', (t) {
@@ -143,13 +158,28 @@ void main() {
       }
     });
 
-    test('should fail when navigating to bad SSL', () {}, skip: _noHttps);
-    test('should fail when navigating to bad SSL after redirects', () {},
-        skip: _noHttps);
+    test('should fail when navigating to bad SSL', () async {
+      // Make sure that network events do not emit 'undefined'.
+      // @see https://crbug.com/750469
+      page().onRequest.listen((request) => expect(request, isNotNull));
+      page().onRequestFinished.listen((request) => expect(request, isNotNull));
+      page().onRequestFailed.listen((request) => expect(request, isNotNull));
+      final error = await errorOf(page().goto(t.httpsServer.EMPTY_PAGE));
+      expect('$error', matches(_expectedSSLError(t)));
+    }, skip: !t.isChromium ? _wkNavFailure : null);
+    test('should fail when navigating to bad SSL after redirects', () async {
+      t.server.setRedirect('/redirect/1.html', '/redirect/2.html');
+      t.server.setRedirect('/redirect/2.html', '/empty.html');
+      final error =
+          await errorOf(page().goto('${t.httpsServer.PREFIX}/redirect/1.html'));
+      expect('$error', matches(_expectedSSLError(t)));
+    }, skip: !t.isChromium ? _wkNavFailure : null);
     test(
         'should not crash when navigating to bad SSL after a cross origin navigation',
-        () {},
-        skip: _noHttps);
+        () async {
+      await page().goto('${t.server.CROSS_PROCESS_PREFIX}/empty.html');
+      await page().goto(t.httpsServer.EMPTY_PAGE).catchError((Object _) {});
+    }, skip: !t.isChromium ? _wkNavFailure : null);
     test('should not throw if networkidle0 is passed as an option', () {},
         skip: 'Dart e tipado: waitUntil e um enum');
     test('should throw if networkidle2 is passed as an option', () {},
@@ -337,12 +367,17 @@ void main() {
     }
 
     test('should fail when navigating and show the url at the error message',
-        () {},
-        skip: _noHttps);
+        () async {
+      final url = '${t.httpsServer.PREFIX}/redirect/1.html';
+      final error = await errorOf(page().goto(url));
+      expect('$error', contains(url));
+    }, skip: !t.isChromium ? _wkNavFailure : null);
     test('should be able to navigate to a page controlled by service worker',
-        () {},
-        skip: 'Sem equivalente: os assets de service worker nao foram '
-            'copiados para o porte');
+        () async {
+      await page().goto('${t.server.PREFIX}/serviceworkers/fetch/sw.html');
+      await page().evaluate("() => window['activationPromise']");
+      await page().goto('${t.server.PREFIX}/serviceworkers/fetch/sw.html');
+    });
 
     Future<void> refererCase(String referer, {bool noReferrer = false}) async {
       final requests = await Future.wait<Object?>([
@@ -406,8 +441,33 @@ void main() {
       expect('$e', contains('Panel Title'));
     });
 
-    test('should not crash when RTCPeerConnection is used', () {},
-        skip: 'Sem equivalente: o asset rtc.html nao foi copiado');
+    test('should not crash when RTCPeerConnection is used', () async {
+      t.server.setRoute('/rtc.html', (req, res) {
+        // O Node nao manda Content-Type e o navegador fareja HTML; o
+        // HttpResponse do Dart manda text/plain se ninguem disser outro.
+        res.headers.contentType = ContentType.html;
+        res.write('''
+      <!DOCTYPE html>
+      <html>
+        <body>
+          <script>
+            window.RTCPeerConnection && new window.RTCPeerConnection({
+              iceServers: []
+            });
+          </script>
+        </body>
+      </html>
+''');
+        return res.close();
+      });
+      await page().goto('${t.server.PREFIX}/rtc.html');
+      await page().evaluate('''() => {
+    // RTCPeerConnection is not present on WebKit Linux
+    window.RTCPeerConnection && new window.RTCPeerConnection({
+      iceServers: []
+    });
+  }''');
+    });
 
     test('should properly wait for load', () async {
       t.server.setRoute('/slow.js', (req, res) async {

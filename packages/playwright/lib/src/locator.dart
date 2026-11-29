@@ -1396,7 +1396,11 @@ class LocatorImpl extends Locator {
               () => _corePage.screenshotRect(rect, options,
                   // An element taller than the viewport is still captured whole.
                   fitsViewport: false));
-          if (path != null) await File(path).writeAsBytes(bytes);
+          if (path != null) {
+            // `mkdirIfNeeded` do upstream: o caminho pode ter pastas novas.
+            await File(path).parent.create(recursive: true);
+            await File(path).writeAsBytes(bytes);
+          }
           return bytes;
         } finally {
           await _corePage.restorePageAfterScreenshot();

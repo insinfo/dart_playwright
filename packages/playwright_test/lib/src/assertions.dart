@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:playwright/playwright.dart';
 import 'package:test/test.dart' show Matcher, StringDescription, wrapMatcher;
 
+import 'snapshot.dart';
 import 'soft_failures.dart';
 
 /// How long an assertion retries before giving up.
@@ -475,6 +476,49 @@ class LocatorAssertions {
         return (ok: _matches(expected, actual), actual: '"$actual"');
       });
 
+  /// The element looks like the reference image at [snapshotPath].
+  ///
+  /// Takes screenshots until two in a row are the same ([animations]
+  /// `disabled` and the caret hidden by default, as upstream),
+  /// then compares the stable one with the PNG at [snapshotPath] using the
+  /// same comparator and thresholds as [SnapshotAssertions.toMatchSnapshot].
+  /// A missing snapshot is written per [updateSnapshots]; on a mismatch the
+  /// actual, expected, previous and diff images go to [outputDir].
+  Future<void> toHaveScreenshot(String snapshotPath,
+          {String animations = 'disabled',
+          String caret = 'hide',
+          String scale = 'css',
+          List<Locator> mask = const [],
+          String maskColor = '#FF00FF',
+          bool omitBackground = false,
+          List<String> stylePath = const [],
+          double? threshold,
+          int? maxDiffPixels,
+          double? maxDiffPixelRatio,
+          String outputDir = 'test-results',
+          UpdateSnapshots? updateSnapshots,
+          Duration? timeout}) =>
+      toHaveScreenshotImpl(
+        page: _locator.page,
+        locator: _locator,
+        snapshotPath: snapshotPath,
+        isNot: _isNot,
+        isSoft: _isSoft,
+        timeout: timeout ?? _timeout,
+        animations: animations,
+        caret: caret,
+        scale: scale,
+        mask: mask,
+        maskColor: maskColor,
+        omitBackground: omitBackground,
+        stylePath: stylePath,
+        threshold: threshold,
+        maxDiffPixels: maxDiffPixels,
+        maxDiffPixelRatio: maxDiffPixelRatio,
+        outputDir: outputDir,
+        updateSnapshots: updateSnapshots,
+      );
+
   /// O papel ARIA computado do elemento.
   ///
   /// So aceita String, como no upstream: um papel ARIA sai de uma lista
@@ -557,6 +601,55 @@ class PageAssertions {
         final url = _page.url();
         return (ok: _matches(expected, url), actual: '"$url"');
       });
+
+  /// The page looks like the reference image at [snapshotPath].
+  ///
+  /// Takes screenshots until two in a row are the same ([animations]
+  /// `disabled` and the caret hidden by default, as upstream),
+  /// then compares the stable one with the PNG at [snapshotPath] using the
+  /// same comparator and thresholds as [SnapshotAssertions.toMatchSnapshot].
+  /// A missing snapshot is written per [updateSnapshots]; on a mismatch the
+  /// actual, expected, previous and diff images go to [outputDir].
+  ///
+  /// [fullPage] and [clip] are the page screenshot's.
+  Future<void> toHaveScreenshot(String snapshotPath,
+          {bool fullPage = false,
+          ({double x, double y, double width, double height})? clip,
+          String animations = 'disabled',
+          String caret = 'hide',
+          String scale = 'css',
+          List<Locator> mask = const [],
+          String maskColor = '#FF00FF',
+          bool omitBackground = false,
+          List<String> stylePath = const [],
+          double? threshold,
+          int? maxDiffPixels,
+          double? maxDiffPixelRatio,
+          String outputDir = 'test-results',
+          UpdateSnapshots? updateSnapshots,
+          Duration? timeout}) =>
+      toHaveScreenshotImpl(
+        page: _page,
+        locator: null,
+        snapshotPath: snapshotPath,
+        isNot: _isNot,
+        isSoft: _isSoft,
+        timeout: timeout ?? _timeout,
+        fullPage: fullPage,
+        clip: clip,
+        animations: animations,
+        caret: caret,
+        scale: scale,
+        mask: mask,
+        maskColor: maskColor,
+        omitBackground: omitBackground,
+        stylePath: stylePath,
+        threshold: threshold,
+        maxDiffPixels: maxDiffPixels,
+        maxDiffPixelRatio: maxDiffPixelRatio,
+        outputDir: outputDir,
+        updateSnapshots: updateSnapshots,
+      );
 
   /// The page body's accessibility tree matches the aria snapshot [template].
   ///

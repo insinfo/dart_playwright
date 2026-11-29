@@ -28,6 +28,25 @@ lib/src/assertions.dart
     written from scratch in Dart against this port's public API, the set is
     smaller, and the retry loop is this port's own.
 
+lib/src/comparators.dart, lib/src/image_tools.dart
+    Port of packages/utils/comparators.ts, of padImageToSize from
+    packages/isomorphic/imageUtils.ts and of packages/utils/image_tools/
+    (the ssim-cie94 comparator). Modified: translated to Dart; images are
+    decoded by package:image instead of pngjs, jpeg-js and upstream's webp
+    decoder; the text diff is this port's own.
+
+lib/src/pixelmatch.dart
+    Port of pixelmatch as vendored by upstream in
+    packages/utils/third_party/pixelmatch.js, Copyright (c) 2019, Mapbox,
+    under the ISC License, whose full text is kept in the file header.
+    Modified: translated to Dart.
+
+lib/src/snapshot.dart
+    Port of packages/playwright/src/matchers/toMatchSnapshot.ts and of the
+    stable-screenshot loop of packages/playwright-core/src/server/page.ts
+    (expectScreenshot). Modified: the caller names the snapshot file (there
+    is no testInfo), and the loop runs on the client.
+
 lib/src/fixtures.dart
     The browser/context/page fixture shape follows @playwright/test's, but
     the lifecycle is built on package:test rather than on a runner of its

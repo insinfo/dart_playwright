@@ -5,10 +5,14 @@
 // os arquivos de packages/playwright/test/assets, aceita rotas por caminho
 // (`setRoute`, `setRedirect`, `setContent`), avisa quando um caminho e pedido
 // (`waitForRequest`) e expoe `PREFIX` (localhost) e `CROSS_PROCESS_PREFIX`
-// (127.0.0.1) na mesma porta, como o original.
+// (127.0.0.1) na mesma porta, como o original. `startHttps` e o
+// `TestServer.createHTTPS`, com o mesmo certificado autoassinado do upstream
+// (testserver/cert.pem e key.pem), e `parseMultipart` faz o papel do
+// `formidable` que os specs de upload usam.
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:playwright/playwright.dart';
 import 'package:test/test.dart';
@@ -16,12 +20,94 @@ import 'package:test/test.dart';
 /// Uma requisicao recebida, com o corpo ja lido.
 class SpecRequest {
   final HttpRequest raw;
-  final List<int> body;
+  final Uint8List body;
   SpecRequest(this.raw, this.body);
 
   String get method => raw.method;
   HttpHeaders get headers => raw.headers;
   Uri get uri => raw.uri;
+}
+
+/// Um arquivo de um corpo multipart/form-data, com os nomes do
+/// `formidable.File` que os specs leem.
+class MultipartFile {
+  final String originalFilename;
+  final String? mimetype;
+  final Uint8List bytes;
+  MultipartFile(this.originalFilename, this.mimetype, this.bytes);
+
+  int get size => bytes.length;
+}
+
+/// O `IncomingForm.parse` do `formidable`: os campos de texto e os arquivos
+/// de um corpo multipart/form-data, pelo nome do campo.
+({Map<String, String> fields, Map<String, MultipartFile> files}) parseMultipart(
+    SpecRequest request) {
+  final contentType = request.headers.contentType;
+  final boundary = contentType?.parameters['boundary'];
+  if (contentType?.mimeType != 'multipart/form-data' || boundary == null) {
+    throw FormatException('nao e multipart/form-data: $contentType');
+  }
+  final body = request.body;
+  final delimiter = ascii.encode('--$boundary');
+  // Os delimitadores depois do primeiro vem precedidos de CRLF, que pertence
+  // a eles e nao ao conteudo da parte anterior.
+  final innerDelimiter = ascii.encode('\r\n--$boundary');
+  final fields = <String, String>{};
+  final files = <String, MultipartFile>{};
+
+  int indexOf(List<int> needle, int from) {
+    final first = needle[0];
+    outer:
+    for (var i = from; i <= body.length - needle.length; i++) {
+      if (body[i] != first) continue;
+      for (var j = 1; j < needle.length; j++) {
+        if (body[i + j] != needle[j]) continue outer;
+      }
+      return i;
+    }
+    return -1;
+  }
+
+  const crlfcrlf = [13, 10, 13, 10];
+  var start = indexOf(delimiter, 0);
+  while (start >= 0) {
+    var partStart = start + delimiter.length;
+    // `--boundary--` fecha o corpo.
+    if (partStart + 1 < body.length &&
+        body[partStart] == 45 &&
+        body[partStart + 1] == 45) {
+      break;
+    }
+    partStart += 2; // CRLF depois do delimitador
+    final next = indexOf(innerDelimiter, partStart);
+    if (next < 0) break;
+    final headerEnd = indexOf(crlfcrlf, partStart);
+    if (headerEnd < 0 || headerEnd > next) break;
+    final headers = <String, String>{};
+    for (final line
+        in utf8.decode(body.sublist(partStart, headerEnd)).split('\r\n')) {
+      final colon = line.indexOf(':');
+      if (colon <= 0) continue;
+      headers[line.substring(0, colon).trim().toLowerCase()] =
+          line.substring(colon + 1).trim();
+    }
+    final content = Uint8List.sublistView(body, headerEnd + 4, next);
+    final disposition = headers['content-disposition'] ?? '';
+    String? param(String name) =>
+        RegExp('(?:^|;)\\s*$name="([^"]*)"').firstMatch(disposition)?.group(1);
+    final name = param('name');
+    final filename = param('filename');
+    if (name != null) {
+      if (filename != null) {
+        files[name] = MultipartFile(filename, headers['content-type'], content);
+      } else {
+        fields[name] = utf8.decode(content);
+      }
+    }
+    start = next + 2;
+  }
+  return (fields: fields, files: files);
 }
 
 typedef SpecRoute = FutureOr<void> Function(
@@ -34,30 +120,56 @@ class PageSpecsServer {
   final _routes = <String, SpecRoute>{};
   final _subscribers = <String, Completer<SpecRequest>>{};
 
-  PageSpecsServer._(this._servers, this.port, this.assets);
+  /// `http` ou `https`.
+  final String protocol;
+
+  PageSpecsServer._(this._servers, this.port, this.assets,
+      {this.protocol = 'http'});
 
   // ignore: non_constant_identifier_names
-  String get PREFIX => 'http://localhost:$port';
+  String get PREFIX => '$protocol://localhost:$port';
   // ignore: non_constant_identifier_names
-  String get CROSS_PROCESS_PREFIX => 'http://127.0.0.1:$port';
+  String get CROSS_PROCESS_PREFIX => '$protocol://127.0.0.1:$port';
   // ignore: non_constant_identifier_names
   String get EMPTY_PAGE => '$PREFIX/empty.html';
 
-  static Future<PageSpecsServer> start() async {
-    final v4 = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+  static Future<PageSpecsServer> start() => _start(null);
+
+  /// O `TestServer.createHTTPS` do upstream: o mesmo servidor sobre TLS, com
+  /// o certificado autoassinado de tests/config/testserver (CN
+  /// playwright-test, SAN localhost/127.0.0.1/::1). O navegador o recusa a
+  /// menos que o contexto ignore erros de HTTPS.
+  static Future<PageSpecsServer> startHttps() {
+    final dir = '${assetsDirectory().parent.path}/integration/upstream/'
+        'testserver';
+    final context = SecurityContext()
+      ..useCertificateChain('$dir/cert.pem')
+      ..usePrivateKey('$dir/key.pem');
+    return _start(context);
+  }
+
+  static Future<PageSpecsServer> _start(SecurityContext? tls) async {
+    Future<HttpServer> bind(InternetAddress address, int port, bool v6Only) =>
+        tls == null
+            ? HttpServer.bind(address, port, v6Only: v6Only)
+            : HttpServer.bindSecure(address, port, tls, v6Only: v6Only);
+    final v4 = await bind(InternetAddress.loopbackIPv4, 0, false);
     final servers = <HttpServer>[v4];
     // `localhost` pode resolver para ::1; escuta nos dois na mesma porta.
     try {
-      servers.add(await HttpServer.bind(InternetAddress.loopbackIPv6, v4.port,
-          v6Only: true));
+      servers.add(await bind(InternetAddress.loopbackIPv6, v4.port, true));
     } catch (_) {}
-    final server = PageSpecsServer._(servers, v4.port, assetsDirectory());
+    final server = PageSpecsServer._(servers, v4.port, assetsDirectory(),
+        protocol: tls == null ? 'http' : 'https');
     for (final s in servers) {
       // O HttpServer do Dart manda `X-Frame-Options: SAMEORIGIN` por padrao,
       // o que bloqueia o iframe de outra origem (CROSS_PROCESS_PREFIX); o
       // servidor Node do upstream nao manda.
       s.defaultResponseHeaders.remove('x-frame-options', 'SAMEORIGIN');
-      s.listen(server._onRequest);
+      // Um navegador que recusa o certificado derruba o handshake; o erro
+      // e do cliente, nao do servidor (o `_onSocket` do upstream tambem o
+      // ignora).
+      s.listen(server._onRequest, onError: (Object _) {});
     }
     return server;
   }
@@ -125,11 +237,11 @@ class PageSpecsServer {
 
   Future<void> _onRequest(HttpRequest request) async {
     try {
-      final body = <int>[];
+      final body = BytesBuilder(copy: false);
       await for (final chunk in request) {
-        body.addAll(chunk);
+        body.add(chunk);
       }
-      final spec = SpecRequest(request, body);
+      final spec = SpecRequest(request, body.takeBytes());
       final pathWithSearch = request.uri.hasQuery
           ? '${request.uri.path}?${request.uri.query}'
           : request.uri.path;
@@ -191,6 +303,7 @@ class PageSpecs {
 
   late Playwright playwright;
   late PageSpecsServer server;
+  late PageSpecsServer httpsServer;
   late Browser browser;
   late BrowserContext context;
   late Page page;
@@ -251,6 +364,7 @@ void pageSpecs(String name, void Function(PageSpecs t) body) {
 
         setUpAll(() async {
           t.server = await PageSpecsServer.start();
+          t.httpsServer = await PageSpecsServer.startHttps();
           t.playwright = await Playwright.create();
           t.browser = await switch (browserName) {
             'chromium' => t.playwright.chromium.launch(headless: true),
@@ -268,12 +382,14 @@ void pageSpecs(String name, void Function(PageSpecs t) body) {
 
         tearDown(() async {
           t.server.reset();
+          t.httpsServer.reset();
           await t.context.close().catchError((Object _) {});
         });
 
         tearDownAll(() async {
           if (launched) await t.browser.close();
           await t.server.stop();
+          await t.httpsServer.stop();
         });
 
         body(t);
@@ -287,6 +403,19 @@ void pageSpecs(String name, void Function(PageSpecs t) body) {
 /// e o porte ainda nao inicializa o alvo novo, entao a navegacao nao termina.
 const kWebKitProcessSwap = 'fixme(porte): WebKit troca de processo em '
     'navegacao cross-origin e o porte nao trata o alvo provisorio';
+
+/// A imagem de referencia de um spec, pelo `snapshotPathTemplate` de
+/// tests/library/playwright.config.ts:
+/// `{testFileDir}/{testFileName}-snapshots/{arg}-{browserName}{ext}`. As
+/// imagens sao as do upstream, copiadas sem mudanca; nao dependem de
+/// plataforma, so do motor.
+String upstreamSnapshotPath(String specFile, String name, String browserName) {
+  final dot = name.lastIndexOf('.');
+  final stem = name.substring(0, dot);
+  final ext = name.substring(dot);
+  return '${PageSpecsServer.assetsDirectory().parent.path}/integration/'
+      'upstream/$specFile-snapshots/$stem-$browserName$ext';
+}
 
 /// O `rafraf` de tests/config/utils.ts: espera [count] pares de quadros.
 Future<void> rafraf(Page page, [int count = 1]) async {
