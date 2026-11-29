@@ -11,7 +11,20 @@ import 'package:test/test.dart';
 
 import 'page_specs_server.dart';
 
-const _noHttps = 'Sem equivalente: o servidor de teste do porte nao tem HTTPS';
+/// O `expectedSSLError` de tests/config/utils.ts.
+RegExp _expectedSSLError(PageSpecs t) {
+  if (t.isChromium) {
+    return RegExp(r'net::(ERR_CERT_AUTHORITY_INVALID|ERR_CERT_INVALID)');
+  }
+  if (t.isWebKit) {
+    if (t.isMac) return RegExp('The certificate for this server is invalid');
+    if (t.isWindows) {
+      return RegExp('SSL peer certificate or SSH remote key was not OK');
+    }
+    return RegExp('Unacceptable TLS certificate|Operation was cancelled');
+  }
+  return RegExp('SSL_ERROR_UNKNOWN');
+}
 
 void main() {
   pageSpecs('page-goto.spec.ts', (t) {
@@ -318,13 +331,35 @@ void main() {
       }
     });
 
-    test('should fail when navigating to bad SSL', () {}, skip: _noHttps);
-    test('should fail when navigating to bad SSL after redirects', () {},
-        skip: _noHttps);
+    test('should fail when navigating to bad SSL', () async {
+      // Make sure that network events do not emit 'undefined'.
+      // @see https://crbug.com/750469
+      final subs = [
+        page().onRequest.listen((request) => expect(request, isNotNull)),
+        page()
+            .onRequestFinished
+            .listen((request) => expect(request, isNotNull)),
+        page().onRequestFailed.listen((request) => expect(request, isNotNull)),
+      ];
+      addTearDown(() => Future.wait(subs.map((s) => s.cancel())));
+      final error = await errorOf(page().goto(t.httpsServer.EMPTY_PAGE));
+      expect('$error', matches(_expectedSSLError(t)));
+    });
+    test('should fail when navigating to bad SSL after redirects', () async {
+      t.server.setRedirect('/redirect/1.html', '/redirect/2.html');
+      t.server.setRedirect('/redirect/2.html', '/empty.html');
+      final error =
+          await errorOf(page().goto('${t.httpsServer.PREFIX}/redirect/1.html'));
+      expect('$error', matches(_expectedSSLError(t)));
+    });
     test(
         'should not crash when navigating to bad SSL after a cross origin navigation',
-        () {},
-        skip: _noHttps);
+        () async {
+      await page().goto('${t.server.CROSS_PROCESS_PREFIX}/empty.html');
+      await page()
+          .goto(t.httpsServer.EMPTY_PAGE)
+          .catchError((Object _) => null);
+    });
 
     test('should fail when main resources failed to load', () async {
       final error =
@@ -564,12 +599,17 @@ void main() {
     });
 
     test('should fail when navigating and show the url at the error message',
-        () {},
-        skip: _noHttps);
+        () async {
+      final url = '${t.httpsServer.PREFIX}/redirect/1.html';
+      final error = await errorOf(page().goto(url));
+      expect('$error', contains(url));
+    });
     test('should be able to navigate to a page controlled by service worker',
-        () {},
-        skip: 'Sem equivalente: os assets de service worker nao foram '
-            'copiados para o porte');
+        () async {
+      await page().goto('${t.server.PREFIX}/serviceworkers/fetch/sw.html');
+      await page().evaluate("() => window['activationPromise']");
+      await page().goto('${t.server.PREFIX}/serviceworkers/fetch/sw.html');
+    });
 
     Future<void> refererCase(String referer, {bool noReferrer = false}) async {
       final requests = await Future.wait<Object?>([
