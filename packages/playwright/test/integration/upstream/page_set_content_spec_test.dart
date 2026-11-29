@@ -7,12 +7,6 @@ import 'package:test/test.dart';
 
 import 'page_specs_server.dart';
 
-/// O setContent do porte espera `document.readyState === 'complete'`, e o
-/// Chromium da o documento escrito com `document.write` como completo antes
-/// de as imagens chegarem; o upstream espera o evento `load` do protocolo.
-const _noLoadWait = 'fixme(porte): setContent nao espera os recursos da '
-    'pagina (o porte le document.readyState, nao o evento load)';
-
 const _expectedOutput =
     '<html><head></head><body><div>hello</div></body></html>';
 
@@ -67,7 +61,7 @@ void main() {
           '<img src="${t.server.PREFIX}$imgPath"></img>',
           timeout: const Duration(milliseconds: 1)));
       expect(error, isA<TimeoutException>());
-    }, skip: _noLoadWait);
+    });
 
     test('should respect default navigation timeout', () async {
       page().setDefaultNavigationTimeout(const Duration(milliseconds: 1));
@@ -77,7 +71,7 @@ void main() {
           page().setContent('<img src="${t.server.PREFIX}$imgPath"></img>'));
       expect('$error', contains('Timeout 1ms exceeded'));
       expect(error, isA<TimeoutException>());
-    }, skip: _noLoadWait);
+    });
 
     test('should await resources to load', () async {
       const imgPath = '/img.png';
@@ -91,7 +85,7 @@ void main() {
       expect(loaded, false);
       await (await imgResponse.future).close();
       await contentPromise;
-    }, skip: _noLoadWait);
+    });
 
     test('should work fast enough', () async {
       for (var i = 0; i < 20; ++i) {
@@ -138,10 +132,7 @@ void main() {
                   'navigating and changing the content.'));
         }
       }
-    },
-        skip: t.isWebKit
-            ? 'fixme(porte): no WebKit o content() durante a navegacao fica pendente'
-            : null);
+    });
 
     test('should return empty content there is no iframe src', () async {
       await page()
@@ -151,9 +142,36 @@ void main() {
           '<html><head></head><body></body></html>');
     }, skip: t.isWebKit ? 'fixme: there is no utility context' : null);
 
-    test('should handle timeout properly', () {},
-        skip: 'API ausente: avaliacao no mundo utilitario (toImpl)');
-    test('should handle timeout properly 2', () {},
-        skip: 'API ausente: avaliacao no mundo utilitario (toImpl)');
+    // O upstream mexe no mundo utilitario, onde o setContent dele roda; o
+    // do porte roda no mundo principal, entao e nele que o teste mexe.
+    test('should handle timeout properly', () async {
+      await page().evaluate('''() => {
+        window['saved'] = console.debug.bind(console);
+        console.debug = () => {};
+      }''');
+      final error = await errorOf(page().setContent('<div>hello</div>',
+          timeout: const Duration(milliseconds: 1000)));
+      expect('$error', contains('Timeout 1000ms exceeded'));
+
+      // Should recover after timeout.
+      await page().evaluate("() => { console.debug = window['saved']; }");
+      await page().setContent('<div>world</div>');
+      expect(await page().locator('div').textContent(), 'world');
+    },
+        skip: t.isFirefox
+            ? 'upstream skip: tampering with console.debug in utility world '
+                'does not work'
+            : null);
+
+    test('should handle timeout properly 2', () async {
+      await page().evaluate('''() => {
+        document.close = () => {
+          while (true) {}
+        };
+      }''');
+      final error = await errorOf(page().setContent('<div>hello</div>',
+          timeout: const Duration(milliseconds: 1000)));
+      expect('$error', contains('Timeout 1000ms exceeded'));
+    });
   });
 }
