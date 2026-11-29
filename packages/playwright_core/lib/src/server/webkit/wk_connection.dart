@@ -32,6 +32,19 @@ class WkPageProxySession extends WkTargetSession {
   bool _isClosed = false;
   bool get isClosed => _isClosed;
 
+  /// The commands still waiting for an answer, by the target they went to.
+  ///
+  /// A target that goes away answers nothing that was pending in it: when the
+  /// web process crashes, or is torn down, WebKit just reports
+  /// `Target.targetDestroyed`. Upstream's `WKSession.dispose` rejects every
+  /// callback of the session at that point; without the same here an
+  /// evaluation that was in flight when the renderer died waits forever.
+  final _pendingByTarget = <String, Set<int>>{};
+
+  /// Why each destroyed target is gone, so a command sent to it afterwards
+  /// fails at once instead of going out to nobody.
+  final _goneTargets = <String, String>{};
+
   WkPageProxySession(this.connection, this.pageProxyId);
 
   /// Completes with the targetId of the first page target in this proxy.
@@ -59,8 +72,14 @@ class WkPageProxySession extends WkTargetSession {
     if (tid == null) {
       throw PlaywrightException('No target attached to pageProxy $pageProxyId');
     }
+    final gone = _goneTargets[tid];
+    // A future, not a throw: callers chain `.catchError` on this, which a
+    // synchronous throw would bypass.
+    if (gone != null) return Future.error(PlaywrightException(gone));
     final id = connection.nextId();
     final completer = connection.registerCallback(id);
+    final pending = _pendingByTarget.putIfAbsent(tid, () => <int>{})..add(id);
+    completer.future.whenComplete(() => pending.remove(id)).ignore();
 
     final inner = <String, dynamic>{
       'id': id,
@@ -102,6 +121,19 @@ class WkPageProxySession extends WkTargetSession {
       return;
     }
 
+    if (method == 'Target.targetDestroyed') {
+      final destroyed = response.params?['targetId'] as String?;
+      if (destroyed != null) {
+        _rejectPending(
+            destroyed,
+            response.params?['crashed'] == true
+                ? 'Target crashed'
+                : _closedMessage);
+      }
+      emit(method, response.params);
+      return;
+    }
+
     if (method == 'Target.dispatchMessageFromTarget') {
       final messageStr = response.params?['message'] as String?;
       if (messageStr == null) return;
@@ -130,9 +162,32 @@ class WkPageProxySession extends WkTargetSession {
     emit(method, response.params);
   }
 
+  /// Upstream's TargetClosedError message.
+  static const _closedMessage =
+      'Target page, context or browser has been closed';
+
+  /// Fails every command still pending in [target], which will never answer
+  /// them, and every command sent to it from now on.
+  void _rejectPending(String target, String reason) {
+    _goneTargets[target] = reason;
+    final ids = _pendingByTarget.remove(target);
+    if (ids == null) return;
+    for (final id in ids.toList()) {
+      final completer = connection.takeCallback(id);
+      if (completer == null || completer.isCompleted) continue;
+      // ignore(): the caller may have stopped waiting already (an action
+      // that ran out its timeout); that must not become an unhandled error.
+      completer.future.ignore();
+      completer.completeError(PlaywrightException(reason));
+    }
+  }
+
   void onClosed() {
     if (_isClosed) return;
     _isClosed = true;
+    for (final target in _pendingByTarget.keys.toList()) {
+      _rejectPending(target, _closedMessage);
+    }
     emit('closed');
   }
 }

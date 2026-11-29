@@ -911,6 +911,14 @@ class LocatorImpl extends Locator {
       } on _NotResolved catch (error) {
         lastReason = error.reason;
       } catch (error) {
+        // A page whose renderer died, or that was closed, will not come
+        // back: upstream fails the action at once with the same message.
+        if (error is PlaywrightException &&
+            (error.message == 'Target crashed' ||
+                error.message ==
+                    'Target page, context or browser has been closed')) {
+          rethrow;
+        }
         // Navigation tears the context down mid-poll; retry instead of
         // failing the action.
         lastReason = error;
