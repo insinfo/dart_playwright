@@ -369,9 +369,6 @@ world</label><input id=control />''');
           isEmpty);
     });
 
-    test('getByRole should accept regexp with v flag', () async {},
-        skip: 'sem equivalente em Dart: RegExp nao tem a flag v');
-
     test('getByRole with description', () async {
       final page = t.page;
       await page.setContent('''

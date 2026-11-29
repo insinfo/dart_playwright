@@ -15,11 +15,6 @@ void main() {
   pageSpecs('page-wait-for-selector-1.spec.ts', (t) {
     Page page() => t.page;
 
-    test('should throw on waitFor', () {},
-        skip: 'Dart e tipado: nao ha opcao waitFor para recusar');
-    test('should tolerate waitFor=visible', () {},
-        skip: 'Dart e tipado: nao ha opcao waitFor para tolerar');
-
     test('should immediately resolve promise if node exists', () async {
       await page().goto(t.server.EMPTY_PAGE);
       final frame = page().mainFrame();

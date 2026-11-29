@@ -181,16 +181,17 @@ void main() {
           'anything');
     });
 
-    test('should have correct stack trace for timeout', () {},
-        skip: 'Sem equivalente: o stack do erro e o da VM Dart');
-    test('should throw for unknown state option', () {},
-        skip: 'Dart e tipado: state e um enum');
-    test('should throw for visibility option', () {},
-        skip: 'Dart e tipado: nao ha opcao visibility');
-    test('should throw for true state option', () {},
-        skip: 'Dart e tipado: state e um enum');
-    test('should throw for false state option', () {},
-        skip: 'Dart e tipado: state e um enum');
+    test('should have correct stack trace for timeout', () async {
+      StackTrace? stack;
+      try {
+        await page().waitForSelector('.zombo',
+            timeout: const Duration(milliseconds: 10));
+      } catch (_, s) {
+        stack = s;
+      }
+      // O stack assincrono da VM passa pelo teste que esperou.
+      expect('$stack', contains('wait_for_selector'));
+    });
 
     test('should support >> selector syntax', () async {
       await page().goto(t.server.EMPTY_PAGE);
