@@ -1,20 +1,16 @@
 // Porte de tests/page/page-goto.spec.ts.
 //
-// O `Page.goto` do porte nao devolve a Response: todo teste que le o
-// `response` fica como `API ausente`. `page.url()` e assincrono aqui.
+// `page.url()` e sincrono, como no upstream. O que o upstream le de
+// `page.on(...)` aqui vem dos streams `onRequest`/`onResponse`/...
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io' show HttpResponse;
 
 import 'package:playwright/playwright.dart';
 import 'package:test/test.dart';
 
 import 'page_specs_server.dart';
 
-/// O goto do WebKit e do Firefox so termina pelo `load`: a falha do recurso
-/// principal (204, conexao recusada) e a navegacao que substitui outra nao
-/// chegam a ele, que espera ate o prazo.
-const _wkNavFailure = 'fixme(porte): no WebKit e no Firefox a falha ou a '
-    'troca da navegacao nao chega ao goto';
-const _noResponse = 'API ausente: Page.goto devolvendo Response';
 const _noHttps = 'Sem equivalente: o servidor de teste do porte nao tem HTTPS';
 
 void main() {
@@ -32,6 +28,50 @@ void main() {
         if (name != null) log?.add('finished $name');
       });
     }
+
+    /// Os eventos de rede da pagina na ordem em que chegam, como os
+    /// `page.on('request' | 'requestfailed' | 'requestfinished' | 'response')`
+    /// dos testes de Cross-Origin-Opener-Policy.
+    ({List<String> events, Set<Request> requests}) recordNetwork() {
+      final events = <String>[];
+      final requests = <Request>{};
+      final subs = [
+        page().onRequest.listen((r) {
+          events.add('request');
+          requests.add(r);
+        }),
+        page().onRequestFailed.listen((r) {
+          events.add('requestfailed');
+          requests.add(r);
+        }),
+        page().onRequestFinished.listen((r) {
+          events.add('requestfinished');
+          requests.add(r);
+        }),
+        page().onResponse.listen((r) {
+          events.add('response');
+          requests.add(r.request());
+        }),
+      ];
+      addTearDown(() async {
+        for (final sub in subs) {
+          await sub.cancel();
+        }
+      });
+      return (events: events, requests: requests);
+    }
+
+    void coopRoute() => t.server.setRoute('/empty.html', (req, res) async {
+          res.headers.set('Cross-Origin-Opener-Policy', 'same-origin');
+          res.headers.set('content-type', 'text/html');
+          // Note: without 'onload', Firefox sometimes does not fire the load
+          // event over the protocol. The reason is unclear.
+          res.write('''
+            <div>Hello there!</div>
+            <script>window.onload = () => console.log('onload')</script>
+          ''');
+          await res.close();
+        });
 
     test('should work @smoke', () async {
       await page().goto(t.server.EMPTY_PAGE);
@@ -63,17 +103,131 @@ void main() {
       expect(page().url(), t.server.EMPTY_PAGE);
     });
 
-    for (final name in [
-      'should work cross-process',
-      'should work with cross-process that fails before committing',
-      'should work with Cross-Origin-Opener-Policy',
-      'should work with Cross-Origin-Opener-Policy and interception',
-      'should work with Cross-Origin-Opener-Policy after redirect',
-      'should capture iframe navigation request',
-      'should capture cross-process iframe navigation request',
-    ]) {
-      test(name, () {}, skip: _noResponse);
-    }
+    test('should work cross-process', () async {
+      await page().goto(t.server.EMPTY_PAGE);
+      expect(page().url(), t.server.EMPTY_PAGE);
+
+      final url = '${t.server.CROSS_PROCESS_PREFIX}/empty.html';
+      Frame? requestFrame;
+      final sub = page().onRequest.listen((r) {
+        if (r.url() == url) requestFrame = r.frame();
+      });
+      addTearDown(sub.cancel);
+      final response = (await page().goto(url))!;
+      expect(page().url(), url);
+      expect(response.frame(), page().mainFrame());
+      expect(requestFrame, page().mainFrame());
+      expect(response.url(), url);
+    });
+
+    test('should work with cross-process that fails before committing',
+        () async {
+      t.server.setRoute('/empty.html', (req, res) async {
+        final socket = await res.detachSocket(writeHeaders: false);
+        socket.destroy();
+      });
+      final response1 =
+          (await page().goto('${t.server.CROSS_PROCESS_PREFIX}/title.html'))!;
+      await response1.finished();
+      final error = await errorOf(page().goto(t.server.EMPTY_PAGE));
+      expect(error, isA<Exception>());
+    });
+
+    test('should work with Cross-Origin-Opener-Policy', () async {
+      coopRoute();
+      final recorded = recordNetwork();
+      final response = (await page().goto(t.server.EMPTY_PAGE))!;
+      expect(page().url(), t.server.EMPTY_PAGE);
+      await response.finished();
+      await expectPoll(() async => List.of(recorded.events),
+          ['request', 'response', 'requestfinished']);
+      expect(recorded.requests.length, 1);
+      expect(response.request().failure(), isNull);
+    });
+
+    test('should work with Cross-Origin-Opener-Policy and interception',
+        () async {
+      coopRoute();
+      final recorded = recordNetwork();
+      await page().route('**/*', (route) async {
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        await route.continue_();
+      });
+      final response = (await page().goto(t.server.EMPTY_PAGE))!;
+      expect(page().url(), t.server.EMPTY_PAGE);
+      await response.finished();
+      await expectPoll(() async => List.of(recorded.events),
+          ['request', 'response', 'requestfinished']);
+      expect(recorded.requests.length, 1);
+      expect(response.request().failure(), isNull);
+    });
+
+    test('should work with Cross-Origin-Opener-Policy after redirect',
+        () async {
+      t.server.setRedirect('/redirect', '/empty.html');
+      coopRoute();
+      final recorded = recordNetwork();
+      final response = (await page().goto('${t.server.PREFIX}/redirect'))!;
+      expect(page().url(), t.server.EMPTY_PAGE);
+      await response.finished();
+      await expectPoll(() async => List.of(recorded.events), [
+        'request',
+        'response',
+        'requestfinished',
+        'request',
+        'response',
+        'requestfinished'
+      ]);
+      expect(recorded.requests.length, 2);
+      expect(response.request().failure(), isNull);
+      final firstRequest = response.request().redirectedFrom();
+      expect(firstRequest, isNotNull);
+      expect(firstRequest!.url(), '${t.server.PREFIX}/redirect');
+    });
+
+    test('should capture iframe navigation request', () async {
+      await page().goto(t.server.EMPTY_PAGE);
+      expect(page().url(), t.server.EMPTY_PAGE);
+
+      Frame? requestFrame;
+      final sub = page().onRequest.listen((r) {
+        if (r.url() == '${t.server.PREFIX}/frames/frame.html') {
+          requestFrame = r.frame();
+        }
+      });
+      addTearDown(sub.cancel);
+      final response =
+          (await page().goto('${t.server.PREFIX}/frames/one-frame.html'))!;
+      expect(page().url(), '${t.server.PREFIX}/frames/one-frame.html');
+      expect(response.frame(), page().mainFrame());
+      expect(response.url(), '${t.server.PREFIX}/frames/one-frame.html');
+
+      expect(page().frames().length, 2);
+      expect(requestFrame, page().frames()[1]);
+    });
+
+    test('should capture cross-process iframe navigation request', () async {
+      await page().goto(t.server.EMPTY_PAGE);
+      expect(page().url(), t.server.EMPTY_PAGE);
+
+      Frame? requestFrame;
+      final sub = page().onRequest.listen((r) {
+        if (r.url() == '${t.server.CROSS_PROCESS_PREFIX}/frames/frame.html') {
+          requestFrame = r.frame();
+        }
+      });
+      addTearDown(sub.cancel);
+      final response = (await page()
+          .goto('${t.server.CROSS_PROCESS_PREFIX}/frames/one-frame.html'))!;
+      expect(page().url(),
+          '${t.server.CROSS_PROCESS_PREFIX}/frames/one-frame.html');
+      expect(response.frame(), page().mainFrame());
+      expect(response.url(),
+          '${t.server.CROSS_PROCESS_PREFIX}/frames/one-frame.html');
+
+      expect(page().frames().length, 2);
+      expect(requestFrame, page().frames()[1]);
+    });
 
     test('should work with anchor navigation', () async {
       await page().goto(t.server.EMPTY_PAGE);
@@ -84,13 +238,26 @@ void main() {
       expect(page().url(), '${t.server.EMPTY_PAGE}#bar');
     });
 
-    for (final name in [
-      'should work with redirects',
-      'should navigate to about:blank',
-      'should return response when page changes its URL after load',
-    ]) {
-      test(name, () {}, skip: _noResponse);
-    }
+    test('should work with redirects', () async {
+      t.server.setRedirect('/redirect/1.html', '/redirect/2.html');
+      t.server.setRedirect('/redirect/2.html', '/empty.html');
+      final response =
+          (await page().goto('${t.server.PREFIX}/redirect/1.html'))!;
+      expect(response.status(), 200);
+      expect(page().url(), t.server.EMPTY_PAGE);
+    });
+
+    test('should navigate to about:blank', () async {
+      final response = await page().goto('about:blank');
+      expect(response, isNull);
+    });
+
+    test('should return response when page changes its URL after load',
+        () async {
+      final response =
+          (await page().goto('${t.server.PREFIX}/historyapi.html'))!;
+      expect(response.status(), 200);
+    });
 
     void frame204() => t.server.setRoute('/frames/frame.html', (req, res) {
           res.statusCode = 204;
@@ -125,14 +292,22 @@ void main() {
     },
         skip: t.isWebKit && t.isLinux
             ? 'fixme: Regressed in playwright-browsers#1297'
-            : !t.isChromium
-                ? _wkNavFailure
-                : null);
+            : null);
 
-    test('should navigate to empty page with domcontentloaded', () {},
-        skip: _noResponse);
-    test('should work when page calls history API in beforeunload', () {},
-        skip: _noResponse);
+    test('should navigate to empty page with domcontentloaded', () async {
+      final response = (await page().goto(t.server.EMPTY_PAGE,
+          waitUntil: WaitUntilState.domcontentloaded))!;
+      expect(response.status(), 200);
+    });
+
+    test('should work when page calls history API in beforeunload', () async {
+      await page().goto(t.server.EMPTY_PAGE);
+      await page().evaluate('''() => {
+        window.addEventListener('beforeunload', () => history.replaceState(null, 'initial', window.location.href), false);
+      }''');
+      final response = (await page().goto('${t.server.PREFIX}/grid.html'))!;
+      expect(response.status(), 200);
+    });
 
     test('should fail when navigating to bad url', () async {
       final error = await errorOf(page().goto('asdfasdf'));
@@ -150,10 +325,6 @@ void main() {
         'should not crash when navigating to bad SSL after a cross origin navigation',
         () {},
         skip: _noHttps);
-    test('should not throw if networkidle0 is passed as an option', () {},
-        skip: 'Dart e tipado: waitUntil e um enum');
-    test('should throw if networkidle2 is passed as an option', () {},
-        skip: 'Dart e tipado: waitUntil e um enum');
 
     test('should fail when main resources failed to load', () async {
       final error =
@@ -167,7 +338,7 @@ void main() {
       } else {
         expect('$error', contains('NS_ERROR_CONNECTION_REFUSED'));
       }
-    }, skip: !t.isChromium ? _wkNavFailure : null);
+    });
 
     test('should fail when exceeding maximum navigation timeout', () async {
       t.server.setRoute('/empty.html', (req, res) => Completer<void>().future);
@@ -240,8 +411,35 @@ void main() {
       await expectPoll(() async => loaded, true);
     });
 
-    test('should fail when replaced by another navigation', () {},
-        skip: _noResponse);
+    test('should fail when replaced by another navigation', () async {
+      Future<Response?>? anotherPromise;
+      t.server.setRoute('/empty.html', (req, res) {
+        anotherPromise = page().goto('${t.server.PREFIX}/one-style.html');
+        // Hang request to empty.html.
+        return Completer<void>().future;
+      });
+      final error = await errorOf(page().goto('${t.server.PREFIX}/empty.html'));
+      await anotherPromise;
+      if (t.isChromium) {
+        expect('$error', contains('net::ERR_ABORTED'));
+      } else if (t.isWebKit) {
+        expect(
+            '$error',
+            contains('Navigation to "${t.server.PREFIX}/empty.html" is '
+                'interrupted by another navigation to '
+                '"${t.server.PREFIX}/one-style.html"'));
+      } else {
+        // Firefox might yield either NS_BINDING_ABORTED or 'navigation
+        // interrupted by another one'.
+        expect(
+            '$error'.contains('Navigation to "${t.server.PREFIX}/empty.html" '
+                    'is interrupted by another navigation to '
+                    '"${t.server.PREFIX}/one-style.html"') ||
+                '$error'.contains('NS_BINDING_ABORTED'),
+            isTrue,
+            reason: '$error');
+      }
+    });
 
     test('js redirect overrides url bar navigation ', () async {
       htmlRoute('/a', '''
@@ -280,7 +478,7 @@ void main() {
         expect('$error', contains('NS_BINDING_ABORTED'));
         await expectPoll(() async => page().url(), '${t.server.PREFIX}/c');
       }
-    }, skip: !t.isChromium ? _wkNavFailure : null);
+    });
 
     test(
         'should succeed on url bar navigation when there is pending navigation',
@@ -310,31 +508,60 @@ void main() {
       expect(page().url(), '${t.server.PREFIX}/b');
     });
 
-    for (final name in [
-      'should work when navigating to valid url',
-      'should work when navigating to data url',
-      'should work when navigating to 404',
-      'should return last response in redirect chain',
-    ]) {
-      test(name, () {}, skip: _noResponse);
-    }
+    test('should work when navigating to valid url', () async {
+      final response = (await page().goto(t.server.EMPTY_PAGE))!;
+      expect(response.ok(), isTrue);
+    });
 
-    for (final name in [
-      'should not leak listeners during navigation',
-      'should not leak listeners during bad navigation',
-      'should not leak listeners during 20 waitForNavigation',
-    ]) {
-      test(name, () {},
-          skip: 'Sem equivalente: o aviso MaxListenersExceeded e do Node');
-    }
+    test('should work when navigating to data url', () async {
+      final response = await page().goto('data:text/html,hello');
+      expect(response, isNull);
+    });
 
-    for (final name in [
-      'should navigate to dataURL and not fire dataURL requests',
-      'should navigate to URL with hash and fire requests without hash',
-      'should work with self requesting page',
-    ]) {
-      test(name, () {}, skip: _noResponse);
-    }
+    test('should work when navigating to 404', () async {
+      final response = (await page().goto('${t.server.PREFIX}/not-found'))!;
+      expect(response.ok(), isFalse);
+      expect(response.status(), 404);
+    });
+
+    test('should return last response in redirect chain', () async {
+      t.server.setRedirect('/redirect/1.html', '/redirect/2.html');
+      t.server.setRedirect('/redirect/2.html', '/redirect/3.html');
+      t.server.setRedirect('/redirect/3.html', t.server.EMPTY_PAGE);
+      final response =
+          (await page().goto('${t.server.PREFIX}/redirect/1.html'))!;
+      expect(response.ok(), isTrue);
+      expect(response.url(), t.server.EMPTY_PAGE);
+    });
+
+    test('should navigate to dataURL and not fire dataURL requests', () async {
+      final requests = <Request>[];
+      final sub = page().onRequest.listen(requests.add);
+      addTearDown(sub.cancel);
+      const dataURL = 'data:text/html,<div>yo</div>';
+      final response = await page().goto(dataURL);
+      expect(response, isNull);
+      expect(requests.length, 0);
+    });
+
+    test('should navigate to URL with hash and fire requests without hash',
+        () async {
+      final requests = <Request>[];
+      final sub = page().onRequest.listen(requests.add);
+      addTearDown(sub.cancel);
+      final response = (await page().goto('${t.server.EMPTY_PAGE}#hash'))!;
+      expect(response.status(), 200);
+      expect(response.url(), t.server.EMPTY_PAGE);
+      expect(requests.length, 1);
+      expect(requests[0].url(), t.server.EMPTY_PAGE);
+    });
+
+    test('should work with self requesting page', () async {
+      final response =
+          (await page().goto('${t.server.PREFIX}/self-request.html'))!;
+      expect(response.status(), 200);
+      expect(response.url(), contains('self-request.html'));
+    });
 
     test('should fail when navigating and show the url at the error message',
         () {},
@@ -371,9 +598,7 @@ void main() {
       expect('$error',
           contains('"referer" is already specified as extra HTTP header'));
       expect('$error', contains('${t.server.PREFIX}/grid.html'));
-    },
-        skip:
-            'fixme(porte): o goto nao confere o referer contra os extraHTTPHeaders da pagina');
+    });
 
     test('should override referrer-policy', () async {
       t.server.setRoute('/grid.html', (req, res) {
@@ -390,7 +615,7 @@ void main() {
       await t.server.waitForRequest('/one-style.html');
       await page().goto('${t.server.PREFIX}/empty.html');
       expect('${await failed}', isNotEmpty);
-    }, skip: !t.isChromium ? _wkNavFailure : null);
+    });
 
     test('should work with lazy loading iframes', () async {
       await page().goto('${t.server.PREFIX}/frames/lazy-frame.html');
@@ -400,8 +625,21 @@ void main() {
             ? 'fixme(porte): no WebKit o iframe lazy nao aparece em page.frames()'
             : null);
 
-    test('should report raw buffer for main resource', () {},
-        skip: _noResponse);
+    test('should report raw buffer for main resource', () async {
+      t.server.setRoute('/empty.html', (req, res) async {
+        res.statusCode = 200;
+        res.add(utf8.encode('Ü (lowercase ü)'));
+        await res.close();
+      });
+      final response = (await page().goto('${t.server.PREFIX}/empty.html'))!;
+      final body = await response.body();
+      expect(utf8.decode(body), 'Ü (lowercase ü)');
+    },
+        // it.fail do upstream: o Chromium (e o WebKit no Windows) manda o
+        // recurso principal como texto.
+        skip: t.isChromium || (t.isWebKit && t.isWindows)
+            ? 'upstream it.fail: Chromium sends main resource as text'
+            : null);
 
     test('should not throw unhandled rejections on invalid url', () async {
       final e =
@@ -409,8 +647,31 @@ void main() {
       expect('$e', contains('Panel Title'));
     });
 
-    test('should not crash when RTCPeerConnection is used', () {},
-        skip: 'Sem equivalente: o asset rtc.html nao foi copiado');
+    test('should not crash when RTCPeerConnection is used', () async {
+      t.server.setRoute('/rtc.html', (req, res) async {
+        res.headers.set('content-type', 'text/html');
+        res.write('''
+          <!DOCTYPE html>
+          <html>
+            <body>
+              <script>
+                window.RTCPeerConnection && new window.RTCPeerConnection({
+                  iceServers: []
+                });
+              </script>
+            </body>
+          </html>
+        ''');
+        await res.close();
+      });
+      await page().goto('${t.server.PREFIX}/rtc.html');
+      await page().evaluate('''() => {
+        // RTCPeerConnection is not present on WebKit Linux
+        window.RTCPeerConnection && new window.RTCPeerConnection({
+          iceServers: []
+        });
+      }''');
+    });
 
     test('should properly wait for load', () async {
       t.server.setRoute('/slow.js', (req, res) async {
@@ -430,13 +691,59 @@ void main() {
       ]);
     });
 
-    for (final name in [
-      'should not resolve goto upon window.stop()',
-      'should return from goto if new navigation is started',
-      'should return when navigation is committed if commit is specified',
-    ]) {
-      test(name, () {}, skip: _noResponse);
-    }
+    test('should not resolve goto upon window.stop()', () async {
+      final response = Completer<HttpResponse>();
+      t.server.setRoute('/module.js', (req, res) {
+        res.headers.set('Content-Type', 'text/javascript');
+        response.complete(res);
+        return Completer<void>().future;
+      });
+      var done = false;
+      unawaited(page()
+          .goto('${t.server.PREFIX}/window-stop.html')
+          .then((_) => done = true)
+          .catchError((Object _) => false));
+      await t.server.waitForRequest('/module.js');
+      expect(done, isFalse);
+      // give it some time to erroneously resolve
+      await page().waitForTimeout(const Duration(seconds: 1));
+      await (await response.future).close();
+      // give it more time to erroneously resolve
+      await page().waitForTimeout(const Duration(seconds: 1));
+      expect(done, isFalse);
+    },
+        skip: t.isFirefox
+            ? 'upstream fixme: load/domcontentloaded events are flaky'
+            : null);
+
+    test('should return from goto if new navigation is started', () async {
+      t.server.setRoute('/slow.js', (req, res) => Completer<void>().future);
+      var finished = false;
+      final navigation = page()
+          .goto('${t.server.PREFIX}/load-event/load-event.html')
+          .then((r) {
+        finished = true;
+        return r;
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 500));
+      expect(finished, isFalse);
+      await page().goto(t.server.EMPTY_PAGE);
+      expect((await navigation)!.status(), 200);
+    });
+
+    test('should return when navigation is committed if commit is specified',
+        () async {
+      t.server.setRoute('/script.js', (req, res) => Completer<void>().future);
+      t.server.setRoute('/empty.html', (req, res) async {
+        res.headers.set('content-type', 'text/html');
+        res.write('<title>Hello</title><script src="script.js"></script>');
+        await res.close();
+      });
+      final response = (await page()
+          .goto(t.server.EMPTY_PAGE, waitUntil: WaitUntilState.commit))!;
+      expect(response.status(), 200);
+      expect(await page().title(), 'Hello');
+    });
 
     test('should wait for load when iframe attaches and detaches', () async {
       htmlRoute('/empty.html', '''
