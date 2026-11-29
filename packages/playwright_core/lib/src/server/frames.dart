@@ -145,17 +145,26 @@ class CoreFrame {
 
   /// The frame's full HTML.
   Future<String> content() async {
+    const navigating = 'Unable to retrieve content because the page is '
+        'navigating and changing the content.';
     final dynamic result;
     try {
       result = await evaluate(kContentExpression);
     } catch (error) {
       if (isExecutionContextGone(error)) {
-        throw PlaywrightException('Unable to retrieve content because the '
-            'page is navigating and changing the content.');
+        throw PlaywrightException(navigating);
       }
       rethrow;
     }
-    return result?.toString() ?? '';
+    final content = result?.toString() ?? '';
+    // A document that just committed has no root until the parser starts.
+    // Upstream reads the content in the utility world, whose context comes
+    // later than the main world's this port uses, so it never sees that
+    // moment; a navigation in progress is what it is, and what it says.
+    if (content.isEmpty && !_lifecycleEvents.contains('DOMContentLoaded')) {
+      throw PlaywrightException(navigating);
+    }
+    return content;
   }
 
   /// Replaces this frame's document with [html] and waits for it to reach

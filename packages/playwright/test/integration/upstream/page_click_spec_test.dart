@@ -922,14 +922,9 @@ void main() {
     });
 
     test('should not hang when frame is detached', () async {
-      // O upstream parte de about:blank, anexa o frame em EMPTY_PAGE e navega
-      // com frame.goto; no porte o goto de iframe nao termina no Firefox e o
-      // iframe anexado a about:blank fica sem documento no WebKit (areas de
-      // navegacao e de frames). O teste so precisa de um frame com
-      // button.html, entao a pagina vai a EMPTY_PAGE e o frame ja nasce nele.
-      await page().goto(t.server.EMPTY_PAGE);
-      final frame = await attachFrame(
-          page(), 'frame1', '${t.server.PREFIX}/input/button.html');
+      await attachFrame(page(), 'frame1', t.server.EMPTY_PAGE);
+      final frame = page().frames()[1];
+      await frame.goto('${t.server.PREFIX}/input/button.html');
 
       // Start moving the button.
       await frame.evalOnSelector('button', '''(button) => {
