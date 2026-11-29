@@ -66,7 +66,7 @@ class PosixProcess {
   /// Returning means the process is gone, killed or not, as upstream's
   /// `kill()` awaits the actual exit: a relaunch on the same profile must
   /// not find the old browser still holding it.
-  Future<void> terminate({Duration grace = const Duration(seconds: 5)}) async {
+  Future<void> terminate({Duration grace = kGracefulExitTimeout}) async {
     if (!_killed) {
       try {
         await process.exitCode.timeout(grace);

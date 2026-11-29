@@ -70,7 +70,7 @@ class Win32Process {
   /// termination; until it completes the old browser still holds its
   /// profile (Firefox's `parent.lock`, Chromium's `lockfile`), and a relaunch
   /// on the same `userDataDir` in that window is refused by the browser.
-  Future<void> terminate({Duration grace = const Duration(seconds: 5)}) async {
+  Future<void> terminate({Duration grace = kGracefulExitTimeout}) async {
     if (!_killed) {
       await _waitWhileActive(grace);
       _forceKill();
