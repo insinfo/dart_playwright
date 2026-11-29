@@ -32,9 +32,9 @@ const browsersJsonString = '''
     },
     {
       "name": "webkit",
-      "revision": "2333",
+      "revision": "2364",
       "installByDefault": true,
-      "browserVersion": "26.5",
+      "browserVersion": "26.6",
       "title": "WebKit"
     },
     {

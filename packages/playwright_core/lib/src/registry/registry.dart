@@ -123,6 +123,11 @@ class BrowserRegistry {
     if (descriptor == null) return null;
     final platform = HostPlatform.detect();
     var downloadPath = _downloadPaths[browserName]?[platform];
+    if (platform.startsWith('linux-') &&
+        _linuxBuilds.containsKey(browserName)) {
+      downloadPath = linuxDownloadPath(
+          browserName, HostPlatform.linuxBuild(), platform == 'linux-arm64');
+    }
     if (downloadPath != null) {
       if (browserName == 'webkit' && platform.startsWith('mac-')) {
         downloadPath = downloadPath.replaceFirst('webkit-mac-15',
@@ -249,15 +254,11 @@ const _downloadPaths = <String, Map<String, String?>>{
     'win-x64': 'builds/firefox/%s/firefox-win64.zip',
     'mac-x64': 'builds/firefox/%s/firefox-mac.zip',
     'mac-arm64': 'builds/firefox/%s/firefox-mac-arm64.zip',
-    'linux-x64': 'builds/firefox/%s/firefox-ubuntu-22.04.zip',
-    'linux-arm64': 'builds/firefox/%s/firefox-ubuntu-22.04-arm64.zip',
   },
   'webkit': {
     'win-x64': 'builds/webkit/%s/webkit-win64.zip',
     'mac-x64': 'builds/webkit/%s/webkit-mac-15.zip',
     'mac-arm64': 'builds/webkit/%s/webkit-mac-15-arm64.zip',
-    'linux-x64': 'builds/webkit/%s/webkit-ubuntu-22.04.zip',
-    'linux-arm64': 'builds/webkit/%s/webkit-ubuntu-22.04-arm64.zip',
   },
   'ffmpeg': {
     'win-x64': 'builds/ffmpeg/%s/ffmpeg-win64.zip',
@@ -267,6 +268,34 @@ const _downloadPaths = <String, Map<String, String?>>{
     'linux-arm64': 'builds/ffmpeg/%s/ffmpeg-linux-arm64.zip',
   },
 };
+
+/// O build Linux do Firefox e do WebKit e compilado por distribuicao, como
+/// na tabela `DOWNLOAD_PATHS` do upstream: o do Ubuntu 22.04 roda num 24.04
+/// contra bibliotecas que nao sao as dele.
+const _linuxBuilds = <String, Map<String, String>>{
+  'firefox': {
+    'ubuntu22.04': 'ubuntu-22.04',
+    'ubuntu24.04': 'ubuntu-24.04',
+    'ubuntu26.04': 'ubuntu-24.04',
+    'debian12': 'debian-12',
+    'debian13': 'debian-13',
+  },
+  'webkit': {
+    'ubuntu22.04': 'ubuntu-22.04',
+    'ubuntu24.04': 'ubuntu-24.04',
+    'ubuntu26.04': 'ubuntu-26.04',
+    'debian12': 'debian-12',
+    'debian13': 'debian-13',
+  },
+};
+
+/// Caminho do zip de [browserName] para a distribuicao [linuxBuild] (como
+/// `HostPlatform.linuxBuild` a devolve), ou `null` se ela nao tem build.
+String? linuxDownloadPath(String browserName, String? linuxBuild, bool arm64) {
+  final build = _linuxBuilds[browserName]?[linuxBuild];
+  if (build == null) return null;
+  return 'builds/$browserName/%s/$browserName-$build${arm64 ? '-arm64' : ''}.zip';
+}
 
 /// Os dois executaveis que vem do Chrome for Testing, por plataforma
 /// (`cftUrl` do `registry/index.ts` do upstream).

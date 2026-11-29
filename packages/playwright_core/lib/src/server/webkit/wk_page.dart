@@ -420,9 +420,24 @@ class WkPage extends EventEmitter
     // _handleFrameTree) or waitForMainFrame() would never complete.
     final result = await session.sendToTarget('Page.getResourceTree');
     _handleFrameTree(result['frameTree'] as Map<String, dynamic>);
-    if (session.targetIsPaused) {
+  }
+
+  /// Lets a target that WebKit created paused start loading.
+  ///
+  /// Separate from [initialize] because the context's emulation has to land
+  /// in between, as in wkPage.ts#_onTargetCreated: upstream resumes only
+  /// after `_initializePageProxySession` (which sets the viewport) and
+  /// `_initializeSession` have finished. A page resumed first starts painting
+  /// at the default 1280x720 and is then resized under the compositor; on
+  /// Linux, WebKit's software path then copies 1280-pixel rows into the new
+  /// 800x600 buffer and the web process dies with SIGSEGV.
+  Future<void> resumeIfPaused() async {
+    if (!session.targetIsPaused) return;
+    session.targetIsPaused = false;
+    // sendMayFail upstream: a target that went away has nothing to resume.
+    try {
       await session.send('Target.resume', {'targetId': session.targetId});
-    }
+    } catch (_) {}
   }
 
   void _handleFrameTree(Map<String, dynamic> frameTree) {

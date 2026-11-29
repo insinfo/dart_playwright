@@ -14,6 +14,17 @@
   the call used to surface them as an unhandled error, with no stack, in
   whatever test was running. Chromium still reports an invalid status or an
   unsafe header, and an unknown abort code still throws.
+- Registry: on Linux, Firefox and WebKit are downloaded for the host
+  distribution (Ubuntu 22.04/24.04/26.04, Debian 12/13), as upstream does.
+  Every Linux used to get the Ubuntu 22.04 build.
+- WebKit rolled to r2364 (26.6). On Linux, r2333's web process crashed
+  (`Target crashed`) on its compositor thread: Mesa's software EGL path
+  copied a frame past the end of its 800x600 shared-memory buffer. Upstream
+  hit the same compositor crash and fixed it by rolling to r2364
+  (microsoft/playwright#42637). `Emulation.setAuthCredentials` takes a list
+  of credentials from that revision on.
+- WebKit: a new page gets the context's viewport and emulation before its
+  target is resumed, as in upstream's `wkPage.ts`.
 
 ## 0.1.0
 
