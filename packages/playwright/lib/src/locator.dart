@@ -1814,29 +1814,19 @@ class LocatorImpl extends Locator {
   @override
   Future<BoundingBox?> boundingBox(
       {Duration? timeout, bool strict = true}) async {
-    final result = await _run('''
-        const rect = el.getBoundingClientRect();
-        let x = rect.x, y = rect.y;
-        let win = el.ownerDocument.defaultView;
-        while (win && win !== win.parent) {
-          let owner = null;
-          try { owner = win.frameElement; } catch (e) { break; }
-          if (!owner) break;
-          const ownerRect = owner.getBoundingClientRect();
-          const style = owner.ownerDocument.defaultView.getComputedStyle(owner);
-          x += ownerRect.x + (parseFloat(style.borderLeftWidth) || 0) + (parseFloat(style.paddingLeft) || 0);
-          y += ownerRect.y + (parseFloat(style.borderTopWidth) || 0) + (parseFloat(style.paddingTop) || 0);
-          win = win.parent;
-        }
-        return { x, y, width: rect.width, height: rect.height };
-      ''', timeout: timeout, strict: strict);
-    if (result is! Map) return null;
-    return BoundingBox(
-      (result['x'] as num).toDouble(),
-      (result['y'] as num).toDouble(),
-      (result['width'] as num).toDouble(),
-      (result['height'] as num).toDouble(),
-    );
+    // Upstream's `_withElement(h => h.boundingBox())`: the box comes from
+    // the protocol, in the top-level viewport.
+    final target = await _waitForActionable(
+        states: const [], timeout: timeout, strict: strict);
+    final handle =
+        await target.frame.evaluateHandleInjected('() => ${target.resolver}');
+    try {
+      final rect = await _corePage.getBoundingBox(handle);
+      if (rect == null) return null;
+      return BoundingBox(rect.x, rect.y, rect.width, rect.height);
+    } finally {
+      await handle.dispose().catchError((Object _) {});
+    }
   }
 
   @override

@@ -546,6 +546,39 @@ class CrPage extends EventEmitter
   }
 
   @override
+  Future<List<CoreQuad>?> getContentQuads(CoreJSHandle handle) async {
+    try {
+      final result = await session
+          .send('DOM.getContentQuads', {'objectId': handle.objectId});
+      return quadsFromFlatLists(result['quads']);
+    } catch (_) {
+      // sendMayFail upstream: a node with no layout object has no quads.
+      return null;
+    }
+  }
+
+  @override
+  Future<CoreRect?> getBoundingBox(CoreJSHandle handle) async {
+    final Map<String, dynamic> result;
+    try {
+      result =
+          await session.send('DOM.getBoxModel', {'objectId': handle.objectId});
+    } catch (_) {
+      return null;
+    }
+    final quad = quadsFromFlatLists([result['model']['border']]).first;
+    return quadsBoundingRect([quad]);
+  }
+
+  @override
+  Future<void> scrollIntoViewIfNeeded(CoreJSHandle handle) async {
+    try {
+      await session
+          .send('DOM.scrollIntoViewIfNeeded', {'objectId': handle.objectId});
+    } catch (_) {}
+  }
+
+  @override
   Future<void> waitForLoadState(
       {WaitUntilState state = WaitUntilState.load, Duration? timeout}) async {
     final frame = await frameManager.waitForMainFrame();

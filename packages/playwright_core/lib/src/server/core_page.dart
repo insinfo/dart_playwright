@@ -10,6 +10,7 @@ import 'core_browser.dart';
 import 'core_coverage.dart';
 import 'core_events.dart';
 import 'core_file_chooser.dart';
+import 'core_quads.dart';
 import 'core_screenshot.dart';
 import 'core_timeout_settings.dart';
 import 'dialog.dart';
@@ -54,6 +55,7 @@ export 'keyboard.dart' show Keyboard;
 export 'mouse.dart' show Mouse, RawMouse, RawTouchscreen, Touchscreen;
 export 'frames.dart' show CoreFrame, CoreFrameManager;
 export 'core_coverage.dart';
+export 'core_quads.dart';
 export 'init_scripts.dart'
     show
         CoreBinding,
@@ -233,6 +235,23 @@ abstract class CorePage extends EventEmitter {
   /// The frame owned by the `iframe`/`frame` element [handle] points at,
   /// or null when the element is not a frame owner.
   Future<CoreFrame?> contentFrame(CoreJSHandle handle);
+
+  /// The content quads of the node behind [handle], in the top-level
+  /// viewport's CSS pixels, as upstream's `delegate.getContentQuads`: every
+  /// owning iframe's position and transform is already applied by the
+  /// engine. Null when the node has no layout box (or is gone).
+  Future<List<CoreQuad>?> getContentQuads(CoreJSHandle handle);
+
+  /// The border box of the node behind [handle] in the top-level viewport's
+  /// CSS pixels, as upstream's `delegate.getBoundingBox`; null when it has
+  /// no layout box.
+  Future<CoreRect?> getBoundingBox(CoreJSHandle handle);
+
+  /// Scrolls the node behind [handle] into view through the protocol, as
+  /// upstream's `scrollRectIntoViewIfNeeded`: unlike an in-page
+  /// `scrollIntoView`, it also scrolls ancestor frames in another origin.
+  /// Best effort; a node with no layout box is left alone.
+  Future<void> scrollIntoViewIfNeeded(CoreJSHandle handle);
 
   /// Evaluates [expression] in [frame]'s context.
   Future<dynamic> evaluateInFrame(CoreFrame frame, String expression);
@@ -1519,6 +1538,20 @@ mixin CorePageInputHelpers {
 
   /// The frame an `iframe` handle owns.
   Future<CoreFrame?> contentFrame(CoreJSHandle handle);
+
+  /// See [CorePage.getContentQuads].
+  Future<List<CoreQuad>?> getContentQuads(CoreJSHandle handle);
+
+  /// See [CorePage.scrollIntoViewIfNeeded].
+  Future<void> scrollIntoViewIfNeeded(CoreJSHandle handle);
+
+  /// See [CorePage.getBoundingBox]. Firefox and WebKit answer it from the
+  /// content quads, as upstream; Chromium overrides it with the box model.
+  Future<CoreRect?> getBoundingBox(CoreJSHandle handle) async {
+    final quads = await getContentQuads(handle);
+    return quads == null ? null : quadsBoundingRect(quads);
+  }
+
   CoreFrame get mainFrame;
 
   /// The page keyboard; classes using this mixin must provide it.
@@ -1645,111 +1678,76 @@ mixin CorePageInputHelpers {
 
   /// Like [clickPointFor], for an element inside [frame].
   ///
-  /// The returned point is in the top-level viewport's coordinates: the
-  /// element's rect is shifted by each owning `iframe`'s border box up the
-  /// chain, which is how the mouse events (dispatched page-wide) land on it.
-  /// A cross-origin owner is not reachable from inside the child document
-  /// (`window.frameElement` is null there), so at that boundary the owner is
-  /// found from the parent's side and the walk goes on from it.
+  /// The returned point is in the top-level viewport's coordinates. In the
+  /// main frame it is the in-page point. Inside an iframe it comes from the
+  /// engine's content quads, as upstream's `_clickablePoint`/`_offsetPoint`
+  /// do for every element: the engine has already applied each owning
+  /// iframe's position and CSS transform, and reaches owners in another
+  /// origin that the child document cannot see.
   Future<({double x, double y})> clickPointForTarget(
       CoreFrame frame, String resolverJs,
       {({double x, double y})? position}) async {
     final offset =
         position == null ? 'null' : '{ x: ${position.x}, y: ${position.y} }';
-    final result = await evaluateInjected(frame, '''
-      () => {
+    // Scrolls the element into view and runs the in-frame checks (visible,
+    // inside the frame's viewport), failing with their messages.
+    final check = '''
         const el = $resolverJs;
         if (!el || !el.isConnected) throw new Error('Element is not attached to the DOM');
         const point = window.__pwDart.clickablePoint(el, $offset);
         if (point.error) throw new Error(point.error);
-        let x = point.x;
-        let y = point.y;
-        let win = el.ownerDocument.defaultView;
-        let hops = 0;
-        while (win && win !== win.parent) {
-          let owner = null;
-          try { owner = win.frameElement; } catch (e) { break; }
-          if (!owner) break;
-          const ownerRect = owner.getBoundingClientRect();
-          const style = owner.ownerDocument.defaultView.getComputedStyle(owner);
-          x += ownerRect.x + (parseFloat(style.borderLeftWidth) || 0) + (parseFloat(style.paddingLeft) || 0);
-          y += ownerRect.y + (parseFloat(style.borderTopWidth) || 0) + (parseFloat(style.paddingTop) || 0);
-          win = win.parent;
-          hops++;
+    ''';
+    if (frame.parentFrame == null) {
+      final result =
+          await evaluateInjected(frame, '() => { $check return point; }');
+      final map = result as Map;
+      return (x: (map['x'] as num).toDouble(), y: (map['y'] as num).toDouble());
+    }
+    final handle =
+        await evaluateHandleInjected(frame, '() => { $check return el; }');
+    try {
+      // An owner iframe in another origin is not scrolled by the in-page
+      // scrollIntoView; the protocol scroll reaches it.
+      await scrollIntoViewIfNeeded(handle);
+      final quads = await getContentQuads(handle);
+      if (position != null) {
+        // Relative to the padding box, to line up with offsetX/offsetY.
+        final box = quads == null ? null : quadsBoundingRect(quads);
+        if (box == null) {
+          throw PlaywrightException('Element is not visible');
         }
-        return { x, y, hops };
+        final border = await handle.evaluate('''(el) => {
+          if (el.nodeType !== 1) return { left: 0, top: 0 };
+          const style = el.ownerDocument.defaultView.getComputedStyle(el);
+          return {
+            left: parseFloat(style.borderLeftWidth) || 0,
+            top: parseFloat(style.borderTopWidth) || 0,
+          };
+        }''') as Map;
+        return (
+          x: box.x + (border['left'] as num).toDouble() + position.x,
+          y: box.y + (border['top'] as num).toDouble() + position.y,
+        );
       }
-    ''');
-    final map = result as Map;
-    var x = (map['x'] as num).toDouble();
-    var y = (map['y'] as num).toDouble();
-    // The frame the in-page walk stopped at.
-    CoreFrame? current = frame;
-    for (var i = 0; i < (map['hops'] as num).toInt() && current != null; i++) {
-      current = current.parentFrame;
+      final metrics = await evaluateInjected(
+              mainFrame, '() => ({ width: innerWidth, height: innerHeight })')
+          as Map;
+      try {
+        return clickablePointFromQuads(quads ?? const [],
+            viewportWidth: (metrics['width'] as num).toDouble(),
+            viewportHeight: (metrics['height'] as num).toDouble(),
+            integerPoint: integerMouseCoordinates);
+      } on StateError catch (error) {
+        throw PlaywrightException(error.message);
+      }
+    } finally {
+      await handle.dispose().catchError((_) {});
     }
-    while (current != null && current.parentFrame != null) {
-      final offset = await _crossOriginOwnerOffset(current);
-      if (offset == null) break;
-      x += offset.x;
-      y += offset.y;
-      current = offset.frame;
-    }
-    return (x: x, y: y);
   }
 
-  /// Where the content box of [child]'s owner `iframe` sits in the top
-  /// viewport, plus the frame the walk continues from: found from the
-  /// parent's side, for the owners the child document cannot see.
-  Future<({double x, double y, CoreFrame? frame})?> _crossOriginOwnerOffset(
-      CoreFrame child) async {
-    final parent = child.parentFrame;
-    if (parent == null) return null;
-    final count = await evaluateInjected(
-        parent, "() => document.querySelectorAll('iframe,frame').length");
-    for (var i = 0; i < (count as num).toInt(); i++) {
-      final resolver = "document.querySelectorAll('iframe,frame')[$i]";
-      final handle = await evaluateHandleInjected(parent, '() => $resolver');
-      final owned = await contentFrame(handle);
-      await handle.dispose().catchError((_) {});
-      if (owned != child) continue;
-      final result = await evaluateInjected(parent, '''
-        () => {
-          const owner = $resolver;
-          const rect = owner.getBoundingClientRect();
-          const style = window.getComputedStyle(owner);
-          let x = rect.x + (parseFloat(style.borderLeftWidth) || 0) + (parseFloat(style.paddingLeft) || 0);
-          let y = rect.y + (parseFloat(style.borderTopWidth) || 0) + (parseFloat(style.paddingTop) || 0);
-          let win = window;
-          let hops = 0;
-          while (win && win !== win.parent) {
-            let up = null;
-            try { up = win.frameElement; } catch (e) { break; }
-            if (!up) break;
-            const upRect = up.getBoundingClientRect();
-            const upStyle = up.ownerDocument.defaultView.getComputedStyle(up);
-            x += upRect.x + (parseFloat(upStyle.borderLeftWidth) || 0) + (parseFloat(upStyle.paddingLeft) || 0);
-            y += upRect.y + (parseFloat(upStyle.borderTopWidth) || 0) + (parseFloat(upStyle.paddingTop) || 0);
-            win = win.parent;
-            hops++;
-          }
-          return { x, y, hops };
-        }
-      ''') as Map;
-      CoreFrame? next = parent;
-      for (var h = 0;
-          h < (result['hops'] as num).toInt() && next != null;
-          h++) {
-        next = next.parentFrame;
-      }
-      return (
-        x: (result['x'] as num).toDouble(),
-        y: (result['y'] as num).toDouble(),
-        frame: next,
-      );
-    }
-    return null;
-  }
+  /// Whether the engine floors mouse coordinates (Firefox does), so a click
+  /// point should be an integer one inside the element.
+  bool get integerMouseCoordinates => false;
 
   /// The rectangle of the element [resolverJs] resolves to inside [frame],
   /// in the *top document's* coordinates.

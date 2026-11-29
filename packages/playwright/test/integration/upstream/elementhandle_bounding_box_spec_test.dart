@@ -82,9 +82,22 @@ void main() {
     });
 
     test('should get bounding box of element inside a cross-origin iframe',
-        () {},
-        skip: 'fixme(porte): o boundingBox do porte soma os iframes pelo DOM, '
-            'e o dono de um iframe de outra origem nao e alcancavel');
+        () async {
+      await page().goto(t.server.EMPTY_PAGE);
+      await page().setContent('''
+    <div style="height:120px"></div>
+    <iframe style="border:0;margin-left:30px;width:300px;height:200px" src="${t.server.CROSS_PROCESS_PREFIX}/input/button.html"></iframe>
+  ''');
+      final frame = page().frames()[1];
+      final button = (await frame.waitForSelector('button'))!;
+      final iframeBox = (await (await $('iframe')).boundingBox())!;
+      final inner = await button.evaluate(
+              '(b) => { const r = b.getBoundingClientRect(); return { x: r.left, y: r.top }; }')
+          as Map;
+      final box = (await button.boundingBox())!;
+      expect(box.x.round(), (iframeBox.x + (inner['x'] as num)).round());
+      expect(box.y.round(), (iframeBox.y + (inner['y'] as num)).round());
+    });
 
     test('should force a layout', () async {
       await page().setViewportSize(500, 500);

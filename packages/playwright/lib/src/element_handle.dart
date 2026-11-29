@@ -482,8 +482,18 @@ class ElementHandleImpl extends JSHandleImpl implements ElementHandle {
   @override
   Future<BoundingBox?> boundingBox() async {
     // Upstream answers from the protocol: null for an element with no
-    // boxes (display: none), and the top-level viewport as the origin, so a
-    // box inside an iframe is shifted by every owning iframe's content box.
+    // boxes (display: none), and the top-level viewport as the origin, with
+    // every owning iframe's position and transform applied by the engine,
+    // also for an owner in another origin.
+    final frame = _frame;
+    if (frame != null) {
+      final rect =
+          await frame.coreFrame.page.getBoundingBox(_coreElementHandle);
+      if (rect == null) return null;
+      return BoundingBox(rect.x, rect.y, rect.width, rect.height);
+    }
+    // A handle that does not know its page: sum the owners through the DOM,
+    // which reaches the same-origin ones.
     final result = await evaluate('''
       (el) => {
         if (!el.isConnected || el.getClientRects().length === 0)

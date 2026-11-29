@@ -53,6 +53,10 @@ class PageSpecsServer {
     } catch (_) {}
     final server = PageSpecsServer._(servers, v4.port, assetsDirectory());
     for (final s in servers) {
+      // O HttpServer do Dart manda `X-Frame-Options: SAMEORIGIN` por padrao,
+      // o que bloqueia o iframe de outra origem (CROSS_PROCESS_PREFIX); o
+      // servidor Node do upstream nao manda.
+      s.defaultResponseHeaders.remove('x-frame-options', 'SAMEORIGIN');
       s.listen(server._onRequest);
     }
     return server;

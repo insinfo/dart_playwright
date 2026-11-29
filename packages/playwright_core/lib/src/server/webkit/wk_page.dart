@@ -485,6 +485,25 @@ class WkPage extends EventEmitter
   }
 
   @override
+  Future<List<CoreQuad>?> getContentQuads(CoreJSHandle handle) async {
+    try {
+      final result = await session
+          .sendToTarget('DOM.getContentQuads', {'objectId': handle.objectId});
+      return quadsFromFlatLists(result['quads']);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  @override
+  Future<void> scrollIntoViewIfNeeded(CoreJSHandle handle) async {
+    try {
+      await session.sendToTarget(
+          'DOM.scrollIntoViewIfNeeded', {'objectId': handle.objectId});
+    } catch (_) {}
+  }
+
+  @override
   Future<void> waitForLoadState(
       {WaitUntilState state = WaitUntilState.load, Duration? timeout}) async {
     final frame = await frameManager.waitForMainFrame();

@@ -12,12 +12,6 @@ import 'page_specs_server.dart';
 
 const _forever = Duration(minutes: 5);
 
-/// O ponto do clique dentro de um iframe e o retangulo do elemento somado ao
-/// do iframe; um `transform` no iframe nao entra na conta (o upstream usa os
-/// quads do protocolo, que ja vem transformados).
-const _transformedIframe = 'fixme(porte): clique dentro de iframe com '
-    'transform cai no ponto errado';
-
 const _iframeTarget = '''
     <iframe srcdoc="
       <style>
@@ -426,11 +420,7 @@ void main() {
           "(button) => button.style.setProperty('position', 'fixed')");
       await frame.click('button');
       expect(await frame.evaluate('() => window["result"]'), 'Clicked');
-    },
-        skip: t.isChromium
-            ? 'fixme: upstream it.fixme(chromium)'
-            : 'fixme(porte): o ponto de clique num iframe de outra origem nao '
-                'soma o deslocamento do iframe (frameElement inacessivel)');
+    }, skip: t.isChromium ? 'fixme: upstream it.fixme(chromium)' : null);
 
     test('should click the button behind sticky header', () async {
       await page().setViewportSize(500, 240);
@@ -933,7 +923,7 @@ void main() {
   ''');
       await page().frameLocator('iframe').locator('div').click();
       expect(await page().evaluate('window._clicked'), true);
-    }, skip: _transformedIframe);
+    });
 
     test('should click a button that is overlaid by a permission popup',
         () async {
@@ -997,7 +987,7 @@ void main() {
           "(div) => { div.addEventListener('click', () => window.top['_clicked'] = true); }");
       await locator.click();
       expect(await page().evaluate('window._clicked'), true);
-    }, skip: _transformedIframe);
+    });
 
     test('ensure events are dispatched in the individual tasks', () async {
       await page().setContent('''
