@@ -401,7 +401,9 @@ Future<void> main() async {
           loadStorage: loadPath,
           blockServiceWorkers: true,
           ignoreHttpsErrors: true,
-          timeout: '700',
+          // Curto o bastante para provar que nao e o padrao de 30 s, e longo
+          // o bastante para o primeiro goto num runner Windows carregado.
+          timeout: '3000',
         ),
         target: 'dart',
         url: server.url('/recorder-page'),
@@ -434,7 +436,7 @@ Future<void> main() async {
       // Bloqueado, o register resolve sem registrar nada; liberado, um
       // script que nao existe faria a promessa rejeitar.
       expect(seen['registration'], 'undefined');
-      // 700 ms do --timeout, e nao os 30 s do padrao da biblioteca.
+      // 3 s do --timeout, e nao os 30 s do padrao da biblioteca.
       expect(waited, lessThan(const Duration(seconds: 10)));
       expect(
           code,

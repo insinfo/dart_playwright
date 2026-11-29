@@ -382,8 +382,16 @@ void main() {
           // Proves the evaluation really happens in the worker's global, not
           // in the page's: the page has no __workerMark, and no `document`
           // exists in a worker.
-          expect(await worker.evaluate('() => self.__workerMark'),
-              equals('from worker'));
+          // O worker pode ser anunciado antes de o script dele rodar: espera
+          // a marca aparecer em vez de ler uma vez so.
+          Object? mark;
+          final deadline = DateTime.now().add(const Duration(seconds: 10));
+          while (DateTime.now().isBefore(deadline)) {
+            mark = await worker.evaluate('() => self.__workerMark');
+            if (mark != null) break;
+            await Future<void>.delayed(const Duration(milliseconds: 50));
+          }
+          expect(mark, equals('from worker'));
           expect(await worker.evaluate("() => typeof document"),
               equals('undefined'));
         });
