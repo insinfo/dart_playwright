@@ -71,6 +71,13 @@ mixin CorePageNavigation {
     await frame.waitForLoadState(state, timeout: timeout);
   }
 
+  /// Replaces the main frame's document; see [CoreFrame.setContent].
+  Future<void> setContent(String html,
+      {WaitUntilState? waitUntil, Duration? timeout}) async {
+    final frame = await frameManager.waitForMainFrame();
+    await frame.setContent(html, waitUntil: waitUntil, timeout: timeout);
+  }
+
   /// page.ts#reload: a reload is a new document, never a stray pushState.
   Future<CoreResponse?> reload(
       {WaitUntilState? waitUntil, Duration? timeout}) async {

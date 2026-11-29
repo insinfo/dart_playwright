@@ -924,8 +924,8 @@ class PageImpl implements Page {
           'Frame',
           'waitForLoadState',
           {'state': state.name},
-          () => _corePage.waitForLoadState(
-              state: state, timeout: _timeouts.navigationTimeout(timeout)),
+          () => withNavigationErrors(() => _corePage.waitForLoadState(
+              state: state, timeout: _timeouts.navigationTimeout(timeout))),
           title: 'Wait for load state');
 
   @override
@@ -988,9 +988,9 @@ class PageImpl implements Page {
           'Frame',
           'setContent',
           const {},
-          () => _corePage.setContent(html,
+          () => withNavigationErrors(() => _corePage.setContent(html,
               waitUntil: waitUntil,
-              timeout: _timeouts.navigationTimeout(timeout)));
+              timeout: _timeouts.navigationTimeout(timeout))));
 
   @override
   Future<dynamic> waitForFunction(String expression,

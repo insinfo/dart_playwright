@@ -364,6 +364,13 @@ class WkPage extends EventEmitter
         ? message['level'] as String? ?? 'log'
         : (rawType == 'timing' ? 'timeEnd' : rawType);
     final parameters = message['parameters'];
+    if (frameManager.interceptConsoleMessage(
+        normalizeConsoleType(type),
+        parameters is List && parameters.isNotEmpty
+            ? describeConsoleArgs(parameters)
+            : text)) {
+      return;
+    }
     emit(
         'console',
         CoreConsoleMessage(

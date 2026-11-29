@@ -334,8 +334,8 @@ class FrameImpl extends Frame {
   @override
   Future<void> setContent(String html,
           {WaitUntilState? waitUntil, Duration? timeout}) =>
-      _coreFrame.setContent(html,
-          waitUntil: waitUntil, timeout: _timeouts.navigationTimeout(timeout));
+      withNavigationErrors(() => _coreFrame.setContent(html,
+          waitUntil: waitUntil, timeout: _timeouts.navigationTimeout(timeout)));
 
   @override
   Future<String> title() => _coreFrame.title();
@@ -579,8 +579,8 @@ class FrameImpl extends Frame {
   @override
   Future<void> waitForLoadState(
           {WaitUntilState state = WaitUntilState.load, Duration? timeout}) =>
-      _coreFrame.waitForLoadState(state,
-          timeout: _timeouts.navigationTimeout(timeout));
+      withNavigationErrors(() => _coreFrame.waitForLoadState(state,
+          timeout: _timeouts.navigationTimeout(timeout)));
 
   @override
   Future<Response?> waitForNavigation(

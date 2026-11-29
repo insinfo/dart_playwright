@@ -13,9 +13,16 @@ import 'network.dart';
 /// and [url] the URL the caller passed, which an engine error must name.
 Future<Response?> clientNavigation(Future<CoreResponse?> Function() navigation,
     {String? url, String? what}) async {
+  final response = await withNavigationErrors(navigation, url: url, what: what);
+  return response == null ? null : ResponseImpl(response);
+}
+
+/// Runs [body], a wait on the core's navigation model (`setContent`,
+/// `waitForLoadState`), with the failures [clientNavigation] reports.
+Future<T> withNavigationErrors<T>(Future<T> Function() body,
+    {String? url, String? what}) async {
   try {
-    final response = await navigation();
-    return response == null ? null : ResponseImpl(response);
+    return await body();
   } on dart_async.TimeoutException catch (error) {
     // The lifecycle wait times out with the bare dart:async error;
     // upstream's message names the timeout and the URL.

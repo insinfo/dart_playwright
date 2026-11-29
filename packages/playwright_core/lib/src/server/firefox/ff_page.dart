@@ -331,6 +331,11 @@ class FfPage extends EventEmitter
   }
 
   void _onConsole(Map<String, dynamic> params) {
+    if (frameManager.interceptConsoleMessage(
+        normalizeConsoleType(params['type'] as String?),
+        describeConsoleArgs(params['args']))) {
+      return;
+    }
     final location = params['location'] as Map<String, dynamic>?;
     emit(
         'console',

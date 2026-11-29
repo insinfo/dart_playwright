@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'package:playwright_isomorphic/playwright_isomorphic.dart';
 import 'package:playwright_protocol/playwright_protocol.dart';
 import 'core_js_handle.dart';
@@ -157,10 +158,44 @@ class CoreFrame {
     return result?.toString() ?? '';
   }
 
-  /// Replaces this frame's document with [html].
+  /// Replaces this frame's document with [html] and waits for it to reach
+  /// [waitUntil].
+  ///
+  /// frames.ts#setContent: the lifecycle starts over right after
+  /// `document.open()`, which the page tells through a tagged
+  /// `console.debug` that the engine swallows, so the wait is for the events
+  /// of the new content (its images and stylesheets loading), not for those
+  /// the old document already fired.
   Future<void> setContent(String html,
-          {WaitUntilState? waitUntil, Duration? timeout}) =>
-      setContentVia(evaluate, html, waitUntil: waitUntil, timeout: timeout);
+      {WaitUntilState? waitUntil, Duration? timeout}) {
+    final tag = '--playwright--set--content--${createGuid()}--';
+    final targetEvent = _eventForState(waitUntil ?? WaitUntilState.load);
+    return raceNavigationAction(() async {
+      final opened = Completer<void>();
+      manager.consoleMessageTags[tag] = () {
+        // Clear the lifecycle right after document.open().
+        clearLifecycle();
+        if (!opened.isCompleted) opened.complete();
+      };
+      try {
+        final lifecycle = opened.future.then((_) async {
+          if (!_lifecycleEvents.contains(targetEvent)) {
+            await _waitForLifecycleEvent(targetEvent);
+          }
+        });
+        lifecycle.ignore();
+        await evaluate('''() => {
+          document.open();
+          console.debug(${jsonEncode(tag)});
+          document.write(${jsonEncode(html)});
+          document.close();
+        }''');
+        await lifecycle;
+      } finally {
+        manager.consoleMessageTags.remove(tag);
+      }
+    }, timeout: timeout);
+  }
 
   /// Polls [expression] in this frame until it is truthy.
   Future<dynamic> waitForFunction(String expression,
@@ -576,6 +611,22 @@ class CoreFrameManager {
   CoreFrame? _frameOf(CoreRequest request) {
     final frameId = request.frame;
     return frameId == null ? null : _frames['$frameId'];
+  }
+
+  // ------------------------------------------------------------- console
+
+  /// The `console.debug` tags [CoreFrame.setContent] waits for.
+  final consoleMessageTags = <String, void Function()>{};
+
+  /// frames.ts#interceptConsoleMessage: true when the message is one of
+  /// Playwright's own tags, which the engine must not report to the page's
+  /// listeners.
+  bool interceptConsoleMessage(String type, String text) {
+    if (type != 'debug') return false;
+    final handler = consoleMessageTags.remove(text);
+    if (handler == null) return false;
+    handler();
+    return true;
   }
 
   // ---------------------------------------------------------- disconnect

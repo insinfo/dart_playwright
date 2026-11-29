@@ -1409,13 +1409,6 @@ mixin CorePageContentHelpers {
     return pollForTruthy(evaluate, expression,
         timeout: timeout, polling: polling);
   }
-
-  /// Replaces the document content and waits for it to reach [waitUntil].
-  Future<void> setContent(String html,
-      {WaitUntilState? waitUntil, Duration? timeout}) async {
-    return setContentVia(evaluate, html,
-        waitUntil: waitUntil, timeout: timeout);
-  }
 }
 
 /// frames.ts#content: the doctype, when there is one, and the root element.
@@ -1481,27 +1474,6 @@ Future<dynamic> pollForTruthy(
     }
     await Future.delayed(interval);
   }
-}
-
-/// Rewrites the document reachable through [evaluate] and waits for
-/// [waitUntil].
-Future<void> setContentVia(
-    Future<dynamic> Function(String) evaluate, String html,
-    {WaitUntilState? waitUntil, Duration? timeout}) async {
-  final encoded = jsonEncode(html);
-  await evaluate('''
-      () => {
-        document.open();
-        document.write($encoded);
-        document.close();
-      }
-    ''');
-  final state = waitUntil ?? WaitUntilState.load;
-  if (state == WaitUntilState.commit) return;
-  final condition = state == WaitUntilState.domcontentloaded
-      ? "document.readyState !== 'loading'"
-      : "document.readyState === 'complete'";
-  await pollForTruthy(evaluate, '() => $condition', timeout: timeout);
 }
 
 /// Shared helpers for protocol-based input.

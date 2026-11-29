@@ -334,6 +334,11 @@ class CrPage extends EventEmitter
     // console.
     final contextId = params['executionContextId'];
     if (contextId == null || contextId == 0) return;
+    if (frameManager.interceptConsoleMessage(
+        normalizeConsoleType(params['type'] as String?),
+        describeConsoleArgs(params['args']))) {
+      return;
+    }
 
     final stack = params['stackTrace'] as Map<String, dynamic>?;
     final frames = stack?['callFrames'] as List?;
