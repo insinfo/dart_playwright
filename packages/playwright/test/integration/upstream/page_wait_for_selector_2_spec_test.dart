@@ -3,9 +3,15 @@
 // `page.evaluate(x => x.textContent, handle)` vira `handle.evaluate(...)`
 // (o porte nao passa handles como argumento), e `getProperty(...).jsonValue()`
 // vira `evaluate(e => e.tagName)`. `page.textContent(sel)` e o do frame
-// principal.
+// principal. O `__testHookBeforeAdoptNode` vai pela zona de
+// `runWithActionTestHooks`.
+//
+// "should throw for unknown/true/false state option" e "should throw for
+// visibility option" nao foram portados: o `state` e um enum e nao ha opcao
+// `visibility`, entao o que eles recusam nem compila.
 
 import 'package:playwright/playwright.dart';
+import 'package:playwright/src/action_test_hooks.dart';
 import 'package:test/test.dart';
 
 import 'page_specs_server.dart';
@@ -299,6 +305,44 @@ void main() {
       await page().waitForSelector('div', state: WaitForSelectorState.hidden);
     });
 
+    test('should work when navigating before node adoption', () async {
+      await page().goto(t.server.EMPTY_PAGE);
+      await page().setContent('<div>Hello</div>');
+
+      var navigatedOnce = false;
+      Future<void> beforeAdoptNode() async {
+        if (!navigatedOnce) {
+          navigatedOnce = true;
+          await page().goto('${t.server.PREFIX}/one-style.html');
+        }
+      }
+
+      final div = await runWithActionTestHooks(
+          ActionTestHooks(beforeAdoptNode: beforeAdoptNode),
+          () => page().waitForSelector('div'));
+
+      // This text is coming from /one-style.html
+      expect(await div!.textContent(), 'hello, world!');
+    });
+
+    test('should fail when navigating while on handle', () async {
+      await page().goto(t.server.EMPTY_PAGE);
+      await page().setContent('<div>Hello</div>');
+
+      var navigatedOnce = false;
+      Future<void> beforeAdoptNode() async {
+        if (!navigatedOnce) {
+          navigatedOnce = true;
+          await page().goto('${t.server.PREFIX}/one-style.html');
+        }
+      }
+
+      final body = (await page().waitForSelector('body'))!;
+      final error = await errorOf(runWithActionTestHooks(
+          ActionTestHooks(beforeAdoptNode: beforeAdoptNode),
+          () => body.waitForSelector('div')));
+      expect('$error', contains("waiting for locator('div') to be visible"));
+    });
     test('should fail if element handle was detached while waiting', () async {
       await page().setContent('<button>hello</button>');
       final button = (await page().querySelector('button'))!;

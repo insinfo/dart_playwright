@@ -11,6 +11,8 @@ import 'package:playwright_core/src/server/selectors.dart';
 import 'package:playwright_isomorphic/playwright_isomorphic.dart'
     show asLocator, asLocatorDescription, Languages;
 
+import 'action_test_hooks.dart';
+import 'call_log.dart';
 import 'element_handle.dart';
 import 'api_request.dart' show FilePayload;
 import 'input_files.dart';
@@ -334,27 +336,43 @@ abstract class Locator with LocatorFactory {
   // ---------------------------------------------------------------- actions
 
   /// Click the element.
+  ///
+  /// [modifiers] (`Alt`, `Control`, `ControlOrMeta`, `Meta`, `Shift`) are
+  /// the only modifier keys held during the click; the ones held before are
+  /// restored afterwards. Without it the currently held modifiers are used.
+  /// [steps] is the number of mouse moves on the way to the element (one by
+  /// default). With [trial] only the actionability checks run and the click
+  /// itself is skipped; [modifiers] are still pressed.
   Future<void> click(
       {String button = 'left',
       int clickCount = 1,
       Duration? delay,
       ({double x, double y})? position,
+      List<String>? modifiers,
+      int? steps,
+      bool trial = false,
       Duration? timeout,
       bool strict = true,
       bool force = false});
 
-  /// Double-click the element.
+  /// Double-click the element. [modifiers], [steps] and [trial] work as in
+  /// [click].
   Future<void> dblclick(
       {String button = 'left',
       Duration? delay,
       ({double x, double y})? position,
+      List<String>? modifiers,
+      int? steps,
+      bool trial = false,
       Duration? timeout,
       bool strict = true,
       bool force = false});
 
-  /// Hover over the element.
+  /// Hover over the element. [modifiers] and [trial] work as in [click].
   Future<void> hover(
       {({double x, double y})? position,
+      List<String>? modifiers,
+      bool trial = false,
       Duration? timeout,
       bool strict = true,
       bool force = false});
@@ -380,9 +398,12 @@ abstract class Locator with LocatorFactory {
   /// Tap this element, as a finger would.
   ///
   /// Needs the context to have been created with `hasTouch: true`; without it
-  /// the engines discard the touch event and nothing happens.
+  /// the engines discard the touch event and nothing happens. [modifiers] and
+  /// [trial] work as in [click].
   Future<void> tap({
     ({double x, double y})? position,
+    List<String>? modifiers,
+    bool trial = false,
     Duration? timeout,
     bool strict = true,
     bool force = false,
@@ -434,16 +455,33 @@ abstract class Locator with LocatorFactory {
       pressSequentially(text, timeout: timeout, strict: strict, force: force);
 
   /// Check a checkbox/radio element.
+  ///
+  /// [position] is where to click, relative to the element's top-left
+  /// corner. With [trial] only the actionability checks run and the
+  /// checkbox is left as it is.
   Future<void> check(
-      {Duration? timeout, bool strict = true, bool force = false});
+      {({double x, double y})? position,
+      bool trial = false,
+      Duration? timeout,
+      bool strict = true,
+      bool force = false});
 
-  /// Uncheck a checkbox element.
+  /// Uncheck a checkbox element. [position] and [trial] work as in [check].
   Future<void> uncheck(
-      {Duration? timeout, bool strict = true, bool force = false});
+      {({double x, double y})? position,
+      bool trial = false,
+      Duration? timeout,
+      bool strict = true,
+      bool force = false});
 
-  /// Check or uncheck depending on [checked].
+  /// Check or uncheck depending on [checked]. [position] and [trial] work as
+  /// in [check].
   Future<void> setChecked(bool checked,
-      {Duration? timeout, bool strict = true, bool force = false});
+      {({double x, double y})? position,
+      bool trial = false,
+      Duration? timeout,
+      bool strict = true,
+      bool force = false});
 
   /// Select option(s) in a `<select>` element.
   ///
@@ -456,9 +494,14 @@ abstract class Locator with LocatorFactory {
   ///
   /// Performs a real press-move-release with the protocol mouse, so pages
   /// relying on HTML5 drag events or on pointer tracking see a genuine drag.
+  /// [steps] is the number of mouse moves from the source to the target (one
+  /// by default). With [trial] only the actionability checks of both
+  /// elements run.
   Future<void> dragTo(Locator target,
       {({double x, double y})? sourcePosition,
       ({double x, double y})? targetPosition,
+      int? steps,
+      bool trial = false,
       Duration? timeout,
       bool strict = true,
       bool force = false});
@@ -878,71 +921,108 @@ class LocatorImpl extends Locator {
     return (frame: frame, parts: groups.last);
   }
 
-  /// Polls [attempt] until it stops reporting "not ready yet".
-  Future<T> _poll<T>(Duration timeout, Future<T> Function() attempt) async {
-    final deadline = DateTime.now().add(timeout);
-    Object? lastReason;
-    while (true) {
-      // A detached frame will never resolve anything; upstream rejects the
-      // wait with this message instead of running out the clock.
-      if (_frame.coreFrame.isDetached) {
-        throw PlaywrightException('Frame was detached');
-      }
-      try {
-        // Bounded by what is left of the timeout, as upstream's progress
-        // races every step against the deadline: an attempt whose evaluation
-        // the engine never answers (seen with WebKit on a loaded Linux
-        // runner) otherwise holds the action past its timeout until the
-        // context closes.
-        // The floor keeps the last attempt, the one that may start right at
-        // the deadline, from being cut before it can answer at all.
-        const floor = Duration(milliseconds: 50);
-        final left = deadline.difference(DateTime.now());
-        final pending = attempt();
-        return await (timeout > Duration.zero
-            ? pending.timeout(left > floor ? left : floor,
-                onTimeout: () => throw _NotResolved(
-                    'the page did not answer within the timeout'))
-            : pending);
-      } on StrictModeViolation {
-        // A strict violation is a test bug, not a timing problem.
-        rethrow;
-      } on InvalidSelectorError {
-        // Neither is a selector that does not parse: waiting cannot fix it.
-        rethrow;
-      } on ElementError {
-        // Nor an element that is the wrong kind for the call.
-        rethrow;
-      } on ElementNotAttachedError {
-        // Nor a handle whose element is gone.
-        rethrow;
-      } on _NotResolved catch (error) {
-        lastReason = error.reason;
-      } catch (error) {
-        // A page whose renderer died, or that was closed, will not come
-        // back: upstream fails the action at once with the same message.
-        if (error is PlaywrightException &&
-            (error.message == 'Target crashed' ||
-                error.message ==
-                    'Target page, context or browser has been closed')) {
-          rethrow;
-        }
-        // Navigation tears the context down mid-poll; retry instead of
-        // failing the action.
-        lastReason = error;
-      }
-      if (!DateTime.now().isBefore(deadline)) {
-        // Upstream's shape: the timeout, then the call log.
-        throw TimeoutException(
-            'Timeout ${timeout.inMilliseconds}ms exceeded.\n'
-            'Call log:\n'
-            '  - waiting for $this\n'
-            '  - $lastReason',
-            timeout: timeout);
-      }
-      await Future<void>.delayed(const Duration(milliseconds: 50));
+  /// What the call log says this locator is waiting for: upstream's
+  /// `waiting for locator(...)`. A handle's own locator has nothing to name
+  /// (upstream's handle actions log no such line), and a locator scoped to a
+  /// handle names only the part after it, as `elementHandle.waitForSelector`
+  /// does upstream.
+  bool get _isHandleOnly =>
+      _selector.parts.length == 1 &&
+      _selector.parts.single['engine'] == 'handle';
+
+  String? get _logDescription {
+    final parts = _selector.parts;
+    if (parts.isNotEmpty && parts.first['engine'] == 'handle') {
+      final rest = parts.sublist(1);
+      if (rest.isEmpty) return null;
+      final inner = rest.length == 1 && rest.single['engine'] == 'chain'
+          ? (rest.single['parts'] as List).cast<Map<String, dynamic>>()
+          : rest;
+      return _describeParts(inner);
     }
+    return toString();
   }
+
+  /// Polls [attempt] until it stops reporting "not ready yet".
+  ///
+  /// Every reason an attempt gives for not being ready goes to the call log,
+  /// which upstream appends to the timeout as `Call log:`. [waitingFor] is
+  /// the first line's subject (the locator by default). With
+  /// [noAutoWaiting] the first unsuccessful attempt fails the call with the
+  /// reason it would have retried for, as upstream's `noAutoWaiting`.
+  Future<T> _poll<T>(Duration timeout, Future<T> Function() attempt,
+          {String? waitingFor, bool noAutoWaiting = false}) =>
+      runWithCallLog(() async {
+        final description = waitingFor ?? _logDescription;
+        if (description != null) logToCall('waiting for $description');
+        final deadline = DateTime.now().add(timeout);
+        while (true) {
+          // A detached frame will never resolve anything; upstream rejects
+          // the wait with this message instead of running out the clock.
+          if (_frame.coreFrame.isDetached) {
+            throw PlaywrightException('Frame was detached');
+          }
+          try {
+            // Bounded by what is left of the timeout, as upstream's progress
+            // races every step against the deadline: an attempt whose
+            // evaluation the engine never answers (seen with WebKit on a
+            // loaded Linux runner) otherwise holds the action past its
+            // timeout until the context closes.
+            // The floor keeps the last attempt, the one that may start right
+            // at the deadline, from being cut before it can answer at all.
+            const floor = Duration(milliseconds: 50);
+            final left = deadline.difference(DateTime.now());
+            final pending = attempt();
+            return await (timeout > Duration.zero
+                ? pending.timeout(left > floor ? left : floor,
+                    onTimeout: () => throw _NotResolved(
+                        'the page did not answer within the timeout'))
+                : pending);
+          } on StrictModeViolation {
+            // A strict violation is a test bug, not a timing problem.
+            rethrow;
+          } on InvalidSelectorError {
+            // Neither is a selector that does not parse: waiting cannot fix
+            // it.
+            rethrow;
+          } on ElementError {
+            // Nor an element that is the wrong kind for the call.
+            rethrow;
+          } on ElementNotAttachedError catch (error) {
+            // Nor a handle whose element is gone.
+            if (error.message.contains('\nCall log:')) rethrow;
+            throw ElementNotAttachedError(
+                '${error.message}${formatCurrentCallLog()}');
+          } on _NotResolved catch (error) {
+            final fatal = error.fatal;
+            if (noAutoWaiting && fatal != null) {
+              throw ElementError('$fatal${formatCurrentCallLog()}');
+            }
+            final reason = '${error.reason}';
+            if (reason.isNotEmpty) logToCall('  $reason');
+          } catch (error) {
+            // A page whose renderer died, or that was closed, will not come
+            // back: upstream fails the action at once with the same message.
+            if (error is PlaywrightException &&
+                (error.message == 'Target crashed' ||
+                    error.message ==
+                        'Target page, context or browser has been closed')) {
+              rethrow;
+            }
+            // Navigation tears the context down mid-poll; retry instead of
+            // failing the action.
+            logToCall('  $error');
+          }
+          if (!DateTime.now().isBefore(deadline)) {
+            // Upstream's shape: the timeout, then the call log.
+            throw TimeoutException(
+                'Timeout ${timeout.inMilliseconds}ms exceeded.'
+                '${formatCurrentCallLog()}',
+                timeout: timeout);
+          }
+          await Future<void>.delayed(const Duration(milliseconds: 50));
+        }
+      });
 
   /// Resolves the element and runs [body] (a JS function body with `el`
   /// bound), waiting for [states] first.
@@ -963,9 +1043,22 @@ class LocatorImpl extends Locator {
     });
   }
 
-  dynamic _unwrap(dynamic result, [List<Map<String, dynamic>>? parts]) {
+  /// Unwraps the envelope of the injected `run`.
+  ///
+  /// When the element resolved, the call log gets upstream's `locator
+  /// resolved to` line first, then [onResolved] runs (an action logs its
+  /// `attempting click action` there), and only then is the outcome of the
+  /// state check reported, so the lines come in upstream's order.
+  dynamic _unwrap(dynamic result,
+      [List<Map<String, dynamic>>? parts, void Function()? onResolved]) {
     final map = result as Map?;
     if (map == null) throw _NotResolved('evaluation returned nothing');
+    if (map['preview'] != null) {
+      // A handle names its element already: upstream logs no resolution for
+      // the actions of an element handle.
+      if (!_isHandleOnly) _logResolution(map);
+      onResolved?.call();
+    }
     if (map['ok'] == true) return map['value'];
     switch (map['error']) {
       case 'invalid':
@@ -973,26 +1066,46 @@ class LocatorImpl extends Locator {
       case 'strict':
         throw _strictViolation(map, parts);
       case 'notfound':
-        throw _NotResolved('element not found');
+        // Upstream logs nothing while the locator matches nothing: the
+        // `waiting for` line already says what is missing.
+        throw _NotResolved('', fatal: 'Element(s) not found');
       case 'fatal':
         throw ElementError('${map['message']}');
       case 'detached':
         throw ElementNotAttachedError();
       case 'state':
         final state = '${map['state']}';
-        // The hit-target check reports what is in the way, so the timeout can
-        // name the overlay instead of just saying "not actionable".
         if (state == 'inviewport') {
-          throw _NotResolved('element is outside of the viewport');
+          throw _NotResolved('element is outside of the viewport',
+              fatal: 'Element is outside of the viewport');
         }
+        // The hit-target check reports what is in the way, so the log can
+        // name the overlay instead of just saying "not actionable".
         if (state.startsWith('receivesEvents:')) {
-          throw _NotResolved('element does not receive pointer events: '
-              '${state.substring('receivesEvents:'.length)} intercepts them');
+          final blocker = state.substring('receivesEvents:'.length);
+          throw _NotResolved('$blocker intercepts pointer events',
+              fatal: '$blocker intercepts pointer events');
         }
-        throw _NotResolved('element is not $state');
+        // Upstream's stable check waits two frames inside one attempt; this
+        // port's compares the box with the previous attempt's, so the first
+        // attempt cannot tell yet and must not fail a `noAutoWaiting` call.
+        throw _NotResolved('element is not $state',
+            fatal: state == 'stable' ? null : 'Element is not $state');
       default:
         throw _NotResolved('unknown result $map');
     }
+  }
+
+  /// Upstream's `locator resolved to ...` line, from what the injected `run`
+  /// reported. [visibility] is the `visible `/`hidden ` prefix
+  /// `waitForSelector` puts before the preview.
+  static void _logResolution(Map map, {String visibility = ''}) {
+    final count = map['count'];
+    final preview = map['preview'];
+    currentCallLog?.logResolution(count is num && count > 1
+        ? '  locator resolved to $count elements. Proceeding with the first '
+            'one: $preview'
+        : '  locator resolved to $visibility$preview');
   }
 
   /// Unwraps the `{ok}`/`{error}` envelope of `window.__pwDart.guard`, which
@@ -1075,29 +1188,106 @@ class LocatorImpl extends Locator {
   ///
   /// [position] only matters for the `receivesEvents` check, which has to hit
   /// test the exact point the action will aim at.
+  ///
+  /// [action] names a pointer action (`click`, `hover`...): its attempts go
+  /// to the call log in upstream's words (`attempting click action`,
+  /// `waiting for element to be visible, enabled and stable`...), with
+  /// ` (trial run)` when [trial] is set, and the `beforeStable` test hook
+  /// runs on each of them. [preChecks] off skips the locator handlers, as
+  /// upstream does for the second half of a drag.
   Future<({CoreFrame frame, String resolver})> _waitForActionable(
       {required List<String> states,
       Duration? timeout,
       bool strict = true,
       bool force = false,
-      ({double x, double y})? position}) {
+      ({double x, double y})? position,
+      String? action,
+      bool trial = false,
+      bool preChecks = true}) {
+    final hooks = currentActionTestHooks;
+    final noAutoWaiting = hooks?.noAutoWaiting ?? false;
+    final beforeStable = action == null ? null : hooks?.beforeStable;
     final effectiveStates = force ? const <String>[] : states;
     final options = position == null
         ? 'undefined'
         : '{ position: { x: ${position.x}, y: ${position.y} } }';
-    return _poll(timeout ?? _defaultTimeout, () async {
-      if (!force) await _actionPreChecks();
+    final suffix = trial ? ' (trial run)' : '';
+    final waitingFor = states.contains('enabled')
+        ? 'visible, enabled and stable'
+        : 'visible and stable';
+    var attempts = 0;
+    void logAttempt() {
+      logToCall(attempts++ == 0
+          ? 'attempting $action action$suffix'
+          : 'retrying $action action$suffix');
+      if (!force) logToCall('  waiting for element to be $waitingFor');
+    }
+
+    return _poll(timeout ?? _defaultTimeout, noAutoWaiting: noAutoWaiting,
+        () async {
+      if (!force && preChecks && !noAutoWaiting) await _actionPreChecks();
       final resolved = await _resolveFrames(strict);
+      var parts = resolved.parts;
+      if (beforeStable != null) {
+        // Upstream resolves the element first and only then waits for it to
+        // be stable, on that very element; the hook runs in between. So the
+        // element is pinned under a handle id before the hook, and checked
+        // through it after: if the hook navigated, the pinned element is gone
+        // and the attempt is retried, as upstream's `error:notconnected`.
+        final id = await resolved.frame.evaluateInjected('''
+          () => {
+            const el = window.__pwDart.query(${jsonEncode(parts)}, $strict);
+            if (!el) return null;
+            const win = el.ownerDocument.defaultView;
+            const registry = (win.__pwDartHandles ||= new Map());
+            const id = 'h' + (win.__pwDartHandleSeq = (win.__pwDartHandleSeq || 0) + 1);
+            registry.set(id, el);
+            return id;
+          }
+        ''');
+        if (id is! String)
+          throw _NotResolved('', fatal: 'Element(s) not found');
+        await beforeStable();
+        parts = [Selectors.handle(id)];
+      }
       final result = await resolved.frame.evaluateInjected('''
-        () => window.__pwDart.run(${jsonEncode(resolved.parts)}, $strict,
+        () => window.__pwDart.run(${jsonEncode(parts)}, $strict,
             ${jsonEncode(effectiveStates)}, $_markTargetJs, undefined, $options)
       ''');
-      _unwrap(result, resolved.parts);
-      return (
-        frame: resolved.frame,
-        resolver: _resolverJs(resolved.parts, strict),
-      );
+      try {
+        _unwrap(result, parts, action == null ? null : logAttempt);
+      } on ElementNotAttachedError {
+        if (beforeStable == null) rethrow;
+        throw _NotResolved('element was detached from the DOM, retrying',
+            fatal: 'Element is not attached to the DOM');
+      }
+      if (action != null) {
+        logToCall(force ? '  forcing action' : '  element is $waitingFor');
+      }
+      return (frame: resolved.frame, resolver: _resolverJs(parts, strict));
     });
+  }
+
+  /// Dispatches the input of the pointer action [action], once the element is
+  /// actionable: with the keyboard [modifiers] held for the duration, as
+  /// upstream's `ensureModifiers`, and skipping the input itself on a
+  /// [trial] run (the modifiers are still pressed, which upstream documents:
+  /// it lets a trial run reveal what only shows with a key held).
+  Future<void> _performPointerAction(
+      String action, Future<void> Function() input,
+      {List<String>? modifiers, bool trial = false}) async {
+    final keyboard = _corePage.keyboard;
+    final restore =
+        modifiers == null ? null : await keyboard.ensureModifiers(modifiers);
+    try {
+      if (!trial) {
+        logToCall('  performing $action action');
+        await input();
+      }
+    } finally {
+      if (restore != null) await keyboard.ensureModifiers(restore);
+    }
+    logToCall('  ${trial ? 'trial ' : ''}$action action done');
   }
 
   /// The action callback handed to the injected `run`: it tells the trace
@@ -1132,7 +1322,7 @@ class LocatorImpl extends Locator {
         type: 'Frame',
         method: method,
         params: params,
-        body: body,
+        body: () => runWithCallLog(body),
       );
 
   /// The states upstream requires before a click: visible, not moving, not
@@ -1156,6 +1346,9 @@ class LocatorImpl extends Locator {
           int clickCount = 1,
           Duration? delay,
           ({double x, double y})? position,
+          List<String>? modifiers,
+          int? steps,
+          bool trial = false,
           Duration? timeout,
           bool strict = true,
           bool force = false}) =>
@@ -1169,12 +1362,19 @@ class LocatorImpl extends Locator {
             timeout: timeout,
             strict: strict,
             force: force,
-            position: position);
-        await _corePage.clickTarget(target.frame, target.resolver,
-            button: button,
-            clickCount: clickCount,
-            delay: delay,
-            position: position);
+            position: position,
+            action: 'click',
+            trial: trial);
+        await _performPointerAction(
+            'click',
+            () => _corePage.clickTarget(target.frame, target.resolver,
+                button: button,
+                clickCount: clickCount,
+                delay: delay,
+                position: position,
+                steps: steps),
+            modifiers: modifiers,
+            trial: trial);
       });
 
   @override
@@ -1182,6 +1382,9 @@ class LocatorImpl extends Locator {
           {String button = 'left',
           Duration? delay,
           ({double x, double y})? position,
+          List<String>? modifiers,
+          int? steps,
+          bool trial = false,
           Duration? timeout,
           bool strict = true,
           bool force = false}) =>
@@ -1192,14 +1395,22 @@ class LocatorImpl extends Locator {
             timeout: timeout,
             strict: strict,
             force: force,
-            position: position);
-        await _corePage.dblclickTarget(target.frame, target.resolver,
-            button: button, delay: delay, position: position);
+            position: position,
+            action: 'dblclick',
+            trial: trial);
+        await _performPointerAction(
+            'dblclick',
+            () => _corePage.dblclickTarget(target.frame, target.resolver,
+                button: button, delay: delay, position: position, steps: steps),
+            modifiers: modifiers,
+            trial: trial);
       });
 
   @override
   Future<void> hover(
           {({double x, double y})? position,
+          List<String>? modifiers,
+          bool trial = false,
           Duration? timeout,
           bool strict = true,
           bool force = false}) =>
@@ -1209,9 +1420,15 @@ class LocatorImpl extends Locator {
             timeout: timeout,
             strict: strict,
             force: force,
-            position: position);
-        await _corePage.hoverTarget(target.frame, target.resolver,
-            position: position);
+            position: position,
+            action: 'hover',
+            trial: trial);
+        await _performPointerAction(
+            'hover',
+            () => _corePage.hoverTarget(target.frame, target.resolver,
+                position: position),
+            modifiers: modifiers,
+            trial: trial);
       });
 
   @override
@@ -1337,6 +1554,8 @@ class LocatorImpl extends Locator {
   @override
   Future<void> tap({
     ({double x, double y})? position,
+    List<String>? modifiers,
+    bool trial = false,
     Duration? timeout,
     bool strict = true,
     bool force = false,
@@ -1347,9 +1566,15 @@ class LocatorImpl extends Locator {
             timeout: timeout,
             strict: strict,
             force: force,
-            position: position);
-        await _corePage.tapTarget(target.frame, target.resolver,
-            position: position);
+            position: position,
+            action: 'tap',
+            trial: trial);
+        await _performPointerAction(
+            'tap',
+            () => _corePage.tapTarget(target.frame, target.resolver,
+                position: position),
+            modifiers: modifiers,
+            trial: trial);
       });
 
   @override
@@ -1460,17 +1685,39 @@ class LocatorImpl extends Locator {
 
   @override
   Future<void> check(
-          {Duration? timeout, bool strict = true, bool force = false}) =>
-      setChecked(true, timeout: timeout, strict: strict, force: force);
+          {({double x, double y})? position,
+          bool trial = false,
+          Duration? timeout,
+          bool strict = true,
+          bool force = false}) =>
+      setChecked(true,
+          position: position,
+          trial: trial,
+          timeout: timeout,
+          strict: strict,
+          force: force);
 
   @override
   Future<void> uncheck(
-          {Duration? timeout, bool strict = true, bool force = false}) =>
-      setChecked(false, timeout: timeout, strict: strict, force: force);
+          {({double x, double y})? position,
+          bool trial = false,
+          Duration? timeout,
+          bool strict = true,
+          bool force = false}) =>
+      setChecked(false,
+          position: position,
+          trial: trial,
+          timeout: timeout,
+          strict: strict,
+          force: force);
 
   @override
   Future<void> setChecked(bool checked,
-          {Duration? timeout, bool strict = true, bool force = false}) =>
+          {({double x, double y})? position,
+          bool trial = false,
+          Duration? timeout,
+          bool strict = true,
+          bool force = false}) =>
       _call(
           'setChecked', {'selector': _selector.description, 'checked': checked},
           () async {
@@ -1492,7 +1739,13 @@ class LocatorImpl extends Locator {
               'only be unchecked by selecting another radio button in the '
               'same group.');
         }
-        await click(timeout: remaining(), strict: strict, force: force);
+        await click(
+            position: position,
+            trial: trial,
+            timeout: remaining(),
+            strict: strict,
+            force: force);
+        if (trial) return;
         final after = await _run(
             'return window.__pwDart.elementState(el, "checked").matches;',
             states: _clickStates,
@@ -1591,6 +1844,8 @@ class LocatorImpl extends Locator {
   Future<void> dragTo(Locator target,
           {({double x, double y})? sourcePosition,
           ({double x, double y})? targetPosition,
+          int? steps,
+          bool trial = false,
           Duration? timeout,
           bool strict = true,
           bool force = false}) =>
@@ -1601,33 +1856,43 @@ class LocatorImpl extends Locator {
           return left.isNegative ? Duration.zero : left;
         }
 
+        // Upstream's frames.ts#dragAndDrop: "move and down" on the source,
+        // then "move and up" on the target, in [steps] moves.
+        final mouse = _corePage.mouse;
         final source = await _waitForActionable(
             states: const ['visible', 'stable'],
             timeout: remaining(),
             strict: strict,
-            force: force);
-        final from = await _corePage.clickPointForTarget(
-            source.frame, source.resolver,
-            position: sourcePosition);
+            force: force,
+            position: sourcePosition,
+            action: 'move and down',
+            trial: trial);
+        await _performPointerAction('move and down', () async {
+          final from = await _corePage.clickPointForTarget(
+              source.frame, source.resolver,
+              position: sourcePosition);
+          await mouse.move(from.x, from.y);
+          await mouse.down();
+        }, trial: trial);
 
-        final targetImpl = target as LocatorImpl;
-        final destination = await targetImpl._waitForActionable(
+        // No locator handlers here: they would move the mouse in the middle
+        // of the drag.
+        final destination = await (target as LocatorImpl)._waitForActionable(
             states: const ['visible', 'stable'],
             timeout: remaining(),
             strict: strict,
-            force: force);
-        final to = await _corePage.clickPointForTarget(
-            destination.frame, destination.resolver,
-            position: targetPosition);
-
-        final mouse = _corePage.mouse;
-        await mouse.move(from.x, from.y);
-        await mouse.down();
-        // Upstream moves to the target twice: the first move starts the drag, the
-        // second lets dragover/pointermove handlers settle on the final position.
-        await mouse.move(to.x, to.y, steps: 5);
-        await mouse.move(to.x, to.y);
-        await mouse.up();
+            force: force,
+            position: targetPosition,
+            action: 'move and up',
+            trial: trial,
+            preChecks: false);
+        await _performPointerAction('move and up', () async {
+          final to = await _corePage.clickPointForTarget(
+              destination.frame, destination.resolver,
+              position: targetPosition);
+          await mouse.move(to.x, to.y, steps: steps ?? 1);
+          await mouse.up();
+        }, trial: trial);
       });
 
   @override
@@ -1951,6 +2216,24 @@ class LocatorImpl extends Locator {
 
   // --------------------------------------------------------------- waiting
 
+  /// Upstream's `frame.waitForSelector`/`elementHandle.waitForSelector` on
+  /// this locator: [waitFor], then a handle to the element for the
+  /// attached/visible states (null for detached/hidden), in one call log.
+  Future<ElementHandle?> waitForSelector(
+          {WaitForSelectorState state = WaitForSelectorState.visible,
+          Duration? timeout,
+          bool strict = false}) =>
+      runWithCallLog(() async {
+        await waitFor(state: state, timeout: timeout, strict: strict);
+        if (state == WaitForSelectorState.detached ||
+            state == WaitForSelectorState.hidden) {
+          return null;
+        }
+        final beforeAdoptNode = currentActionTestHooks?.beforeAdoptNode;
+        if (beforeAdoptNode != null) await beforeAdoptNode();
+        return elementHandle(timeout: timeout, strict: strict);
+      });
+
   @override
   Future<void> waitFor(
           {WaitForSelectorState state = WaitForSelectorState.visible,
@@ -1958,37 +2241,72 @@ class LocatorImpl extends Locator {
           bool strict = true}) =>
       _call('waitForSelector',
           {'selector': _selector.description, 'state': state.name}, () async {
+        // Upstream's frames.ts#waitForSelector, call log included: `waiting
+        // for locator('div') to be visible`, then `locator resolved to
+        // hidden <div>` each time a different element turns up.
+        final subject = _logDescription;
+        final waitingFor = subject == null
+            ? null
+            : state == WaitForSelectorState.attached
+                ? subject
+                : '$subject to be ${state.name}';
+        void logResolved(Map map) => _logResolution(map,
+            visibility: map['visible'] == true ? 'visible ' : 'hidden ');
         switch (state) {
           case WaitForSelectorState.attached:
-            await _waitForActionable(
-                states: const [], timeout: timeout, strict: strict);
-            return;
           case WaitForSelectorState.visible:
-            await _waitForActionable(
-                states: const ['visible'], timeout: timeout, strict: strict);
+            final wantVisible = state == WaitForSelectorState.visible;
+            await _poll(timeout ?? _defaultTimeout, waitingFor: waitingFor,
+                () async {
+              await _actionPreChecks();
+              final resolved = await _resolveFrames(strict);
+              final map = Map.of(await resolved.frame.evaluateInjected('''
+                () => window.__pwDart.run(${jsonEncode(resolved.parts)},
+                    $strict, [],
+                    (el) => window.__pwDart.elementState(el, 'visible').matches)
+              ''') as Map);
+              if (map['preview'] != null) {
+                logResolved({...map, 'visible': map['value']});
+                map.remove('preview');
+              }
+              final visible = _unwrap(map, resolved.parts);
+              if (wantVisible && visible != true) throw _NotResolved('');
+            });
             return;
           case WaitForSelectorState.detached:
           case WaitForSelectorState.hidden:
             final wantDetached = state == WaitForSelectorState.detached;
-            await _poll(timeout ?? _defaultTimeout, () async {
-              final resolved = await _resolveFrames(strict).catchError(
-                  (Object _) => (
-                        frame: _frame.coreFrame,
-                        parts: <Map<String, dynamic>>[]
-                      ));
-              if (resolved.parts.isEmpty) return null;
-              final result = await resolved.frame.evaluateInjected('''
-            () => {
-              const els = window.__pwDart.queryAll(${jsonEncode(resolved.parts)});
-              if (!els.length) return 'gone';
-              if (${wantDetached ? 'true' : 'false'}) return 'present';
-              return els.some(el => window.__pwDart.elementState(el, 'visible').matches)
-                  ? 'present' : 'gone';
-            }
-          ''');
-              if (result != 'gone') {
-                throw _NotResolved(
-                    'element is still ${wantDetached ? 'attached' : 'visible'}');
+            await _poll(timeout ?? _defaultTimeout, waitingFor: waitingFor,
+                () async {
+              final ({
+                CoreFrame frame,
+                List<Map<String, dynamic>> parts
+              }) resolved;
+              try {
+                resolved = await _resolveFrames(strict);
+              } on _NotResolved {
+                // The frame the element would live in is not there: nor is
+                // the element.
+                return null;
+              }
+              final result =
+                  _unwrapGuard(await resolved.frame.evaluateInjected('''
+                () => window.__pwDart.guard(() => {
+                  const els = window.__pwDart.queryAll(${jsonEncode(resolved.parts)});
+                  if (!els.length) return { count: 0 };
+                  const visible = els.map(el => window.__pwDart.elementState(el, 'visible').matches);
+                  return {
+                    count: els.length,
+                    preview: window.__pwDart.previewNode(els[0]),
+                    visible: visible[0],
+                    anyVisible: visible.some(v => v),
+                  };
+                })
+              '''), resolved.parts) as Map;
+              if (result['count'] == 0) return null;
+              logResolved(result);
+              if (wantDetached || result['anyVisible'] == true) {
+                throw _NotResolved('');
               }
               return null;
             });
@@ -1998,9 +2316,14 @@ class LocatorImpl extends Locator {
 }
 
 /// Signals "not there yet": the poll loop retries until its deadline.
+///
+/// [reason] is the call log line, in upstream's words; [fatal] is the error
+/// upstream's `noAutoWaiting` fails with instead of retrying, when the
+/// attempt has one.
 class _NotResolved implements Exception {
   final Object reason;
-  _NotResolved(this.reason);
+  final String? fatal;
+  _NotResolved(this.reason, {this.fatal});
   @override
   String toString() => reason.toString();
 }

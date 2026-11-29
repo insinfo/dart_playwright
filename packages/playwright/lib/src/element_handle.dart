@@ -79,12 +79,15 @@ abstract class ElementHandle extends JSHandle {
   // -------------------------------------------------------------- actions
 
   /// Clicks the element with a trusted mouse click, after the actionability
-  /// checks.
+  /// checks. [modifiers], [steps] and [trial] work as in [Locator.click].
   Future<void> click(
       {String button = 'left',
       int clickCount = 1,
       Duration? delay,
       ({double x, double y})? position,
+      List<String>? modifiers,
+      int? steps,
+      bool trial = false,
       Duration? timeout,
       bool force = false});
 
@@ -93,18 +96,25 @@ abstract class ElementHandle extends JSHandle {
       {String button = 'left',
       Duration? delay,
       ({double x, double y})? position,
+      List<String>? modifiers,
+      int? steps,
+      bool trial = false,
       Duration? timeout,
       bool force = false});
 
   /// Moves the mouse over the element.
   Future<void> hover(
       {({double x, double y})? position,
+      List<String>? modifiers,
+      bool trial = false,
       Duration? timeout,
       bool force = false});
 
   /// Taps the element. Needs `hasTouch: true` on the context.
   Future<void> tap(
       {({double x, double y})? position,
+      List<String>? modifiers,
+      bool trial = false,
       Duration? timeout,
       bool force = false});
 
@@ -120,15 +130,27 @@ abstract class ElementHandle extends JSHandle {
   /// Focuses the element, then types [text] key by key.
   Future<void> type(String text, {Duration? timeout});
 
-  /// Checks a checkbox or radio.
-  Future<void> check({Duration? timeout, bool force = false});
+  /// Checks a checkbox or radio. [position] and [trial] work as in
+  /// [Locator.check].
+  Future<void> check(
+      {({double x, double y})? position,
+      bool trial = false,
+      Duration? timeout,
+      bool force = false});
 
   /// Unchecks a checkbox.
-  Future<void> uncheck({Duration? timeout, bool force = false});
+  Future<void> uncheck(
+      {({double x, double y})? position,
+      bool trial = false,
+      Duration? timeout,
+      bool force = false});
 
   /// Checks or unchecks a checkbox or radio.
   Future<void> setChecked(bool checked,
-      {Duration? timeout, bool force = false});
+      {({double x, double y})? position,
+      bool trial = false,
+      Duration? timeout,
+      bool force = false});
 
   /// Selects options of a `<select>`; see [Locator.selectOption].
   Future<List<String>> selectOption(dynamic value,
@@ -302,12 +324,8 @@ class ElementHandleImpl extends JSHandleImpl implements ElementHandle {
       Duration? timeout,
       bool strict = false}) async {
     final target = await _inner(selector);
-    await target.waitFor(state: state, timeout: timeout, strict: strict);
-    if (state == WaitForSelectorState.detached ||
-        state == WaitForSelectorState.hidden) {
-      return null;
-    }
-    return target.elementHandle(timeout: timeout, strict: strict);
+    return target.waitForSelector(
+        state: state, timeout: timeout, strict: strict);
   }
 
   static const _elementStates = {
@@ -360,6 +378,9 @@ class ElementHandleImpl extends JSHandleImpl implements ElementHandle {
           int clickCount = 1,
           Duration? delay,
           ({double x, double y})? position,
+          List<String>? modifiers,
+          int? steps,
+          bool trial = false,
           Duration? timeout,
           bool force = false}) async =>
       (await _locator()).click(
@@ -367,6 +388,9 @@ class ElementHandleImpl extends JSHandleImpl implements ElementHandle {
           clickCount: clickCount,
           delay: delay,
           position: position,
+          modifiers: modifiers,
+          steps: steps,
+          trial: trial,
           timeout: timeout,
           force: force);
 
@@ -375,30 +399,48 @@ class ElementHandleImpl extends JSHandleImpl implements ElementHandle {
           {String button = 'left',
           Duration? delay,
           ({double x, double y})? position,
+          List<String>? modifiers,
+          int? steps,
+          bool trial = false,
           Duration? timeout,
           bool force = false}) async =>
       (await _locator()).dblclick(
           button: button,
           delay: delay,
           position: position,
+          modifiers: modifiers,
+          steps: steps,
+          trial: trial,
           timeout: timeout,
           force: force);
 
   @override
   Future<void> hover(
           {({double x, double y})? position,
+          List<String>? modifiers,
+          bool trial = false,
           Duration? timeout,
           bool force = false}) async =>
-      (await _locator())
-          .hover(position: position, timeout: timeout, force: force);
+      (await _locator()).hover(
+          position: position,
+          modifiers: modifiers,
+          trial: trial,
+          timeout: timeout,
+          force: force);
 
   @override
   Future<void> tap(
           {({double x, double y})? position,
+          List<String>? modifiers,
+          bool trial = false,
           Duration? timeout,
           bool force = false}) async =>
-      (await _locator())
-          .tap(position: position, timeout: timeout, force: force);
+      (await _locator()).tap(
+          position: position,
+          modifiers: modifiers,
+          trial: trial,
+          timeout: timeout,
+          force: force);
 
   @override
   Future<void> fill(String value,
@@ -417,17 +459,31 @@ class ElementHandleImpl extends JSHandleImpl implements ElementHandle {
       (await _locator()).pressSequentially(text, timeout: timeout);
 
   @override
-  Future<void> check({Duration? timeout, bool force = false}) async =>
-      (await _locator()).check(timeout: timeout, force: force);
+  Future<void> check(
+          {({double x, double y})? position,
+          bool trial = false,
+          Duration? timeout,
+          bool force = false}) async =>
+      (await _locator()).check(
+          position: position, trial: trial, timeout: timeout, force: force);
 
   @override
-  Future<void> uncheck({Duration? timeout, bool force = false}) async =>
-      (await _locator()).uncheck(timeout: timeout, force: force);
+  Future<void> uncheck(
+          {({double x, double y})? position,
+          bool trial = false,
+          Duration? timeout,
+          bool force = false}) async =>
+      (await _locator()).uncheck(
+          position: position, trial: trial, timeout: timeout, force: force);
 
   @override
   Future<void> setChecked(bool checked,
-          {Duration? timeout, bool force = false}) async =>
-      (await _locator()).setChecked(checked, timeout: timeout, force: force);
+          {({double x, double y})? position,
+          bool trial = false,
+          Duration? timeout,
+          bool force = false}) async =>
+      (await _locator()).setChecked(checked,
+          position: position, trial: trial, timeout: timeout, force: force);
 
   @override
   Future<List<String>> selectOption(dynamic value,

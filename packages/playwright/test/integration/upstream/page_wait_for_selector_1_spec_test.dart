@@ -3,6 +3,10 @@
 // `frame.evaluate(addElement, 'div')` vira o mesmo corpo com o argumento no
 // texto. `handle.getProperty('tagName').jsonValue()` vira
 // `handle.evaluate(e => e.tagName)`, que devolve o mesmo valor.
+//
+// "should throw on waitFor" e "should tolerate waitFor=visible" nao foram
+// portados: testam a opcao `waitFor`, que o waitForSelector tipado do Dart
+// nao tem (o estado e o enum `state`).
 import 'package:playwright/playwright.dart';
 import 'package:test/test.dart';
 
@@ -85,13 +89,105 @@ void main() {
       expect(await eHandle.evaluate('(e) => e.tagName'), 'DIV');
     });
 
-    test('should report logs while waiting for visible', () {},
-        skip: 'API ausente: log de chamadas (call log) nas mensagens de erro');
-    test('should report logs while waiting for hidden', () {},
-        skip: 'API ausente: log de chamadas (call log) nas mensagens de erro');
+    // O `giveItTimeToLog` do upstream (dois rafraf), com folga para o
+    // intervalo de 50ms entre as tentativas do porte.
+    Future<void> giveItTimeToLog() async {
+      await rafraf(page(), 2);
+      await Future<void>.delayed(const Duration(milliseconds: 150));
+    }
+
+    test('should report logs while waiting for visible', () async {
+      await page().goto(t.server.EMPTY_PAGE);
+      final frame = page().mainFrame();
+      final watchdog = errorOf(
+          frame.waitForSelector('div', timeout: const Duration(seconds: 5)));
+
+      await frame.evaluate('''() => {
+    const div = document.createElement('div');
+    div.className = 'foo bar';
+    div.id = 'mydiv';
+    div.setAttribute('style', 'display: none');
+    div.setAttribute('foo', '123456789012345678901234567890123456789012345678901234567890');
+    div.textContent = 'abcdefghijklmnopqrstuvwyxzabcdefghijklmnopqrstuvwyxzabcdefghijklmnopqrstuvwyxz';
+    document.body.appendChild(div);
+  }''');
+      await giveItTimeToLog();
+
+      await frame.evaluate("() => document.querySelector('div').remove()");
+      await giveItTimeToLog();
+
+      await frame.evaluate('''() => {
+    const div = document.createElement('div');
+    div.className = 'another';
+    div.style.display = 'none';
+    document.body.appendChild(div);
+  }''');
+      await giveItTimeToLog();
+
+      final error = await watchdog;
+      expect('$error', contains('Timeout 5000ms exceeded.'));
+      expect('$error', contains("waiting for locator('div') to be visible"));
+      expect(
+          '$error',
+          contains('locator resolved to hidden <div id="mydiv" class="foo bar" '
+              'foo="123456789012345678901234567890123456789012345678901234567890">'
+              'abcdefghijklmnopqrstuvwyxzabcdefghijklmnopqrstuvw…</div>'));
+      expect('$error',
+          contains('locator resolved to hidden <div class="another"></div>'));
+    });
+
+    test('should report logs while waiting for hidden', () async {
+      await page().goto(t.server.EMPTY_PAGE);
+      final frame = page().mainFrame();
+      await frame.evaluate('''() => {
+    const div = document.createElement('div');
+    div.className = 'foo bar';
+    div.id = 'mydiv';
+    div.textContent = 'hello';
+    document.body.appendChild(div);
+  }''');
+
+      final watchdog = errorOf(frame.waitForSelector('div',
+          state: WaitForSelectorState.hidden,
+          timeout: const Duration(seconds: 5)));
+      await giveItTimeToLog();
+
+      await frame.evaluate('''() => {
+    document.querySelector('div').remove();
+    const div = document.createElement('div');
+    div.className = 'another';
+    div.textContent = 'hello';
+    document.body.appendChild(div);
+  }''');
+      await giveItTimeToLog();
+
+      final error = await watchdog;
+      expect('$error', contains('Timeout 5000ms exceeded.'));
+      expect('$error', contains("waiting for locator('div') to be hidden"));
+      expect(
+          '$error',
+          contains('locator resolved to visible '
+              '<div id="mydiv" class="foo bar">hello</div>'));
+      expect(
+          '$error',
+          contains(
+              'locator resolved to visible <div class="another">hello</div>'));
+    });
+
     test('should report logs when the selector resolves to multiple elements',
-        () {},
-        skip: 'API ausente: log de chamadas (call log) nas mensagens de erro');
+        () async {
+      await page().goto(t.server.EMPTY_PAGE);
+      await page().setContent('''
+    <button style="display: none; position: absolute; top: 0px; left: 0px; width: 100%;">Reset</button>
+    <button>Reset</button>
+  ''');
+      final error = await errorOf(page()
+          .click('text=Reset', timeout: const Duration(milliseconds: 1000)));
+      expect(
+          '$error',
+          contains('locator resolved to 2 elements. Proceeding with the first '
+              'one: <button>Reset</button>'));
+    });
 
     test('should resolve promise when node is added in shadow dom', () async {
       await page().goto(t.server.EMPTY_PAGE);

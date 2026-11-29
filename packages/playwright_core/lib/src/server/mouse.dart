@@ -116,10 +116,13 @@ class Mouse {
         modifiers: _modifiers());
   }
 
-  /// Moves to ([x], [y]) and clicks.
+  /// Moves to ([x], [y]) in [steps] moves (one by default) and clicks.
   Future<void> click(double x, double y,
-      {String button = 'left', int clickCount = 1, Duration? delay}) async {
-    await move(x, y);
+      {String button = 'left',
+      int clickCount = 1,
+      Duration? delay,
+      int? steps}) async {
+    await move(x, y, steps: steps ?? 1);
     for (var count = 1; count <= clickCount; count++) {
       await down(button: button, clickCount: count);
       if (delay != null) await Future.delayed(delay);

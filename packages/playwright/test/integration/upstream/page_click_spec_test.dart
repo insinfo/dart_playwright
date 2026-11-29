@@ -5,7 +5,14 @@
 // testes foram escritos antes de o `Page` do porte ganhar esses atalhos.
 //
 // `timeout: 0` do upstream (sem prazo) vira um prazo longo.
+//
+// Os `__testHook*` do upstream vao pela zona de `runWithActionTestHooks`.
+// Os testes da opcao `signal` (AbortSignal) nao foram portados: o Dart nao
+// tem AbortSignal, e o upstream a poe em todo metodo com timeout.
+import 'dart:async';
+
 import 'package:playwright/playwright.dart';
+import 'package:playwright/src/action_test_hooks.dart';
 import 'package:test/test.dart';
 
 import 'page_specs_server.dart';
@@ -589,14 +596,57 @@ void main() {
       expect(await page().evaluate('() => window["result"]'), 'Clicked');
     });
 
-    test('should wait for becoming hit target with trial run', () {},
-        skip: 'API ausente: opcao trial em Frame.click/Locator.click');
-    test('trial run should work with short timeout', () {},
-        skip: 'API ausente: opcao trial em Frame.click/Locator.click');
-    test('trial run should not click', () {},
-        skip: 'API ausente: opcao trial em Frame.click/Locator.click');
-    test('trial run should not double click', () {},
-        skip: 'API ausente: opcao trial em Frame.dblclick/Locator.dblclick');
+    test('should wait for becoming hit target with trial run', () async {
+      await page().goto('${t.server.PREFIX}/input/button.html');
+      await evalOn('button', _flyOverSetup);
+      var clicked = false;
+      final clickPromise =
+          page().click('button', trial: true).then((_) => clicked = true);
+      expect(clicked, false);
+
+      await evalOn('.flyover', "(flyOver) => flyOver.style.left = '0'");
+      await giveItAChanceToClick();
+      expect(clicked, false);
+
+      await evalOn('.flyover', "(flyOver) => flyOver.style.left = '200px'");
+      await clickPromise;
+      expect(clicked, true);
+
+      // Should not actually click.
+      expect(
+          await page().evaluate('() => window["result"]'), 'Was not clicked');
+    });
+
+    test('trial run should work with short timeout', () async {
+      await page().goto('${t.server.PREFIX}/input/button.html');
+      await evalOn('button', '(button) => button.disabled = true');
+      final error = await errorOf(page().click('button',
+          trial: true, timeout: const Duration(milliseconds: 2000)));
+      expect('$error', contains('click action (trial run)'));
+      expect(
+          await page().evaluate('() => window["result"]'), 'Was not clicked');
+    });
+
+    test('trial run should not click', () async {
+      await page().goto('${t.server.PREFIX}/input/button.html');
+      await page().click('button', trial: true);
+      expect(
+          await page().evaluate('() => window["result"]'), 'Was not clicked');
+    });
+
+    test('trial run should not double click', () async {
+      await page().goto('${t.server.PREFIX}/input/button.html');
+      await page().evaluate('''() => {
+    window['double'] = false;
+    const button = document.querySelector('button');
+    button.addEventListener('dblclick', event => {
+      window['double'] = true;
+    });
+  }''');
+      await page().dblclick('button', trial: true);
+      expect(await page().evaluate('double'), false);
+      expect(await page().evaluate('result'), 'Was not clicked');
+    });
     test('should fail when obscured and not waiting for hit target', () async {
       await page().goto('${t.server.PREFIX}/input/button.html');
       final button = (await main().querySelector('button'))!;
@@ -704,8 +754,22 @@ void main() {
       expect(await page().evaluate('__CLICKED'), true);
     });
 
-    test('should update modifiers correctly', () {},
-        skip: 'API ausente: opcao modifiers em Frame.click/Locator.click');
+    test('should update modifiers correctly', () async {
+      await page().goto('${t.server.PREFIX}/input/button.html');
+      await page().click('button', modifiers: ['Shift']);
+      expect(await page().evaluate('shiftKey'), true);
+      await page().click('button', modifiers: []);
+      expect(await page().evaluate('shiftKey'), false);
+
+      await page().keyboard.down('Shift');
+      await page().click('button', modifiers: []);
+      expect(await page().evaluate('shiftKey'), false);
+      await page().click('button');
+      expect(await page().evaluate('shiftKey'), true);
+      await page().keyboard.up('Shift');
+      await page().click('button');
+      expect(await page().evaluate('shiftKey'), false);
+    });
 
     test('should click an offscreen element when scroll-behavior is smooth',
         () async {
@@ -827,12 +891,73 @@ void main() {
     });
 
     test('should not throw protocol error when navigating during the click',
-        () {},
-        skip: 'API ausente: gancho __testHookBeforeStable');
-    test('should retry when navigating during the click', () {},
-        skip: 'API ausente: gancho __testHookBeforeStable');
-    test('should not hang when frame is detached', () {},
-        skip: 'API ausente: gancho __testHookBeforeStable');
+        () async {
+      await page().goto('${t.server.PREFIX}/input/button.html');
+      var firstTime = true;
+      Future<void> beforeStable() async {
+        if (!firstTime) return;
+        firstTime = false;
+        await page().goto('${t.server.PREFIX}/input/button.html');
+      }
+
+      await runWithActionTestHooks(ActionTestHooks(beforeStable: beforeStable),
+          () => page().click('button'));
+      expect(await page().evaluate('result'), 'Clicked');
+    });
+
+    test('should retry when navigating during the click', () async {
+      await page().goto('${t.server.PREFIX}/input/button.html');
+      var firstTime = true;
+      Future<void> beforeStable() async {
+        if (!firstTime) return;
+        firstTime = false;
+        await page().goto(t.server.EMPTY_PAGE);
+      }
+
+      final error = await errorOf(runWithActionTestHooks(
+          ActionTestHooks(beforeStable: beforeStable),
+          () => page()
+              .click('button', timeout: const Duration(milliseconds: 2000))));
+      expect('$error', contains('element was detached from the DOM, retrying'));
+    });
+
+    test('should not hang when frame is detached', () async {
+      // O upstream parte de about:blank, anexa o frame em EMPTY_PAGE e navega
+      // com frame.goto; no porte o goto de iframe nao termina no Firefox e o
+      // iframe anexado a about:blank fica sem documento no WebKit (areas de
+      // navegacao e de frames). O teste so precisa de um frame com
+      // button.html, entao a pagina vai a EMPTY_PAGE e o frame ja nasce nele.
+      await page().goto(t.server.EMPTY_PAGE);
+      final frame = await attachFrame(
+          page(), 'frame1', '${t.server.PREFIX}/input/button.html');
+
+      // Start moving the button.
+      await frame.evalOnSelector('button', '''(button) => {
+    button.style.transition = 'margin 5s linear 0s';
+    button.style.marginLeft = '200px';
+  }''');
+
+      final detached = Completer<void>();
+      var firstTime = true;
+      void beforeStable() {
+        // Detach the frame after "waiting for stable" has started.
+        if (!firstTime) return;
+        firstTime = false;
+        Timer(const Duration(seconds: 1), () async {
+          await detachFrame(page(), 'frame1');
+          detached.complete();
+        });
+      }
+
+      final promise = errorOf(runWithActionTestHooks(
+          ActionTestHooks(beforeStable: beforeStable),
+          () => frame.click('button')));
+
+      await detached.future;
+      final error = await promise;
+      expect(
+          '$error', matches(RegExp('frame got detached|Frame was detached')));
+    });
 
     test('should climb dom for inner label with pointer-events:none', () async {
       await page().setContent('<button onclick="window.__CLICKED=true;">'
@@ -1097,6 +1222,10 @@ void main() {
     });
 
     test('should set PointerEvent.pressure on pointermove', () async {
+      // The 1280x720 viewport of upstream's fixture: this port's newContext
+      // has none, and in a shorter window the click lands in the middle of
+      // the visible part of the 500px div, not at its centre.
+      await page().setViewportSize(1280, 720);
       await page().setContent('''
     <body style="margin: 0; padding: 0;">
       <div id="target" style="width: 500px; height: 500px; background-color: red;"></div>
@@ -1146,24 +1275,70 @@ void main() {
       await page().locator('my-button').click();
     });
 
-    test('should click with tweened mouse movement', () {},
-        skip: 'API ausente: opcao steps em Locator.click');
-    test('should not wait with noAutoWaiting', () {},
-        skip: 'API ausente: gancho __testHookNoAutoWaiting');
-    test('should not wait with noAutoWaiting 2', () {},
-        skip: 'API ausente: gancho __testHookNoAutoWaiting');
-    test('should not wait with noAutoWaiting 3', () {},
-        skip: 'API ausente: gancho __testHookNoAutoWaiting');
-    test('should abort via signal', () {},
-        skip: 'API ausente: opcao signal (AbortSignal)');
-    test('should throw an Error when aborted in-flight with a string reason',
-        () {},
-        skip: 'API ausente: opcao signal (AbortSignal)');
-    test('should abort via already-aborted signal', () {},
-        skip: 'API ausente: opcao signal (AbortSignal)');
-    test(
-        'should throw an Error when aborted via an already-aborted signal with a string reason',
-        () {},
-        skip: 'API ausente: opcao signal (AbortSignal)');
+    test('should click with tweened mouse movement', () async {
+      await page().setContent('''
+    <body style="margin: 0; padding: 0; height: 500px; width: 500px;">
+      <div style="position: relative; top: 280px; left: 150px; width: 100px; height: 40px">Click me</div>
+    </body>
+  ''');
+
+      // The test becomes flaky on WebKit without next line.
+      if (t.isWebKit) {
+        await page().evaluate('() => new Promise(requestAnimationFrame)');
+      }
+      await page().mouse.move(100, 100);
+      await page().evaluate('''() => {
+    window['result'] = [];
+    document.addEventListener('mousemove', event => {
+      window['result'].push([event.clientX, event.clientY]);
+    });
+  }''');
+      // Centerpoint at 150 + 100/2, 280 + 40/2 = 200, 300
+      await page().locator('div').click(steps: 5);
+      expect(await page().evaluate('result'), [
+        [120, 140],
+        [140, 180],
+        [160, 220],
+        [180, 260],
+        [200, 300],
+      ]);
+    });
+
+    // `__testHookNoAutoWaiting` do upstream: o porte o passa pela zona de
+    // `runWithActionTestHooks`. A mensagem do upstream comeca por
+    // `locator.click: `, que o porte nao prefixa.
+    Future<Object> clickWithoutWaiting(Locator locator) =>
+        errorOf(runWithActionTestHooks(
+            const ActionTestHooks(noAutoWaiting: true), () => locator.click()));
+
+    test('should not wait with noAutoWaiting', () async {
+      await page().setContent('<button>click me</button>');
+      final error = await clickWithoutWaiting(page().locator('#target'));
+      expect('$error', contains('Element(s) not found'));
+    });
+
+    test('should not wait with noAutoWaiting 2', () async {
+      await page().setContent('''
+    <style>
+      div:hover button {
+        margin-left: 200px;
+      }
+    </style>
+    <div>
+      <button>click me</button>
+    </div>
+  ''');
+      final error = await clickWithoutWaiting(page().locator('button'));
+      expect('$error', contains('<div>…</div> intercepts pointer events'));
+    },
+        skip: 'fixme(porte): sem o interceptador de hit target do upstream '
+            '(setupHitTargetInterceptor), o porte so confere o alvo antes de '
+            'mover o mouse; o hover que tira o botao do lugar passa despercebido');
+
+    test('should not wait with noAutoWaiting 3', () async {
+      await page().setContent('<button disabled>click me</button>');
+      final error = await clickWithoutWaiting(page().locator('button'));
+      expect('$error', contains('Element is not enabled'));
+    });
   });
 }
