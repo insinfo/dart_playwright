@@ -32,9 +32,13 @@ class FfSession extends FfProtocolSession {
   @override
   Future<Map<String, dynamic>> send(String method,
       [Map<String, dynamic>? params]) {
-    if (_isClosed) throw PlaywrightException('Session closed');
+    // The crash wins over the closure, as in ffConnection.ts#send: Juggler
+    // detaches a crashed page's target right after `Page.crashed`, and what
+    // is sent after that must still say the page crashed, not that some
+    // session closed.
     // A future, not a throw: callers chain `.catchError` on this.
     if (_crashed) return Future.error(PlaywrightException('Target crashed'));
+    if (_isClosed) throw PlaywrightException('Session closed');
     return connection._sendMessage(method, params, sessionId);
   }
 
