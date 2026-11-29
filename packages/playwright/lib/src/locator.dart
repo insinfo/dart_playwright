@@ -881,7 +881,21 @@ class LocatorImpl extends Locator {
         throw PlaywrightException('Frame was detached');
       }
       try {
-        return await attempt();
+        // Bounded by what is left of the timeout, as upstream's progress
+        // races every step against the deadline: an attempt whose evaluation
+        // the engine never answers (seen with WebKit on a loaded Linux
+        // runner) otherwise holds the action past its timeout until the
+        // context closes.
+        // The floor keeps the last attempt, the one that may start right at
+        // the deadline, from being cut before it can answer at all.
+        const floor = Duration(milliseconds: 50);
+        final left = deadline.difference(DateTime.now());
+        final pending = attempt();
+        return await (timeout > Duration.zero
+            ? pending.timeout(left > floor ? left : floor,
+                onTimeout: () => throw _NotResolved(
+                    'the page did not answer within the timeout'))
+            : pending);
       } on StrictModeViolation {
         // A strict violation is a test bug, not a timing problem.
         rethrow;
