@@ -50,7 +50,14 @@ void main() {
       final deadline = DateTime.now().add(const Duration(seconds: 30));
       while (DateTime.now().isBefore(deadline)) {
         if (portFile.existsSync()) {
-          final lines = portFile.readAsLinesSync();
+          // No Windows o Chromium ainda pode estar escrevendo o arquivo, com
+          // ele trancado: a leitura falha e a proxima volta tenta de novo.
+          List<String> lines;
+          try {
+            lines = portFile.readAsLinesSync();
+          } on FileSystemException {
+            lines = const [];
+          }
           if (lines.isNotEmpty && int.tryParse(lines.first.trim()) != null) {
             httpEndpoint = 'http://127.0.0.1:${lines.first.trim()}';
             return;
