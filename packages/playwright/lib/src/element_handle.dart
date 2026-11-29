@@ -8,6 +8,7 @@ import 'package:playwright_protocol/playwright_protocol.dart'
 import 'frame.dart';
 import 'js_handle.dart';
 import 'locator.dart';
+import 'page.dart' show PageImpl;
 import 'timeout_settings.dart';
 
 /// Represents an in-page DOM element.
@@ -195,8 +196,10 @@ abstract class ElementHandle extends JSHandle {
   /// The frame this element owns, when it is an `iframe`/`frame`.
   Future<Frame?> contentFrame();
 
-  /// The frame this element belongs to, when known.
-  Frame? ownerFrame();
+  /// The frame whose document the node belongs to now: an element created
+  /// by one frame and moved into another (or into a popup) reports the
+  /// latter. Null when the engine cannot tell.
+  Future<Frame?> ownerFrame();
 }
 
 class ElementHandleImpl extends JSHandleImpl implements ElementHandle {
@@ -312,9 +315,7 @@ class ElementHandleImpl extends JSHandleImpl implements ElementHandle {
   @override
   Future<dynamic> evalOnSelectorAll(String selector, String expression,
           {Object? arg}) async =>
-      (await _inner(selector)).evaluateAll(arg == null
-          ? expression
-          : '(elements) => ($expression)(elements, ${jsonEncode(arg)})');
+      (await _inner(selector)).evaluateAll(expression, arg: arg);
 
   @override
   Future<ElementHandle?> waitForSelector(String selector,
@@ -617,8 +618,25 @@ class ElementHandleImpl extends JSHandleImpl implements ElementHandle {
     return FrameImpl(child, frame.page());
   }
 
+  /// dom.ts#_ownerFrame: the engine names the frame of the node's document,
+  /// which is looked up in this page and then in the other pages of the
+  /// context.
   @override
-  Frame? ownerFrame() => _frame;
+  Future<Frame?> ownerFrame() async {
+    final frame = _frame;
+    if (frame == null) return null;
+    final corePage = frame.coreFrame.page;
+    final frameId = await corePage.ownerFrameId(_coreElementHandle);
+    if (frameId == null) return null;
+    for (final page in [corePage, ...?corePage.browserContext?.pages]) {
+      for (final candidate in page.frames) {
+        if (candidate.id != frameId) continue;
+        return FrameImpl(candidate,
+            identical(page, corePage) ? frame.page() : PageImpl.forCore(page));
+      }
+    }
+    return null;
+  }
 
   @override
   Future<void> dispose() async {
