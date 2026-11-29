@@ -25,6 +25,14 @@ export 'package:test/test.dart';
 export 'src/assertions.dart';
 export 'src/fixture.dart';
 export 'src/fixtures.dart';
+export 'src/comparators.dart'
+    show ImageComparatorOptions, ComparatorResult, getComparator;
+export 'src/snapshot.dart'
+    show
+        SnapshotAssertions,
+        SnapshotAssertionFailure,
+        UpdateSnapshots,
+        expectSnapshot;
 export 'src/source_maps.dart';
 export 'src/step.dart' show attach, step;
 export 'src/storage_state.dart' show StorageState, applyStorageState;

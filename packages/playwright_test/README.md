@@ -202,9 +202,9 @@ await expectResponse(await t.context.request.get('/api/health')).toBeOK();
 | `toHaveText`, `toContainText`, `toHaveValue` | | |
 | `toHaveValues`, `toHaveAttribute`, `toHaveClass` | | |
 | `toHaveCount`, `toHaveId`, `toHaveCSS` | | |
-| `toHaveJSProperty`, `toHaveRole` | | |
+| `toHaveJSProperty`, `toHaveRole` | `toHaveScreenshot` | |
 | `toHaveAccessibleName`, `toHaveAccessibleDescription` | | |
-| `toMatchAriaSnapshot` | | |
+| `toMatchAriaSnapshot`, `toHaveScreenshot` | | |
 
 All of them accept `.not`, and a `String` or a `RegExp` wherever a pattern
 fits. A failure says both what was expected and what was last seen — an
@@ -247,6 +247,39 @@ one, which is what keeps `dart test`'s report intact: the failure belongs to
 that test, with the full message, and no second runner is involved. A soft
 failure also takes the failure screenshot, since the body did not stop to let
 `playwrightTest` take it.
+
+### Snapshots and screenshots
+
+`expectSnapshot(value).toMatchSnapshot(path)` compares bytes or a string with
+a reference file, and `toHaveScreenshot(path)` on a locator or a page takes
+screenshots until two in a row agree (animations disabled, caret hidden) and
+compares the stable one:
+
+```dart
+expectSnapshot(await t.page.locator('#chart').screenshot())
+    .toMatchSnapshot('test/goldens/chart-${t.browserName}.png');
+await expectLocator(t.page.locator('#chart'))
+    .toHaveScreenshot('test/goldens/chart-${t.browserName}.png');
+```
+
+The comparator is upstream's, ported: pixelmatch with `threshold` 0.2 by
+default, `maxDiffPixels` and `maxDiffPixelRatio` to tolerate a few pixels,
+and the `ssim-cie94` comparator through `comparator:`. `.png`, `.jpg` and
+`.webp` are compared pixel by pixel, `.txt` line by line, anything else byte
+by byte. On a mismatch the actual image, a copy of the expected one and the
+diff are written under `outputDir` (`test-results` by default) and named in
+the failure.
+
+There is no `testInfo` here, so **you name the file**: upstream derives it
+from the test file, the argument and the project (`{arg}-{projectName}{ext}`);
+put the browser name in the path yourself if the images differ per engine.
+
+A missing reference is written and the assertion **fails**, as upstream's
+default does, so a run that had to create a baseline never passes by
+accident. `PLAYWRIGHT_UPDATE_SNAPSHOTS` (`all`, `changed`, `missing`, `none`)
+or the `updateSnapshots:` argument changes that, like upstream's
+`--update-snapshots`. `toHaveScreenshot` takes `.png` only: the WebP screenshot
+of this port is not used for comparison.
 
 ## Screenshot on failure
 
@@ -392,9 +425,9 @@ Compared to `@playwright/test`:
   the automatic `video:`/`trace: 'retain-on-failure'` policies are not wired
   into the fixtures yet.
 - **UI mode** — there is no `--ui`.
-- **Snapshot and screenshot assertions** (`toMatchSnapshot`,
-  `toHaveScreenshot`) — they need an image comparator and a baseline story,
-  which is a project of its own.
+- **Snapshot paths from the test** — `toMatchSnapshot` and
+  `toHaveScreenshot` take the reference file's path; there is no
+  `snapshotPathTemplate` or per-project naming, and no `ignoreSnapshots`.
 - **Projects, sharding and global setup/teardown** — `dart test` covers
   parallelism and filtering; the rest is configuration this package
   deliberately does not own.
