@@ -105,21 +105,42 @@ void main() {
     expect(loadEvents, 1);
   });
 
-  test('Chromium commit lifecycle advances navigation without frameNavigated',
+  // As upstream's crPage.ts#_onLifecycleEvent: the commit of a document is
+  // Page.frameNavigated's, never a lifecycle event. Chromium names the
+  // document of each lifecycle event; one of a document that has not
+  // committed yet (its `init`, or a stray `load` racing the commit) must not
+  // finish a navigation or touch the current document's lifecycle.
+  test('Chromium lifecycle of an uncommitted loader waits for frameNavigated',
       () async {
     final manager = CoreFrameManager(FakeCorePage());
     manager.frameAttached('main', null);
     manager.frameNavigated('main', 'about:blank', '', 'loader-1');
-    final navigation = manager.mainFrame!
-        .waitForNavigation(timeout: const Duration(seconds: 1));
+    final frame = manager.mainFrame!;
+    manager.frameLifecycleEvent('main', 'load', loaderId: 'loader-1');
+    var done = false;
+    final navigation = frame
+        .waitForNavigation(timeout: const Duration(seconds: 1))
+        .then((_) => done = true);
 
+    manager.frameLifecycleEvent('main', 'init', loaderId: 'loader-2');
     manager.frameLifecycleEvent('main', 'commit', loaderId: 'loader-2');
+    manager.frameLifecycleEvent('main', 'load', loaderId: 'loader-2');
+    await Future<void>.delayed(Duration.zero);
+    expect(done, isFalse);
+    expect(frame.currentLoaderId, 'loader-1');
+    // The old document's lifecycle is untouched by the new loader's `init`.
+    await frame.waitForLoadState(WaitUntilState.load,
+        timeout: const Duration(milliseconds: 100));
+
+    manager.frameNavigated('main', 'https://example.com', '', 'loader-2');
+    expect(done, isFalse, reason: 'committed, but not loaded yet');
     manager.frameLifecycleEvent('main', 'DOMContentLoaded',
         loaderId: 'loader-2');
     manager.frameLifecycleEvent('main', 'load', loaderId: 'loader-2');
 
     await navigation;
-    expect(manager.mainFrame!.currentLoaderId, 'loader-2');
+    expect(frame.currentLoaderId, 'loader-2');
+    expect(frame.url, 'https://example.com');
   });
 
   test('waitForURL supports exact, glob, regex and same-document URLs',
