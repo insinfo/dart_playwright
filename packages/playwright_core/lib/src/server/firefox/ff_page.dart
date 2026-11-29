@@ -454,6 +454,46 @@ class FfPage extends EventEmitter
     return frameManager.frame(contentFrameId);
   }
 
+  @override
+  bool get integerMouseCoordinates => true;
+
+  @override
+  Future<void> scrollIntoViewIfNeeded(CoreJSHandle handle) async {
+    if (handle is! FfJSHandle) return;
+    try {
+      await session.send('Page.scrollIntoViewIfNeeded', {
+        'frameId': frameIdForContext(handle.context),
+        'objectId': handle.objectId,
+      });
+    } catch (_) {}
+  }
+
+  @override
+  Future<List<CoreQuad>?> getContentQuads(CoreJSHandle handle) async {
+    if (handle is! FfJSHandle) return null;
+    try {
+      final result = await session.send('Page.getContentQuads', {
+        'frameId': frameIdForContext(handle.context),
+        'objectId': handle.objectId,
+      });
+      CorePoint point(Object? p) => (
+            x: ((p as Map)['x'] as num).toDouble(),
+            y: (p['y'] as num).toDouble(),
+          );
+      return [
+        for (final quad in result['quads'] as List? ?? const [])
+          [
+            point(quad['p1']),
+            point(quad['p2']),
+            point(quad['p3']),
+            point(quad['p4']),
+          ]
+      ];
+    } catch (_) {
+      return null;
+    }
+  }
+
   /// ffPage.ts#getOwnerFrame.
   @override
   Future<String?> ownerFrameId(CoreJSHandle handle) async {

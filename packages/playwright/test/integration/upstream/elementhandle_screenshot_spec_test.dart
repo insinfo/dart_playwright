@@ -64,10 +64,7 @@ void main() {
           }
         }
         expect(same, true, reason: 'webp sem perda deve dar os mesmos pixels');
-      },
-          skip: t.isWebKit
-              ? 'fixme(porte): o webp do screenshot do WebKit nao decodifica'
-              : null);
+      });
 
       test('should work when main world busts JSON.stringify', () async {
         await page().setViewportSize(500, 500);
@@ -286,9 +283,7 @@ void main() {
         final elementHandle = await $('.box:nth-of-type(3)');
         await elementHandle.screenshot();
         expect(resizeTriggered, false);
-      },
-          skip:
-              'fixme(porte): o screenshot de elemento muda o tamanho da viewport e dispara resize');
+      });
     });
   });
 }

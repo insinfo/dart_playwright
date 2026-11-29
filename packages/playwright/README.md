@@ -58,15 +58,6 @@ What is **missing**:
 | Android, Electron, WebView and BiDi | Each one is a new engine |
 | WebAuthn (`context.credentials`) and client certificates | They need the same server layer |
 | `ConsoleMessage.args()` | The engines would have to keep each argument's object alive |
-| Some call options and results: `trial` and `modifiers` on actions, `setInputFiles` with a directory or an in-memory file | Not ported yet |
-
-Known defects, each covered by a skipped test that names it:
-
-- Chromium does not attach out-of-process (cross-origin) iframes as frames of
-  the page, and clicks inside transformed iframes land in the wrong place.
-- Chromium does not intercept native HTML5 drag (`Input.setInterceptDrags`),
-  so a drag between `draggable` elements does not fire the events upstream's
-  does.
 
 If any of the above is on your critical path, use the Node Playwright for now.
 

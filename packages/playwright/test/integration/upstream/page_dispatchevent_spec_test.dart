@@ -101,8 +101,33 @@ void main() {
       expect(await page().evaluate('() => window["clicked"]'), true);
     });
 
-    test('should be atomic', () {},
-        skip: 'API ausente: playwright.selectors.register');
+    test('should be atomic', () async {
+      // Os motores valem para o processo, como no upstream; o spec roda uma
+      // vez por navegador no mesmo processo, entao o segundo registro sobra.
+      try {
+        await t.playwright.selectors.register('dispatchEvent', '''({
+    query(root, selector) {
+      const result = root.querySelector(selector);
+      if (result)
+        void Promise.resolve().then(() => result.onclick = '');
+      return result;
+    },
+    queryAll(root, selector) {
+      const result = Array.from(root.querySelectorAll(selector));
+      for (const e of result)
+        void Promise.resolve().then(() => e.onclick = null);
+      return result;
+    }
+  })''');
+      } on ArgumentError catch (error) {
+        if (!'${error.message}'.contains('already registered')) rethrow;
+      }
+      await page().goto(
+          'data:text/html,<div onclick="window._clicked=true">Hello</div>');
+      await main().dispatchEvent('dispatchEvent=div', 'click');
+      expect(await page().evaluate('() => window["_clicked"]'), true);
+    });
+
     test('should dispatch drag drop events', () async {
       await page().goto('${t.server.PREFIX}/drag-n-drop.html');
       final dataTransfer =

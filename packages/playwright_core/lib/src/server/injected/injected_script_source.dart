@@ -549,7 +549,7 @@ function describeSelector(parts) {
 // error messages and handle previews print.
 function previewNode(node) {
   const oneLine = s => s.replace(/\n/g, '↵').replace(/\t/g, '⇆');
-  const trim = (s, cap) => s.length > cap ? s.substring(0, cap - 1) + '…' : s;
+  const trim = (s, cap) => { if (s.length <= cap) return s; const chars = [...s]; return chars.length > cap ? chars.slice(0, cap - 1).join('') + '…' : s; };
   if (node.nodeType === 3)
     return oneLine('#text=' + (node.nodeValue || ''));
   if (node.nodeType !== 1)
@@ -745,9 +745,12 @@ function hitTargetAt(element, point) {
 
   // The composed tree first, as the browser hit-tests: an element slotted
   // into a shadow button belongs to that button.
+  const hitParents = [];
   let cursor = hitElement;
-  while (cursor && cursor !== element)
+  while (cursor && cursor !== element) {
+    hitParents.push(cursor);
     cursor = cursor.assignedSlot || parentElementOrShadowHost(cursor);
+  }
   if (cursor === element)
     return null;
 
@@ -759,28 +762,33 @@ function hitTargetAt(element, point) {
       return null;
   }
 
-  return hitElement ? describeNodeBriefly(hitElement) : 'nothing';
-}
-
-// A short, human-readable form of the element that intercepted the click, so
-// the timeout says what is in the way instead of just "not actionable".
-function describeNodeBriefly(node) {
-  if (!node || node.nodeType !== 1 /* Node.ELEMENT_NODE */)
-    return String(node);
-  let description = node.nodeName.toLowerCase();
-  if (node.id)
-    description += '#' + node.id;
-  else if (node.classList && node.classList.length)
-    description += '.' + Array.from(node.classList).join('.');
-  const text = normalizeWhiteSpace(node.textContent || '').slice(0, 30);
-  return text ? '<' + description + '> "' + text + '"' : '<' + description + '>';
+  // Upstream's description: the element hit, and the topmost element of its
+  // chain that is not in the target's (a dialog overlaying it, say).
+  const hitTargetDescription = previewNode(hitParents[0] || element.ownerDocument.documentElement);
+  let rootHitTargetDescription;
+  let ancestor = element;
+  while (ancestor) {
+    const index = hitParents.indexOf(ancestor);
+    if (index !== -1) {
+      if (index > 1)
+        rootHitTargetDescription = previewNode(hitParents[index - 1]);
+      break;
+    }
+    ancestor = parentElementOrShadowHost(ancestor);
+  }
+  if (rootHitTargetDescription)
+    return hitTargetDescription + ' from ' + rootHitTargetDescription + ' subtree';
+  return hitTargetDescription;
 }
 
 // The size of the viewport the element lives in. `innerWidth` can be
 // redefined by the page, so the layout viewport of the document wins.
 function viewportSize(doc) {
   const win = doc.defaultView;
-  const root = doc.documentElement;
+  // In quirks mode (a document with no doctype, as setContent's usually is)
+  // the root element's client size is the content's, not the viewport's;
+  // the scrolling element, the body there, has the viewport's.
+  const root = doc.scrollingElement || doc.documentElement;
   const vv = win.visualViewport;
   const width = Math.max(root ? root.clientWidth : 0, vv ? vv.width : 0);
   const height = Math.max(root ? root.clientHeight : 0, vv ? vv.height : 0);
@@ -813,13 +821,20 @@ function nodeBox(node) {
 
 function scrollPointIntoView(node, offset) {
   const element = node.nodeType === 1 ? node : node.parentElement;
+  // A text node cannot scroll itself into view, and its parent can be much
+  // larger than it (a long paragraph with the text at its end): the point to
+  // bring into view is the text's own centre.
+  if (!offset && node.nodeType !== 1) {
+    const box = nodeBox(node);
+    offset = { x: box.width / 2, y: box.height / 2 };
+  }
   const alignment = kScrollAlignments[(scrollAttempts.get(element) || 0) % kScrollAlignments.length];
   if (alignment) {
     element.scrollIntoView({ block: alignment, inline: alignment, behavior: 'instant' });
   } else {
     // Only when needed, as DOM.scrollIntoViewIfNeeded: an element already in
     // view stays where it is.
-    const r = element.getBoundingClientRect();
+    const r = nodeBox(node);
     const viewport = viewportSize(element.ownerDocument);
     if (r.top < 0 || r.left < 0 || r.bottom > viewport.height || r.right > viewport.width)
       element.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
@@ -1785,10 +1800,16 @@ window.__pwDart = {
   ///
   /// Returns `{error}` instead of throwing so the Dart-side retry loop can
   /// tell "not there yet" apart from a real failure.
+  //
+  // A resolved element also reports its `preview` and how many elements the
+  // selector matched (`count`), for the "locator resolved to" lines of the
+  // call log.
   run(parts, strict, states, body, root, options) {
-    let element;
+    let elements;
     try {
-      element = this.query(parts, strict, root);
+      elements = queryParts(root || document, parts);
+      if (strict && elements.length > 1)
+        this.query(parts, strict, root);
     } catch (e) {
       if (isInvalidSelectorError(e))
         return { error: 'invalid', message: e.message };
@@ -1796,8 +1817,10 @@ window.__pwDart = {
         return { error: 'detached', message: e.message };
       return Object.assign({ error: 'strict', message: e.message }, e.__pwStrict || {});
     }
+    const element = elements[0];
     if (!element)
       return { error: 'notfound' };
+    const resolved = { count: elements.length, preview: previewNode(element) };
     // An exception past this point is about the element itself (wrong kind
     // of node, a page function that threw): upstream fails the call at once
     // instead of retrying, and so does the Dart side on `fatal`.
@@ -1805,11 +1828,11 @@ window.__pwDart = {
       if (states && states.length) {
         const missing = checkStates(element, states, options);
         if (missing)
-          return { error: 'state', state: missing };
+          return Object.assign({ error: 'state', state: missing }, resolved);
       }
-      return { ok: true, value: body(element) };
+      return Object.assign({ ok: true, value: body(element) }, resolved);
     } catch (e) {
-      return { error: 'fatal', message: (e && e.message !== undefined) ? e.message : String(e) };
+      return Object.assign({ error: 'fatal', message: (e && e.message !== undefined) ? e.message : String(e) }, resolved);
     }
   },
 

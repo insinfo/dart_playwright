@@ -162,6 +162,10 @@ class PageSpecsServer {
     final server = PageSpecsServer._(servers, v4.port, assetsDirectory(),
         protocol: tls == null ? 'http' : 'https');
     for (final s in servers) {
+      // O HttpServer do Dart manda `X-Frame-Options: SAMEORIGIN` por padrao,
+      // o que bloqueia o iframe de outra origem (CROSS_PROCESS_PREFIX); o
+      // servidor Node do upstream nao manda.
+      s.defaultResponseHeaders.remove('x-frame-options', 'SAMEORIGIN');
       // Um navegador que recusa o certificado derruba o handshake; o erro
       // e do cliente, nao do servidor (o `_onSocket` do upstream tambem o
       // ignora).

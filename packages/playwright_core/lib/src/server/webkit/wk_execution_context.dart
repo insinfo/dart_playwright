@@ -42,6 +42,16 @@ class WkExecutionContext implements CoreExecutionContext {
     ]);
   }
 
+  /// Lets go of an intermediate object (the compiled function, the promise
+  /// before it settles): WebKit keeps every remote object alive until it is
+  /// released, so a leftover id kept a removed iframe from being collected.
+  void _release(String objectId) {
+    if (_destroyed.isCompleted) return;
+    (session.sendToTarget('Runtime.releaseObject', {'objectId': objectId})
+            as Future<dynamic>)
+        .catchError((Object _) => <String, dynamic>{});
+  }
+
   @override
   Object get contextId => executionContextId ?? 'default';
 
@@ -76,14 +86,19 @@ class WkExecutionContext implements CoreExecutionContext {
       // program, then read the value off the handle.
       return _evaluateProgram(expression);
     }
-    final result = await _send('Runtime.callFunctionOn', {
-      'functionDeclaration': '(function() { return this(); })',
-      'objectId': functionId,
-      'returnByValue': true,
-      'awaitPromise': true,
-      // wkExecutionContext.ts: as a user gesture, like the other engines.
-      'emulateUserGesture': true,
-    });
+    final Map<String, dynamic> result;
+    try {
+      result = await _send('Runtime.callFunctionOn', {
+        'functionDeclaration': '(function() { return this(); })',
+        'objectId': functionId,
+        'returnByValue': true,
+        'awaitPromise': true,
+        // wkExecutionContext.ts: as a user gesture, like the other engines.
+        'emulateUserGesture': true,
+      });
+    } finally {
+      _release(functionId);
+    }
     _checkThrown(result);
     return (result['result'] as Map<String, dynamic>?)?['value'];
   }
@@ -100,12 +115,17 @@ class WkExecutionContext implements CoreExecutionContext {
     final remote = result['result'] as Map<String, dynamic>?;
     final objectId = remote?['objectId'] as String?;
     if (objectId == null) return remote?['value'];
-    final byValue = await _send('Runtime.callFunctionOn', {
-      'functionDeclaration': '(function() { return this; })',
-      'objectId': objectId,
-      'returnByValue': true,
-      'awaitPromise': true,
-    });
+    final Map<String, dynamic> byValue;
+    try {
+      byValue = await _send('Runtime.callFunctionOn', {
+        'functionDeclaration': '(function() { return this; })',
+        'objectId': objectId,
+        'returnByValue': true,
+        'awaitPromise': true,
+      });
+    } finally {
+      _release(objectId);
+    }
     _checkThrown(byValue);
     return (byValue['result'] as Map<String, dynamic>?)?['value'];
   }
@@ -125,12 +145,21 @@ class WkExecutionContext implements CoreExecutionContext {
     // Same trick as [rawEvaluate]: Runtime.evaluate does not settle a
     // promise, so an async function would hand back the promise itself
     // instead of the element it resolves to.
-    final settled = await _send('Runtime.callFunctionOn', {
-      'functionDeclaration': '(function() { return this; })',
-      'objectId': objectId,
-      'returnByValue': false,
-      'awaitPromise': true,
-    });
+    final Map<String, dynamic> settled;
+    try {
+      settled = await _send('Runtime.callFunctionOn', {
+        'functionDeclaration': '(function() { return this; })',
+        'objectId': objectId,
+        'returnByValue': false,
+        'awaitPromise': true,
+      });
+    } catch (_) {
+      _release(objectId);
+      rethrow;
+    }
+    final settledId =
+        (settled['result'] as Map<String, dynamic>?)?['objectId'] as String?;
+    if (settledId != objectId) _release(objectId);
     _checkThrown(settled);
     return createHandle(settled['result'] as Map<String, dynamic>);
   }

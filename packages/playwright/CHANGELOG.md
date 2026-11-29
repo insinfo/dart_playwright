@@ -141,6 +141,29 @@ First release on pub.dev.
 - The session now ends when its last page closes, as upstream; storage, trace
   and HAR are saved before the browser goes.
 
+### Action options, call log and drag
+
+- `trial` on `click`, `dblclick`, `hover`, `tap`, `check`, `uncheck`,
+  `setChecked`, `dragTo` and `dragAndDrop` (Page, Frame, Locator and
+  ElementHandle, as upstream lists them): the actionability checks run, the
+  input does not.
+- `modifiers` on `click`, `dblclick`, `hover` and `tap`: only those keys are
+  held during the action, and the ones held before are restored.
+- `position` on `check`, `uncheck` and `setChecked`; `steps` on
+  `Locator`/`ElementHandle` `click` and `dblclick`, and on `dragTo` and
+  `dragAndDrop`. A drag now moves to the target in `steps` moves (one by
+  default) instead of a fixed six.
+- Action and wait timeouts carry upstream's `Call log:` (`waiting for
+  locator(...)`, `locator resolved to ...`, `attempting click action`,
+  `<div>…</div> intercepts pointer events`, `N × retrying ...`), and so does
+  an `ElementNotAttachedError` raised while waiting.
+- Chromium drives HTML5 drag-and-drop the way upstream does
+  (`Input.setInterceptDrags` and `Input.dispatchDragEvent`): the drag events,
+  Escape to cancel and a custom `dataTransfer` now behave as on the other
+  engines.
+- Clicking an `ElementHandle` of a text node works, and an action point in a
+  quirks-mode document (no doctype) is no longer taken for off-screen.
+
 ### Page, Frame and handles: the rest of upstream's surface
 
 - `Page` selector conveniences now cover upstream's full list and all go
@@ -232,7 +255,12 @@ What the items above are built on.
   `waitForPopup`, `waitForConsoleMessage`, `waitForDialog`, `waitForEvent`,
   `waitForTimeout`.
 - `Frame` with ~45 methods and its own execution context per frame;
-  `FrameLocator` complete.
+  `FrameLocator` complete. On Chromium an out-of-process (cross-origin)
+  iframe is a frame of the page too, driven through its own CDP session, as
+  upstream's `FrameSession`.
+- Inside an iframe, the click point and `boundingBox` come from the engine's
+  content quads, so an iframe with a CSS `transform` or in another origin
+  gets the right coordinates.
 - `Locator` with composition (`first`, `last`, `nth`, `filter`, `and`, `or`,
   `visible`, `all`), actions, state, evaluation and `waitFor`.
 - `getByRole`, `getByText`, `getByLabel`, `getByPlaceholder`, `getByAltText`,
@@ -273,7 +301,9 @@ What the items above are built on.
 
 ### Artifacts
 
-- Uploads: `Locator.setInputFiles`, `Page.setInputFiles`, and `FileChooser`
+- Uploads: `setInputFiles` on `Page`, `Frame`, `Locator` and `ElementHandle`,
+  and `FileChooser.setFiles`, taking file paths, in-memory `FilePayload`s
+  (up to 50MB) or a directory for a `webkitdirectory` input; plus `FileChooser`
   with `Page.onFileChooser` / `Page.waitForFileChooser`.
 - Downloads: `Download` with `path`, `saveAs`, `failure`, `cancel`, `delete`;
   `Page.onDownload`, `Page.waitForDownload`, `BrowserContext.onDownload`, and

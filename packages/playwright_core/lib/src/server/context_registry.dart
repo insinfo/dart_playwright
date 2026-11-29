@@ -42,6 +42,12 @@ class ContextRegistry {
     _byFrame.clear();
   }
 
+  /// Drops the contexts [test] picks: the ones of a single renderer session,
+  /// when the page spans several (Chromium's out-of-process iframes).
+  void clearWhere(bool Function(CoreExecutionContext context) test) {
+    _byFrame.removeWhere((_, context) => test(context));
+  }
+
   CoreExecutionContext? contextFor(String frameId) => _byFrame[frameId];
 
   /// The frame that owns [contextId], or null.

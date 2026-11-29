@@ -4,6 +4,7 @@ import '../mouse.dart';
 import '../keyboard.dart';
 import '../mac_editing_commands.dart';
 import '../us_keyboard_layout.dart';
+import 'cr_drag_drop.dart';
 
 /// crInput.ts#_commandsForCode: on macOS the editing shortcuts (Meta+A,
 /// Meta+C, Meta+Z, Shift+Meta+ArrowUp...) are NSResponder selectors the
@@ -33,11 +34,17 @@ int _crModifiersMask(Set<String> modifiers) {
 class CrRawKeyboard implements RawKeyboard {
   final dynamic session;
 
-  CrRawKeyboard(this.session);
+  /// The page's drag manager: Escape cancels the drag in progress.
+  final CrDragManager? dragManager;
+
+  CrRawKeyboard(this.session, {this.dragManager});
 
   @override
   Future<void> keyDown(
       Set<String> modifiers, KeyDescription d, bool autoRepeat) async {
+    if (d.code == 'Escape' && await (dragManager?.cancelDrag() ?? false)) {
+      return;
+    }
     await session.send('Input.dispatchKeyEvent', {
       'type': d.text.isNotEmpty ? 'keyDown' : 'rawKeyDown',
       'modifiers': toModifiersMask(modifiers),
@@ -75,23 +82,34 @@ class CrRawKeyboard implements RawKeyboard {
 class CrRawMouse implements RawMouse {
   final dynamic session;
 
-  CrRawMouse(this.session);
+  /// The page's drag manager, which takes over a move that starts an HTML5
+  /// drag (see [CrDragManager]). Without one the browser is left alone.
+  final CrDragManager? dragManager;
+
+  CrRawMouse(this.session, {this.dragManager});
 
   @override
   Future<void> move(double x, double y,
       {required String button,
       required int buttons,
       Set<String> modifiers = const {}}) async {
-    await session.send('Input.dispatchMouseEvent', {
-      'type': 'mouseMoved',
-      'x': x,
-      'y': y,
-      'button': button,
-      'buttons': buttons,
-      'modifiers': _crModifiersMask(modifiers),
-      // crInput.ts: a pressed button is a pressure of 0.5.
-      'force': buttons != 0 ? 0.5 : 0,
-    });
+    Future<void> actualMove() async {
+      await session.send('Input.dispatchMouseEvent', {
+        'type': 'mouseMoved',
+        'x': x,
+        'y': y,
+        'button': button,
+        'buttons': buttons,
+        'modifiers': _crModifiersMask(modifiers),
+        // crInput.ts: a pressed button is a pressure of 0.5.
+        'force': buttons != 0 ? 0.5 : 0,
+      });
+    }
+
+    final manager = dragManager;
+    if (manager == null) return actualMove();
+    await manager.interceptDragCausedByMove(
+        x, y, button, _crModifiersMask(modifiers), actualMove);
   }
 
   @override
@@ -100,6 +118,8 @@ class CrRawMouse implements RawMouse {
       required int buttons,
       required int clickCount,
       Set<String> modifiers = const {}}) async {
+    // During a drag the press already happened: the browser is not told.
+    if (dragManager?.isDragging ?? false) return;
     await session.send('Input.dispatchMouseEvent', {
       'type': 'mousePressed',
       'x': x,
@@ -119,6 +139,11 @@ class CrRawMouse implements RawMouse {
       required int buttons,
       required int clickCount,
       Set<String> modifiers = const {}}) async {
+    final manager = dragManager;
+    if (manager != null && manager.isDragging) {
+      await manager.drop(x, y, _crModifiersMask(modifiers));
+      return;
+    }
     await session.send('Input.dispatchMouseEvent', {
       'type': 'mouseReleased',
       'x': x,

@@ -298,9 +298,6 @@ void main() {
               '[contenteditable] element'));
     });
 
-    test('should throw if passed a non-string value', () {},
-        skip: 'Dart e tipado: fill(String) nao aceita numero');
-
     test('should retry on disabled element', () async {
       await page().goto('${t.server.PREFIX}/input/textarea.html');
       await evalOn('input', '(i) => i.disabled = true');

@@ -36,6 +36,10 @@ class UpstreamServer {
     } catch (_) {}
     final server = UpstreamServer._(servers, v4.port, _findAssets());
     for (final s in servers) {
+      // Dart's HttpServer sends `X-Frame-Options: SAMEORIGIN` by default,
+      // which blocks the cross-origin iframe (CROSS_PROCESS_PREFIX); the
+      // upstream Node server does not.
+      s.defaultResponseHeaders.remove('x-frame-options', 'SAMEORIGIN');
       s.listen(server._handle);
     }
     return server;

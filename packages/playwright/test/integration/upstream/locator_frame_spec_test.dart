@@ -328,12 +328,7 @@ void main() {
       await page.frameLocator('iframe').getByRole('button').click();
       expect(
           await page.frames()[1].evaluate("() => window['__clicked']"), true);
-    },
-        skip: t.isFirefox
-            ? 'fixme upstream: firefox'
-            : t.isChromium
-                ? 'limitacao do port: iframe fora do processo (OOPIF) nao e modelado no Chromium'
-                : null);
+    }, skip: t.isFirefox ? 'fixme upstream: firefox' : null);
 
     test('locator.contentFrame should work', () async {
       final page = t.page;

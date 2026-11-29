@@ -226,8 +226,9 @@ abstract class Page {
   /// Overrides the viewport the context was created with, for this page only.
   Future<void> setViewportSize(int width, int height);
 
-  /// Point the `<input type=file>` matched by [selector] at [paths].
-  Future<void> setInputFiles(String selector, List<String> paths,
+  /// Set the files of the `<input type=file>` matched by [selector]; see
+  /// [Locator.setInputFiles] for what [files] may be.
+  Future<void> setInputFiles(String selector, Object files,
       {Duration? timeout, bool strict = false});
 
   /// Turn file chooser interception on or off.
@@ -425,12 +426,15 @@ abstract class Page {
   /// Like every selector-based method of the page, this is the main frame's
   /// [Frame.click]: it waits for the element and for the actionability
   /// checks, as [Locator.click] does, except that [strict] defaults to false
-  /// (the first match is used), as upstream's does.
+  /// (the first match is used), as upstream's does. [modifiers] and [trial]
+  /// work as in [Locator.click].
   Future<void> click(String selector,
       {String button = 'left',
       int clickCount = 1,
       Duration? delay,
       ({double x, double y})? position,
+      List<String>? modifiers,
+      bool trial = false,
       Duration? timeout,
       bool strict = false,
       bool force = false});
@@ -440,6 +444,8 @@ abstract class Page {
       {String button = 'left',
       Duration? delay,
       ({double x, double y})? position,
+      List<String>? modifiers,
+      bool trial = false,
       Duration? timeout,
       bool strict = false,
       bool force = false});
@@ -447,6 +453,8 @@ abstract class Page {
   /// Hover over an element using a trusted protocol-level mouse move.
   Future<void> hover(String selector,
       {({double x, double y})? position,
+      List<String>? modifiers,
+      bool trial = false,
       Duration? timeout,
       bool strict = false,
       bool force = false});
@@ -472,6 +480,8 @@ abstract class Page {
   /// Needs `hasTouch: true` on the context.
   Future<void> tap(String selector,
       {({double x, double y})? position,
+      List<String>? modifiers,
+      bool trial = false,
       Duration? timeout,
       bool strict = false,
       bool force = false});
@@ -534,17 +544,30 @@ abstract class Page {
   Future<dynamic> evalOnSelectorAll(String selector, String expression,
       {Object? arg});
 
-  /// Check the checkbox or radio matched by [selector].
+  /// Check the checkbox or radio matched by [selector]. [position] and
+  /// [trial] work as in [Locator.check].
   Future<void> check(String selector,
-      {Duration? timeout, bool strict = false, bool force = false});
+      {({double x, double y})? position,
+      bool trial = false,
+      Duration? timeout,
+      bool strict = false,
+      bool force = false});
 
   /// Uncheck the checkbox matched by [selector].
   Future<void> uncheck(String selector,
-      {Duration? timeout, bool strict = false, bool force = false});
+      {({double x, double y})? position,
+      bool trial = false,
+      Duration? timeout,
+      bool strict = false,
+      bool force = false});
 
   /// Check or uncheck the checkbox or radio matched by [selector].
   Future<void> setChecked(String selector, bool checked,
-      {Duration? timeout, bool strict = false, bool force = false});
+      {({double x, double y})? position,
+      bool trial = false,
+      Duration? timeout,
+      bool strict = false,
+      bool force = false});
 
   /// Focus the element matched by [selector].
   Future<void> focus(String selector, {Duration? timeout, bool strict = false});
@@ -560,9 +583,12 @@ abstract class Page {
       bool strict = false});
 
   /// Drag the element matched by [source] onto the one matched by [target].
+  /// [steps] and [trial] work as in [Locator.dragTo].
   Future<void> dragAndDrop(String source, String target,
       {({double x, double y})? sourcePosition,
       ({double x, double y})? targetPosition,
+      int? steps,
+      bool trial = false,
       Duration? timeout,
       bool strict = false,
       bool force = false});
@@ -1140,9 +1166,9 @@ class PageImpl implements Page {
       () => _corePage.setExtraHTTPHeaders(headers));
 
   @override
-  Future<void> setInputFiles(String selector, List<String> paths,
+  Future<void> setInputFiles(String selector, Object files,
           {Duration? timeout, bool strict = false}) =>
-      _mainFrame.setInputFiles(selector, paths,
+      _mainFrame.setInputFiles(selector, files,
           timeout: timeout, strict: strict);
 
   @override
@@ -1201,11 +1227,18 @@ class PageImpl implements Page {
   @override
   Future<void> tap(String selector,
           {({double x, double y})? position,
+          List<String>? modifiers,
+          bool trial = false,
           Duration? timeout,
           bool strict = false,
           bool force = false}) =>
       _mainFrame.tap(selector,
-          position: position, timeout: timeout, strict: strict, force: force);
+          position: position,
+          modifiers: modifiers,
+          trial: trial,
+          timeout: timeout,
+          strict: strict,
+          force: force);
 
   @override
   Future<void> press(String selector, String key,
@@ -1364,6 +1397,8 @@ class PageImpl implements Page {
           int clickCount = 1,
           Duration? delay,
           ({double x, double y})? position,
+          List<String>? modifiers,
+          bool trial = false,
           Duration? timeout,
           bool strict = false,
           bool force = false}) =>
@@ -1372,6 +1407,8 @@ class PageImpl implements Page {
           clickCount: clickCount,
           delay: delay,
           position: position,
+          modifiers: modifiers,
+          trial: trial,
           timeout: timeout,
           strict: strict,
           force: force);
@@ -1381,6 +1418,8 @@ class PageImpl implements Page {
           {String button = 'left',
           Duration? delay,
           ({double x, double y})? position,
+          List<String>? modifiers,
+          bool trial = false,
           Duration? timeout,
           bool strict = false,
           bool force = false}) =>
@@ -1388,6 +1427,8 @@ class PageImpl implements Page {
           button: button,
           delay: delay,
           position: position,
+          modifiers: modifiers,
+          trial: trial,
           timeout: timeout,
           strict: strict,
           force: force);
@@ -1395,11 +1436,18 @@ class PageImpl implements Page {
   @override
   Future<void> hover(String selector,
           {({double x, double y})? position,
+          List<String>? modifiers,
+          bool trial = false,
           Duration? timeout,
           bool strict = false,
           bool force = false}) =>
       _mainFrame.hover(selector,
-          position: position, timeout: timeout, strict: strict, force: force);
+          position: position,
+          modifiers: modifiers,
+          trial: trial,
+          timeout: timeout,
+          strict: strict,
+          force: force);
 
   @override
   Future<void> fill(String selector, String text,
@@ -1427,21 +1475,45 @@ class PageImpl implements Page {
 
   @override
   Future<void> check(String selector,
-          {Duration? timeout, bool strict = false, bool force = false}) =>
+          {({double x, double y})? position,
+          bool trial = false,
+          Duration? timeout,
+          bool strict = false,
+          bool force = false}) =>
       _mainFrame.check(selector,
-          timeout: timeout, strict: strict, force: force);
+          position: position,
+          trial: trial,
+          timeout: timeout,
+          strict: strict,
+          force: force);
 
   @override
   Future<void> uncheck(String selector,
-          {Duration? timeout, bool strict = false, bool force = false}) =>
+          {({double x, double y})? position,
+          bool trial = false,
+          Duration? timeout,
+          bool strict = false,
+          bool force = false}) =>
       _mainFrame.uncheck(selector,
-          timeout: timeout, strict: strict, force: force);
+          position: position,
+          trial: trial,
+          timeout: timeout,
+          strict: strict,
+          force: force);
 
   @override
   Future<void> setChecked(String selector, bool checked,
-          {Duration? timeout, bool strict = false, bool force = false}) =>
+          {({double x, double y})? position,
+          bool trial = false,
+          Duration? timeout,
+          bool strict = false,
+          bool force = false}) =>
       _mainFrame.setChecked(selector, checked,
-          timeout: timeout, strict: strict, force: force);
+          position: position,
+          trial: trial,
+          timeout: timeout,
+          strict: strict,
+          force: force);
 
   @override
   Future<void> focus(String selector,
@@ -1466,12 +1538,16 @@ class PageImpl implements Page {
   Future<void> dragAndDrop(String source, String target,
           {({double x, double y})? sourcePosition,
           ({double x, double y})? targetPosition,
+          int? steps,
+          bool trial = false,
           Duration? timeout,
           bool strict = false,
           bool force = false}) =>
       _mainFrame.dragAndDrop(source, target,
           sourcePosition: sourcePosition,
           targetPosition: targetPosition,
+          steps: steps,
+          trial: trial,
           timeout: timeout,
           strict: strict,
           force: force);

@@ -139,14 +139,23 @@ class CrNetworkManager extends EventEmitter {
   final _requests = <String, CrRequest>{};
 
   CrNetworkManager(this.session) {
-    session.on('Network.requestWillBeSent', _onRequestWillBeSent);
-    session.on('Network.responseReceived', _onResponseReceived);
-    session.on('Network.loadingFinished', _onLoadingFinished);
-    session.on('Network.loadingFailed', _onLoadingFailed);
+    addSession(session);
   }
 
-  void _onRequestWillBeSent(Map<String, dynamic> params) {
-    // crNetworkManager.ts/wkPage.ts: data URLs fire no requests.
+  /// Listens to [s] too: an out-of-process iframe reports its requests on its
+  /// own session, as upstream's `crNetworkManager.addSession`. Request ids
+  /// are unique across the browser, so one table serves every session.
+  void addSession(dynamic s) {
+    s.on('Network.requestWillBeSent',
+        (Map<String, dynamic> p) => _onRequestWillBeSent(s, p));
+    s.on('Network.responseReceived',
+        (Map<String, dynamic> p) => _onResponseReceived(s, p));
+    s.on('Network.loadingFinished', _onLoadingFinished);
+    s.on('Network.loadingFailed', _onLoadingFailed);
+  }
+
+  void _onRequestWillBeSent(dynamic session, Map<String, dynamic> params) {
+    // crNetworkManager.ts: data URLs fire no requests.
     final request = params['request'];
     if (request is Map && '${request['url']}'.startsWith('data:')) return;
     final requestId = params['requestId'] as String?;
@@ -175,7 +184,7 @@ class CrNetworkManager extends EventEmitter {
     emit('request', req);
   }
 
-  void _onResponseReceived(Map<String, dynamic> params) {
+  void _onResponseReceived(dynamic session, Map<String, dynamic> params) {
     final requestId = params['requestId'] as String?;
     final req = requestId != null ? _requests[requestId] : null;
     if (req == null) return;

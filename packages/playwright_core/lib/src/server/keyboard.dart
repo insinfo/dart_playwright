@@ -73,6 +73,29 @@ class Keyboard {
 
   Future<void> insertText(String text) => _raw.sendText(text);
 
+  /// Upstream's `ensureModifiers`: presses or releases modifier keys until
+  /// exactly [modifiers] are held, and returns the ones held before, for the
+  /// caller to restore. `ControlOrMeta` is resolved for the platform.
+  Future<List<String>> ensureModifiers(List<String> modifiers) async {
+    final wanted = modifiers.map(_resolveSmartModifier).toList();
+    for (final modifier in wanted) {
+      if (!_kModifiers.contains(modifier)) {
+        throw ArgumentError('Unknown modifier $modifier');
+      }
+    }
+    final restore = _pressedModifiers.toList();
+    for (final key in _kModifiers) {
+      final needDown = wanted.contains(key);
+      final isDown = _pressedModifiers.contains(key);
+      if (needDown && !isDown) {
+        await down(key);
+      } else if (!needDown && isDown) {
+        await up(key);
+      }
+    }
+    return restore;
+  }
+
   /// Presses a key or chord (e.g. 'Enter', 'Control+A', 'Shift+ArrowLeft').
   Future<void> press(String key, {Duration? delay}) async {
     final tokens = _split(key);

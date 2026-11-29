@@ -2,8 +2,11 @@ import 'package:playwright_core/src/server/core_element_handle.dart';
 import 'package:playwright_core/src/server/core_page.dart' show CoreFileChooser;
 import 'package:playwright_protocol/playwright_protocol.dart';
 
+import 'api_request.dart' show FilePayload;
 import 'element_handle.dart';
 import 'frame.dart';
+import 'input_files.dart';
+import 'locator.dart' show Locator;
 import 'page.dart';
 
 /// A file chooser the page opened.
@@ -23,11 +26,13 @@ abstract class FileChooser {
   /// True for `multiple` and for `webkitdirectory`, as upstream counts it.
   bool isMultiple();
 
-  /// Point the input at these files.
+  /// Set the files of the input.
   ///
-  /// The paths are resolved by the browser process, so the files have to
-  /// exist where the browser runs. Pass an empty list to clear the input.
-  Future<void> setFiles(List<String> paths);
+  /// [files] takes what [Locator.setInputFiles] takes: file paths, in-memory
+  /// [FilePayload]s, or a directory for a `webkitdirectory` input. Paths are
+  /// resolved by the browser process, so the files have to exist where the
+  /// browser runs. Pass an empty list to clear the input.
+  Future<void> setFiles(Object files, {Duration? timeout});
 }
 
 class FileChooserImpl implements FileChooser {
@@ -60,5 +65,15 @@ class FileChooserImpl implements FileChooser {
   bool isMultiple() => _chooser.isMultiple;
 
   @override
-  Future<void> setFiles(List<String> paths) => _setFiles(paths);
+  Future<void> setFiles(Object files, {Duration? timeout}) async {
+    // Plain file paths go straight to the engine, which also reaches an
+    // input in a child frame; payloads, directories and clearing go through
+    // the element, as upstream's `setFiles` does for everything.
+    if (files is String || (files is List<String> && files.isNotEmpty)) {
+      final items = await convertInputFiles(files);
+      final paths = items.localPaths;
+      if (paths != null) return _setFiles(paths);
+    }
+    await element().setInputFiles(files, timeout: timeout);
+  }
 }

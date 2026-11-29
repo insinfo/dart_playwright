@@ -571,7 +571,11 @@ void main() {
         test('Deve arrastar com dragTo usando o mouse do protocolo', () async {
           await page.goto(server.url('/drag'));
 
-          await page.locator('#source').dragTo(page.locator('#target'));
+          // Como o upstream, o dragTo vai ao alvo num movimento so; os passos
+          // intermediarios vem de `steps`.
+          await page
+              .locator('#source')
+              .dragTo(page.locator('#target'), steps: 5);
 
           expect(await page.evaluate('() => window.__downTrusted'), isTrue);
           expect(await page.evaluate('() => window.__overTarget'), isTrue);

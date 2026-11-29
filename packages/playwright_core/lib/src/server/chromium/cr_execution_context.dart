@@ -14,10 +14,17 @@ class CrExecutionContext implements CoreExecutionContext {
   final dynamic session;
   final int? executionContextId;
 
-  CrExecutionContext(this.session, this.executionContextId);
+  /// Set for a context of an out-of-process iframe's session: each renderer
+  /// numbers its contexts from 1, so the id alone would collide with the
+  /// page's.
+  final String? scope;
+
+  CrExecutionContext(this.session, this.executionContextId, {this.scope});
 
   @override
-  Object get contextId => executionContextId ?? 'default';
+  Object get contextId => scope == null
+      ? executionContextId ?? 'default'
+      : '$scope:$executionContextId';
 
   /// Evaluate a JS expression and return the raw primitive value.
   @override

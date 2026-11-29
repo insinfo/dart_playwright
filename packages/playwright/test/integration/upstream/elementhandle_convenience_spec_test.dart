@@ -15,10 +15,29 @@ void main() {
     Future<ElementHandle> $(String selector) async =>
         (await main().querySelector(selector))!;
 
-    test('should have a nice preview', () {},
-        skip: 'API ausente: JSHandle.toString com a previa do no');
-    test('should have a nice preview for non-ascii attributes/children', () {},
-        skip: 'API ausente: JSHandle.toString com a previa do no');
+    test('should have a nice preview', () async {
+      await page().goto('${t.server.PREFIX}/dom.html');
+      final outer = await $('#outer');
+      final inner = await $('#inner');
+      final check = await $('#check');
+      final text = await inner.evaluateHandle('(e) => e.firstChild');
+      // Give them a chance to calculate the preview.
+      await page().evaluate('() => 1');
+      expect('$outer', 'JSHandle@<div id="outer" name="value">…</div>');
+      expect('$inner', 'JSHandle@<div id="inner">Text,↵more text</div>');
+      expect('$text', 'JSHandle@#text=Text,↵more text');
+      expect('$check',
+          'JSHandle@<input checked id="check" foo="bar"" type="checkbox"/>');
+    });
+
+    test('should have a nice preview for non-ascii attributes/children',
+        () async {
+      await page().goto(t.server.EMPTY_PAGE);
+      await page().setContent('<div title="${'😛' * 100}">${'😛' * 100}');
+      final handle = await $('div');
+      await expectPoll(() async => '$handle',
+          'JSHandle@<div title="${'😛' * 100}">${'😛' * 49}…</div>');
+    });
 
     test('getAttribute should work', () async {
       await page().goto('${t.server.PREFIX}/dom.html');

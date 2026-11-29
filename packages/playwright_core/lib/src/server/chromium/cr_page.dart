@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:playwright_protocol/playwright_protocol.dart';
 import 'cr_connection.dart';
 import 'cr_coverage.dart';
+import 'cr_drag_drop.dart';
 import 'cr_execution_context.dart';
 import 'cr_js_handle.dart';
 import 'cr_input.dart';
@@ -53,33 +54,15 @@ class CrPage extends EventEmitter
   CrPage._(this.session, this.targetId)
       : networkManager = CrNetworkManager(session) {
     frameManager = CoreFrameManager(this);
-    keyboard = Keyboard(CrRawKeyboard(session));
-    mouse = Mouse(CrRawMouse(session), modifiers: () => keyboard.modifiers);
+    final dragManager = CrDragManager(session, _evaluateInAllFrames);
+    keyboard = Keyboard(CrRawKeyboard(session, dragManager: dragManager));
+    mouse = Mouse(CrRawMouse(session, dragManager: dragManager),
+        modifiers: () => keyboard.modifiers);
     touchscreen = Touchscreen(CrRawTouchscreen(session));
     forwardNetworkEvents(networkManager, this);
 
-    session.on('Runtime.executionContextCreated', (params) {
-      final context = params['context'] as Map<String, dynamic>;
-      final auxData = context['auxData'] as Map<String, dynamic>?;
-      final frameId = auxData?['frameId'] as String?;
-      // Only the main world; isolated worlds have isDefault == false.
-      if (frameId == null || auxData?['isDefault'] == false) return;
-      _contexts.contextCreated(
-          frameId, CrExecutionContext(session, context['id'] as int));
-    });
-    session.on('Runtime.executionContextDestroyed', (params) {
-      final id = params['executionContextId'] as int;
-      _contexts.contextDestroyed(id);
-      forgetExecutionContext(id);
-    });
-    session.on('Runtime.executionContextsCleared', (_) => _contexts.clear());
     session.on('closed', () => _onClosed());
     session.on('Page.javascriptDialogOpening', _onDialogOpening);
-    session.on('Page.fileChooserOpened', _onFileChooserOpened);
-    session.on('Runtime.consoleAPICalled', _onConsoleAPICalled);
-    session.on('Log.entryAdded', _onLogEntryAdded);
-    session.on('Runtime.exceptionThrown', _onExceptionThrown);
-    session.on('Runtime.bindingCalled', _onBindingCalled);
     // The renderer died: the tab is showing "Aw, Snap!". The session survives,
     // so the page object stays usable enough to report the crash.
     session.on('Inspector.targetCrashed', (_) {
@@ -88,51 +71,8 @@ class CrPage extends EventEmitter
       emit('crash', true);
     });
     _wireWebSocketEvents();
-    _wireWorkerEvents();
+    _wireFrameSession(session);
 
-    // Frame events
-    session.on('Page.frameAttached', (params) {
-      frameManager.frameAttached(
-          params['frameId'] as String, params['parentFrameId'] as String?);
-    });
-    session.on('Page.frameNavigated', (params) {
-      final frame = params['frame'] as Map<String, dynamic>;
-      // Upstream drops the socket registry when the top document changes
-      // (`frames.ts#_clearWebSockets`); sockets are not attributed to frames,
-      // so only a main-frame navigation may clear it.
-      if (frame['parentId'] == null) clearWebSockets();
-      frameManager.frameNavigated(
-        frame['id'] as String,
-        frame['url'] as String,
-        frame['name'] as String? ?? '',
-        frame['loaderId'] as String? ?? '',
-        parentId: frame['parentId'] as String?,
-      );
-    });
-    session.on('Page.frameDetached', (params) {
-      final frameId = params['frameId'] as String;
-      _contexts.frameDetached(frameId);
-      frameManager.frameDetached(frameId);
-    });
-    // crPage.ts#_onFrameRequestedNavigation.
-    session.on('Page.frameRequestedNavigation', (params) {
-      if (params['disposition'] == 'currentTab') {
-        frameManager
-            .frame(params['frameId'] as String)
-            ?.onNavigationRequested();
-      }
-    });
-    session.on('Page.navigatedWithinDocument', (params) {
-      frameManager.frameNavigatedWithinDocument(
-          params['frameId'] as String, params['url'] as String);
-    });
-    session.on('Page.lifecycleEvent', (params) {
-      frameManager.frameLifecycleEvent(
-        params['frameId'] as String,
-        params['name'] as String,
-        loaderId: params['loaderId'] as String?,
-      );
-    });
     // Some Chromium builds do not deliver Page.lifecycleEvent reliably for
     // the main frame even after Page.setLifecycleEventsEnabled. The legacy
     // load events are always emitted, so use them as a main-frame fallback.
@@ -149,6 +89,112 @@ class CrPage extends EventEmitter
       }
     });
   }
+
+  /// The events every renderer session reports for its frames: the page's
+  /// own session and, as upstream's `FrameSession`, the session of each
+  /// out-of-process iframe. [scope] tells an iframe session's execution
+  /// contexts apart from the page's; [ownFrameId] is that iframe's frame.
+  void _wireFrameSession(dynamic s, {String? scope, String? ownFrameId}) {
+    s.on('Runtime.executionContextCreated', (params) {
+      final context = params['context'] as Map<String, dynamic>;
+      final auxData = context['auxData'] as Map<String, dynamic>?;
+      final frameId = auxData?['frameId'] as String?;
+      // Only the main world; isolated worlds have isDefault == false.
+      if (frameId == null || auxData?['isDefault'] == false) return;
+      _contexts.contextCreated(
+          frameId, CrExecutionContext(s, context['id'] as int, scope: scope));
+    });
+    s.on('Runtime.executionContextDestroyed', (params) {
+      final id = params['executionContextId'] as int;
+      final contextId = scope == null ? id : '$scope:$id';
+      _contexts.contextDestroyed(contextId);
+      forgetExecutionContext(contextId);
+    });
+    s.on(
+        'Runtime.executionContextsCleared',
+        (_) => _contexts.clearWhere((context) =>
+            context is CrExecutionContext && identical(context.session, s)));
+    s.on('Page.fileChooserOpened',
+        (Map<String, dynamic> params) => _onFileChooserOpened(s, params));
+    s.on('Runtime.consoleAPICalled', _onConsoleAPICalled);
+    s.on('Log.entryAdded', _onLogEntryAdded);
+    s.on('Runtime.exceptionThrown', _onExceptionThrown);
+    s.on('Runtime.bindingCalled',
+        (Map<String, dynamic> params) => _onBindingCalled(s, scope, params));
+    _wireWorkerEvents(s);
+
+    // Frame events
+    s.on('Page.frameAttached', (params) {
+      final frameId = params['frameId'] as String;
+      if (frameId != ownFrameId && _oopifSessions.containsKey(frameId)) {
+        // A remote -> local transition: the iframe is back in this renderer.
+        _swappedIn.add(frameId);
+        final frame = frameManager.frame(frameId);
+        if (frame != null) frameManager.removeChildFrames(frame);
+        return;
+      }
+      frameManager.frameAttached(frameId, params['parentFrameId'] as String?);
+    });
+    s.on('Page.frameNavigated', (params) {
+      final frame = params['frame'] as Map<String, dynamic>;
+      // Upstream drops the socket registry when the top document changes
+      // (`frames.ts#_clearWebSockets`); sockets are not attributed to frames,
+      // so only a main-frame navigation may clear it.
+      if (frame['parentId'] == null) clearWebSockets();
+      frameManager.frameNavigated(
+        frame['id'] as String,
+        frame['url'] as String,
+        frame['name'] as String? ?? '',
+        frame['loaderId'] as String? ?? '',
+        parentId: frame['parentId'] as String?,
+      );
+    });
+    s.on('Page.frameDetached', (params) {
+      final frameId = params['frameId'] as String;
+      // crPage.ts `_onFrameDetached`: an iframe moving to its own renderer
+      // detaches here with reason `swap` (before or after its target
+      // attaches) and must stay in the tree for the new session.
+      if (_oopifSessions.containsKey(frameId) && frameId != ownFrameId) return;
+      if (params['reason'] == 'swap') {
+        final frame = frameManager.frame(frameId);
+        if (frame != null) frameManager.removeChildFrames(frame);
+        return;
+      }
+      _contexts.frameDetached(frameId);
+      frameManager.frameDetached(frameId);
+    });
+    // crPage.ts#_onFrameRequestedNavigation.
+    s.on('Page.frameRequestedNavigation', (params) {
+      if (params['disposition'] == 'currentTab') {
+        frameManager
+            .frame(params['frameId'] as String)
+            ?.onNavigationRequested();
+      }
+    });
+    s.on('Page.navigatedWithinDocument', (params) {
+      frameManager.frameNavigatedWithinDocument(
+          params['frameId'] as String, params['url'] as String);
+    });
+    s.on('Page.lifecycleEvent', (params) {
+      frameManager.frameLifecycleEvent(
+        params['frameId'] as String,
+        params['name'] as String,
+        loaderId: params['loaderId'] as String?,
+      );
+    });
+  }
+
+  // ------------------------------------------------------- drag and drop
+
+  /// Upstream's `safeNonStallingEvaluateInAllFrames`, for the drag manager:
+  /// a frame that cannot answer (no context yet, gone, stalled) is null
+  /// instead of holding the drag up.
+  Future<List<Object?>> _evaluateInAllFrames(String expression) => Future.wait([
+        for (final frame in frames)
+          evaluateInFrame(frame, expression)
+              .timeout(const Duration(seconds: 2))
+              .then<Object?>((value) => value, onError: (Object _) => null),
+      ]);
 
   // ------------------------------------------------------------ websockets
 
@@ -230,27 +276,38 @@ class CrPage extends EventEmitter
 
   final _workerSessions = <String, dynamic>{};
 
-  void _wireWorkerEvents() {
-    session.on('Target.attachedToTarget', (Map<String, dynamic> params) {
-      _onAttachedToTarget(params).catchError((Object _) {});
+  void _wireWorkerEvents(dynamic s) {
+    s.on('Target.attachedToTarget', (Map<String, dynamic> params) {
+      _onAttachedToTarget(s, params).catchError((Object _) {});
     });
-    session.on('Target.detachedFromTarget', (Map<String, dynamic> params) {
+    s.on('Target.detachedFromTarget', (Map<String, dynamic> params) {
       final sessionId = params['sessionId'] as String?;
       if (sessionId == null) return;
+      final targetId = (params['targetId'] ??
+          (params['targetInfo'] as Map?)?['targetId']) as String?;
+      if (targetId != null && _oopifSessions.containsKey(targetId)) {
+        _onOopifDetached(targetId).catchError((Object _) {});
+        return;
+      }
       if (_workerSessions.remove(sessionId) == null) return;
       (session.connection as dynamic).closeSession(sessionId);
       removeWorker(sessionId);
     });
   }
 
-  Future<void> _onAttachedToTarget(Map<String, dynamic> params) async {
+  Future<void> _onAttachedToTarget(
+      dynamic parentSession, Map<String, dynamic> params) async {
     final targetInfo = params['targetInfo'] as Map<String, dynamic>?;
     final sessionId = params['sessionId'] as String?;
     if (targetInfo == null || sessionId == null) return;
+    if (targetInfo['type'] == 'iframe') {
+      await _onOopifAttached(sessionId, targetInfo);
+      return;
+    }
     if (targetInfo['type'] != 'worker') {
-      // Not something this port models (an OOPIF, most often). Detaching
-      // releases it; leaving it attached and paused would hang the page.
-      await session
+      // Not something this port models. Detaching releases it; leaving it
+      // attached and paused would hang the page.
+      await parentSession
           .send('Target.detachFromTarget', {'sessionId': sessionId}).catchError(
               (Object _) => <String, dynamic>{});
       return;
@@ -462,29 +519,44 @@ class CrPage extends EventEmitter
 
   // --------------------------------------------------- init scripts
 
-  /// Identifiers CDP gave the scripts currently installed, so the next
-  /// [applyInitScripts] can take them back off.
-  final _initScriptIds = <String>[];
+  /// Identifiers CDP gave the scripts currently installed, per session, so
+  /// the next [applyInitScripts] can take them back off.
+  final _initScriptIds = <dynamic, List<String>>{};
+
+  /// The scripts last applied, replayed on each out-of-process iframe.
+  List<CoreInitScript> _initScripts = const [];
 
   /// Binding channels already opened on this page.
   final _bindingChannels = <String>{};
 
   @override
   Future<void> applyInitScripts(List<CoreInitScript> scripts) async {
-    for (final identifier in _initScriptIds) {
+    _initScripts = List.of(scripts);
+    for (final s in [session, ..._oopifSessions.values]) {
+      await _installInitScripts(s);
+    }
+  }
+
+  Future<void> _installInitScripts(dynamic s,
+      {bool runImmediately = false}) async {
+    for (final identifier in _initScriptIds.remove(s) ?? const <String>[]) {
       try {
-        await session.send('Page.removeScriptToEvaluateOnNewDocument',
+        await s.send('Page.removeScriptToEvaluateOnNewDocument',
             {'identifier': identifier});
       } catch (_) {
         // The page may already be gone; the script goes with it.
       }
     }
-    _initScriptIds.clear();
-    for (final script in scripts) {
-      final result = await session.send(
-          'Page.addScriptToEvaluateOnNewDocument', {'source': script.source});
+    final ids = _initScriptIds[s] = <String>[];
+    for (final script in _initScripts) {
+      final result = await s.send('Page.addScriptToEvaluateOnNewDocument', {
+        'source': script.source,
+        // An iframe attached late already has its document: upstream runs
+        // the scripts in it right away too.
+        if (runImmediately) 'runImmediately': true,
+      });
       final identifier = result['identifier'] as String?;
-      if (identifier != null) _initScriptIds.add(identifier);
+      if (identifier != null) ids.add(identifier);
     }
   }
 
@@ -493,6 +565,10 @@ class CrPage extends EventEmitter
     if (!_bindingChannels.add(name)) return;
     try {
       await session.send('Runtime.addBinding', {'name': name});
+      for (final s in _oopifSessions.values) {
+        await s.send('Runtime.addBinding', {'name': name}).catchError(
+            (Object _) => <String, dynamic>{});
+      }
     } catch (error) {
       _bindingChannels.remove(name);
       rethrow;
@@ -503,7 +579,7 @@ class CrPage extends EventEmitter
   Object? contextIdOf(CoreFrame frame) =>
       _contexts.contextFor(frame.id)?.contextId;
 
-  void _onBindingCalled(Map<String, dynamic> params) {
+  void _onBindingCalled(dynamic s, String? scope, Map<String, dynamic> params) {
     if (params['name'] != kBindingChannelName) return;
     final payload = params['payload'];
     final contextId = (params['executionContextId'] as num?)?.toInt();
@@ -511,7 +587,8 @@ class CrPage extends EventEmitter
     // The context is addressed by id rather than looked up in the registry:
     // a binding can legitimately be called from a context the driver never
     // saw announced, and the answer still has to reach it.
-    dispatchBindingCall(payload, CrExecutionContext(session, contextId));
+    dispatchBindingCall(
+        payload, CrExecutionContext(s, contextId, scope: scope));
   }
 
   @override
@@ -525,11 +602,184 @@ class CrPage extends EventEmitter
             frame.parentId == null ? CrExecutionContext(session, null) : null);
   }
 
+  // ------------------------------------------------ out-of-process iframes
+
+  /// The session of each out-of-process iframe, by its frame id (which is
+  /// also its target id), as upstream's `CRPage._sessions`.
+  final _oopifSessions = <String, dynamic>{};
+
+  /// Iframes whose parent renderer reported them again after their own
+  /// session attached: a remote -> local transition, not a removal.
+  final _swappedIn = <String>{};
+
+  /// The renderer session that owns [frame]: the one of the nearest
+  /// out-of-process iframe at or above it, or the page's.
+  dynamic _sessionForFrame(CoreFrame? frame) {
+    for (var f = frame; f != null; f = f.parentFrame) {
+      final s = _oopifSessions[f.id];
+      if (s != null) return s;
+    }
+    return session;
+  }
+
+  /// The session a handle lives in; protocol commands about its node have
+  /// to go there.
+  dynamic _sessionOf(CoreJSHandle handle) {
+    if (handle is CrJSHandle) {
+      final context = handle.context;
+      if (context is CrExecutionContext) return context.session;
+    }
+    return session;
+  }
+
+  /// crPage.ts `FrameSession._onAttachedToTarget` for an `iframe` target.
+  Future<void> _onOopifAttached(
+      String sessionId, Map<String, dynamic> targetInfo) async {
+    final connection = session.connection as dynamic;
+    final s = connection.createSession(sessionId, 'iframe');
+    // The frame id equals the target id.
+    final frameId = targetInfo['targetId'] as String;
+    var frame = frameManager.frame(frameId);
+    final parentFrameId = targetInfo['parentFrameId'] as String?;
+    if (frame == null && parentFrameId != null) {
+      frameManager.frameAttached(frameId, parentFrameId);
+      frame = frameManager.frame(frameId);
+    }
+    if (frame == null) {
+      // The subtree may already be gone.
+      await session
+          .send('Target.detachFromTarget', {'sessionId': sessionId}).catchError(
+              (Object _) => <String, dynamic>{});
+      connection.closeSession(sessionId);
+      return;
+    }
+    frameManager.removeChildFrames(frame);
+    // The contexts the parent renderer had for it are gone with the swap.
+    _contexts.frameDetached(frameId);
+    _oopifSessions[frameId] = s;
+    _swappedIn.remove(frameId);
+    _wireFrameSession(s, scope: sessionId, ownFrameId: frameId);
+    networkManager.addSession(s);
+    _wireRequestInterception(s);
+    await _initializeOopif(s, frame);
+  }
+
+  /// crPage.ts `FrameSession._initialize` for a frame without a window.
+  Future<void> _initializeOopif(dynamic s, CoreFrame frame) async {
+    Future<dynamic> quiet(String method, [Map<String, dynamic>? params]) =>
+        (s.send(method, params) as Future<dynamic>)
+            .catchError((Object _) => <String, dynamic>{});
+    await Future.wait(<Future<dynamic>>[
+      quiet('Page.enable'),
+      quiet('Page.setLifecycleEventsEnabled', {'enabled': true}),
+      quiet('Runtime.enable'),
+      quiet('Network.enable'),
+      quiet('Log.enable'),
+      quiet('Emulation.setFocusEmulationEnabled', {'enabled': true}),
+    ]);
+    final tree = await quiet('Page.getFrameTree');
+    final frameTree = (tree as Map)['frameTree'];
+    if (frameTree is Map<String, dynamic>) _handleFrameTree(frameTree);
+    await _installInitScripts(s, runImmediately: true)
+        .catchError((Object _) {});
+    for (final name in _bindingChannels) {
+      await quiet('Runtime.addBinding', {'name': name});
+    }
+    final headers = mergedExtraHTTPHeaders();
+    if (headers.isNotEmpty) {
+      await quiet('Network.setExtraHTTPHeaders', {'headers': headers});
+    }
+    if (_fetchEnabled) await quiet('Fetch.enable', _fetchEnableParams);
+    await quiet('Target.setAutoAttach', {
+      'autoAttach': true,
+      'waitForDebuggerOnStart': false,
+      'flatten': true,
+    });
+    await quiet('Runtime.runIfWaitingForDebugger');
+    // The target was not paused (see the page's setAutoAttach), so its
+    // document may have loaded before lifecycle events were on: report what
+    // it already reached, so a wait for `load` on it does not hang.
+    if (frame.isDetached) return;
+    final state = await quiet('Runtime.evaluate',
+        {'expression': 'document.readyState', 'returnByValue': true});
+    final readyState = ((state as Map)['result'] as Map?)?['value'];
+    if (readyState == 'interactive' || readyState == 'complete') {
+      frameManager.frameLifecycleEvent(frame.id, 'DOMContentLoaded');
+    }
+    if (readyState == 'complete') {
+      frameManager.frameLifecycleEvent(frame.id, 'load');
+    }
+  }
+
+  /// crPage.ts `FrameSession._onDetachedFromTarget` for an iframe target.
+  Future<void> _onOopifDetached(String frameId) async {
+    final s = _oopifSessions[frameId];
+    if (s == null) return;
+    if (!_swappedIn.contains(frameId)) {
+      // The detach may come before the parent's frameAttached of a remote ->
+      // local transition; a roundtrip lets that one arrive first.
+      await session
+          .send('Page.enable')
+          .catchError((Object _) => <String, dynamic>{});
+      if (!_swappedIn.contains(frameId)) {
+        _oopifSessions.remove(frameId);
+        _contexts.frameDetached(frameId);
+        frameManager.frameDetached(frameId);
+      }
+    }
+    if (identical(_oopifSessions[frameId], s)) _oopifSessions.remove(frameId);
+    _swappedIn.remove(frameId);
+    _initScriptIds.remove(s);
+    _contexts.clearWhere((context) =>
+        context is CrExecutionContext && identical(context.session, s));
+    (session.connection as dynamic).closeSession(s.sessionId as String);
+  }
+
+  /// Where the viewport of the out-of-process iframe behind [s] sits in the
+  /// top-level viewport: the content box of its owner element, measured by
+  /// the parent's renderer (and that one's position, up the chain). Upstream
+  /// (`_framePosition`) uses the owner's border box; the content box is
+  /// where the iframe's own coordinates start.
+  Future<CorePoint?> _framePosition(dynamic s) async {
+    if (identical(s, session)) return (x: 0.0, y: 0.0);
+    String? frameId;
+    _oopifSessions.forEach((id, value) {
+      if (identical(value, s)) frameId = id;
+    });
+    final frame = frameId == null ? null : frameManager.frame(frameId!);
+    final parent = frame?.parentFrame;
+    if (frame == null || parent == null) return null;
+    final parentSession = _sessionForFrame(parent);
+    try {
+      final owner =
+          await parentSession.send('DOM.getFrameOwner', {'frameId': frame.id});
+      final resolved = await parentSession
+          .send('DOM.resolveNode', {'backendNodeId': owner['backendNodeId']});
+      final objectId = (resolved['object'] as Map?)?['objectId'] as String?;
+      if (objectId == null) return null;
+      try {
+        final box =
+            await parentSession.send('DOM.getBoxModel', {'objectId': objectId});
+        final content = quadsFromFlatLists([box['model']['content']]).first;
+        final rect = quadsBoundingRect([content])!;
+        final outer = await _framePosition(parentSession);
+        if (outer == null) return null;
+        return (x: rect.x + outer.x, y: rect.y + outer.y);
+      } finally {
+        await parentSession
+            .send('Runtime.releaseObject', {'objectId': objectId}).catchError(
+                (Object _) => <String, dynamic>{});
+      }
+    } catch (_) {
+      return null;
+    }
+  }
+
   @override
   Future<CoreFrame?> contentFrame(CoreJSHandle handle) async {
     if (handle is! CrJSHandle) return null;
-    final info =
-        await session.send('DOM.describeNode', {'objectId': handle.objectId});
+    final info = await _sessionOf(handle)
+        .send('DOM.describeNode', {'objectId': handle.objectId});
     final frameId = info['node']?['frameId'];
     if (frameId is! String) return null;
     return frameManager.frame(frameId);
@@ -568,6 +818,53 @@ class CrPage extends EventEmitter
     }
   }
 
+  @override
+  Future<List<CoreQuad>?> getContentQuads(CoreJSHandle handle) async {
+    final s = _sessionOf(handle);
+    try {
+      final result =
+          await s.send('DOM.getContentQuads', {'objectId': handle.objectId});
+      final position = await _framePosition(s);
+      if (position == null) return null;
+      return [
+        for (final quad in quadsFromFlatLists(result['quads']))
+          [for (final p in quad) (x: p.x + position.x, y: p.y + position.y)]
+      ];
+    } catch (_) {
+      // sendMayFail upstream: a node with no layout object has no quads.
+      return null;
+    }
+  }
+
+  @override
+  Future<CoreRect?> getBoundingBox(CoreJSHandle handle) async {
+    final s = _sessionOf(handle);
+    final Map<String, dynamic> result;
+    try {
+      result = await s.send('DOM.getBoxModel', {'objectId': handle.objectId});
+    } catch (_) {
+      return null;
+    }
+    final rect = quadsBoundingRect([
+      quadsFromFlatLists([result['model']['border']]).first
+    ])!;
+    final position = await _framePosition(s);
+    if (position == null) return null;
+    return CoreRect(
+        x: rect.x + position.x,
+        y: rect.y + position.y,
+        width: rect.width,
+        height: rect.height);
+  }
+
+  @override
+  Future<void> scrollIntoViewIfNeeded(CoreJSHandle handle) async {
+    try {
+      await _sessionOf(handle)
+          .send('DOM.scrollIntoViewIfNeeded', {'objectId': handle.objectId});
+    } catch (_) {}
+  }
+
   // ------------------------------------------------------------ navigation
 
   /// crPage.ts#_navigate: the referer goes out as given, also to another
@@ -575,7 +872,8 @@ class CrPage extends EventEmitter
   @override
   Future<String?> navigateFrame(
       CoreFrame frame, String url, String? referer) async {
-    final result = await session.send('Page.navigate', {
+    // An out-of-process iframe navigates through its own session.
+    final result = await _sessionForFrame(frame).send('Page.navigate', {
       'url': url,
       'frameId': frame.id,
       if (referer != null) 'referrer': referer,
@@ -735,6 +1033,13 @@ class CrPage extends EventEmitter
   bool _fetchEnabled = false;
   final _attemptedAuthentications = <String>{};
 
+  static const _fetchEnableParams = {
+    'handleAuthRequests': true,
+    'patterns': [
+      {'requestStage': 'Request'}
+    ]
+  };
+
   /// Add a route interception handler.
   @override
   Future<void> route(Object urlPattern, void Function(CoreRoute) handler,
@@ -749,34 +1054,42 @@ class CrPage extends EventEmitter
     await updateRequestInterception();
   }
 
+  /// Answers the Fetch events of [s]: the page's session or an
+  /// out-of-process iframe's, whose requests pause on its own session.
+  void _wireRequestInterception(dynamic s) {
+    s.on('Fetch.requestPaused',
+        (Map<String, dynamic> params) => _onRequestPaused(s, params));
+    s.on('Fetch.authRequired', (Map<String, dynamic> params) {
+      continueWithAuth(s, params, browserContext?.httpCredentials,
+          _attemptedAuthentications);
+    });
+  }
+
   /// Turns the Fetch domain on while anything needs it: a route handler, or
   /// HTTP credentials to answer `Fetch.authRequired` with. Port of
   /// `crNetworkManager._updateProtocolRequestInterception`.
   Future<void> updateRequestInterception() async {
     if (!_routeListenerInstalled) {
       _routeListenerInstalled = true;
-      session.on('Fetch.requestPaused', _onRequestPaused);
-      session.on('Fetch.authRequired', (Map<String, dynamic> params) {
-        continueWithAuth(session, params, browserContext?.httpCredentials,
-            _attemptedAuthentications);
-      });
+      _wireRequestInterception(session);
     }
     final wanted = hasRoutes || browserContext?.httpCredentials != null;
     if (wanted == _fetchEnabled) return;
     _fetchEnabled = wanted;
-    if (wanted) {
-      await session.send('Fetch.enable', {
-        'handleAuthRequests': true,
-        'patterns': [
-          {'requestStage': 'Request'}
-        ]
-      });
-    } else {
-      await session.send('Fetch.disable');
+    for (final s in [session, ..._oopifSessions.values]) {
+      final sent = wanted
+          ? s.send('Fetch.enable', _fetchEnableParams)
+          : s.send('Fetch.disable');
+      if (identical(s, session)) {
+        await sent;
+      } else {
+        await (sent as Future<dynamic>)
+            .catchError((Object _) => <String, dynamic>{});
+      }
     }
   }
 
-  void _onRequestPaused(Map<String, dynamic> params) {
+  void _onRequestPaused(dynamic s, Map<String, dynamic> params) {
     final fetchRequestId = params['requestId'] as String;
     final request = params['request'] as Map<String, dynamic>;
     final url = request['url'] as String;
@@ -784,14 +1097,14 @@ class CrPage extends EventEmitter
     if (!hasHandlerFor(url)) {
       // Fire-and-forget: the page may be closing and the session already
       // gone; that must not surface as an unhandled async error.
-      (session.send('Fetch.continueRequest', {'requestId': fetchRequestId})
+      (s.send('Fetch.continueRequest', {'requestId': fetchRequestId})
               as Future<Map<String, dynamic>>)
           .catchError((_) => <String, dynamic>{});
       return;
     }
 
     dispatchRoute(CrRoute(
-      session,
+      s,
       fetchRequestId,
       url,
       method: request['method'] as String? ?? 'GET',
@@ -811,7 +1124,7 @@ class CrPage extends EventEmitter
   @override
   Future<void> setInputFilePaths(
       CoreFrame frame, CoreJSHandle handle, List<String> paths) async {
-    await session.send('DOM.setFileInputFiles', {
+    await _sessionOf(handle).send('DOM.setFileInputFiles', {
       'objectId': handle.objectId,
       'files': normalizeInputFilePaths(paths),
     });
@@ -823,22 +1136,22 @@ class CrPage extends EventEmitter
         .send('Page.setInterceptFileChooserDialog', {'enabled': enabled});
   }
 
-  void _onFileChooserOpened(Map<String, dynamic> params) {
+  void _onFileChooserOpened(dynamic s, Map<String, dynamic> params) {
     // CDP hands over a backendNodeId, not an object id, so the node has to be
     // resolved into the frame's context before it can be used.
     final backendNodeId = params['backendNodeId'];
     final frameId = params['frameId'] as String?;
     if (backendNodeId == null || frameId == null) return;
-    _resolveFileChooser(backendNodeId, frameId, params['mode'] as String?)
+    _resolveFileChooser(s, backendNodeId, frameId, params['mode'] as String?)
         .catchError((Object _) {});
   }
 
   Future<void> _resolveFileChooser(
-      Object backendNodeId, String frameId, String? mode) async {
+      dynamic s, Object backendNodeId, String frameId, String? mode) async {
     final frame = frameManager.frame(frameId);
     if (frame == null) return;
     final context = await executionContextFor(frame) as CrExecutionContext;
-    final resolved = await session.send('DOM.resolveNode', {
+    final resolved = await s.send('DOM.resolveNode', {
       'backendNodeId': backendNodeId,
       if (context.executionContextId != null)
         'executionContextId': context.executionContextId,
@@ -906,8 +1219,12 @@ class CrPage extends EventEmitter
   /// set per page, so a change on either side resends both.
   Future<void> updateExtraHTTPHeaders() async {
     // CDP takes a plain object and upstream does not lower-case the names.
-    await session.send(
-        'Network.setExtraHTTPHeaders', {'headers': mergedExtraHTTPHeaders()});
+    final headers = {'headers': mergedExtraHTTPHeaders()};
+    await session.send('Network.setExtraHTTPHeaders', headers);
+    for (final s in _oopifSessions.values) {
+      await (s.send('Network.setExtraHTTPHeaders', headers) as Future<dynamic>)
+          .catchError((Object _) => <String, dynamic>{});
+    }
   }
 
   @override
