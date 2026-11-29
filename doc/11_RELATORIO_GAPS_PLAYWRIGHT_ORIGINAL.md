@@ -594,10 +594,10 @@ assinante na página nem no contexto, o dialog é dispensado.
 
 ### O que ficou de fora desta rodada, e por quê
 
-- **`onCrash` só foi provado no Chromium** (`chrome://crash`). Firefox só tem
-  `about:crashcontent` em build de debug e o WebKit não tem equivalente
-  suportado; a fiação dos dois está no lugar e não foi exercitada de ponta a
-  ponta.
+- ~~**`onCrash` só foi provado no Chromium**~~ FEITO (2026-11-28): o porte
+  de `page-event-crash.spec.ts` derruba a página com `chrome://crash` no
+  Chromium e `Page.crash` na sessão da página no Firefox e no WebKit, como o
+  upstream; a navegação pendente falha na hora (`Page crashed`).
 - **`ConsoleMessage.args()`**: o upstream monta um `JSHandle` por argumento e
   chama `preview()` neles. Aqui o texto vem do `description` do RemoteObject,
   que dá a mesma string para tudo que um teste costuma asserir, mas não
@@ -1138,7 +1138,7 @@ Esses itens devem ficar depois da API de browser desktop estar madura.
 
 Mesmo quando um método existe no port Dart, normalmente ele aceita poucas opções. Estado atual:
 
-- `page.goto`: tem `waitUntil` e `timeout` (FEITO); faltam `referer` e cancelamento.
+- `page.goto`: tem `waitUntil`, `timeout` e `referer`, e devolve a `Response` (FEITO, 2026-11-28, assim como `reload`, `goBack`, `goForward` e `waitForNavigation`); a navegação falha na hora quando a página trava, fecha ou o frame sai. Falta o cancelamento por `AbortSignal`.
 - `locator.click`: tem `button`, `clickCount`, `delay`, `position`, `force`, `timeout`, `strict` (FEITO); faltam `modifiers` e `trial`. `page.click` continua sem auto-waiting nem essas opções: é o caminho direto por seletor no main frame, mantido como estava.
 - `locator.fill` expõe `force`, `timeout` e `strict` (FEITO); `page.fill` não.
 - `page.screenshot` basicamente aceita `path`; faltam as opções completas.

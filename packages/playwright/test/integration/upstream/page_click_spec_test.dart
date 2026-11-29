@@ -185,7 +185,7 @@ void main() {
       await page().goto('${t.server.CROSS_PROCESS_PREFIX}/input/button.html');
       await main().click('button');
       expect(await page().evaluate('result'), 'Clicked');
-    }, skip: t.isWebKit ? kWebKitProcessSwap : null);
+    });
 
     test('should click when one of inline box children is outside of viewport',
         () async {

@@ -394,12 +394,6 @@ void pageSpecs(String name, void Function(PageSpecs t) body) {
   });
 }
 
-/// Motivo de skip para o WebKit quando o teste navega para outra origem: o
-/// WebKit troca de processo (alvo provisorio, `Target.didCommitProvisionalTarget`)
-/// e o porte ainda nao inicializa o alvo novo, entao a navegacao nao termina.
-const kWebKitProcessSwap = 'fixme(porte): WebKit troca de processo em '
-    'navegacao cross-origin e o porte nao trata o alvo provisorio';
-
 /// A imagem de referencia de um spec, pelo `snapshotPathTemplate` de
 /// tests/library/playwright.config.ts:
 /// `{testFileDir}/{testFileName}-snapshots/{arg}-{browserName}{ext}`. As

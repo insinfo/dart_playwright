@@ -194,13 +194,17 @@ void main() {
           await page.goto(server.url('/title'));
           await page.goto(server.url('/text'));
 
-          expect(await page.goBack(), isTrue);
-          expect(await page.url(), equals(server.url('/title')));
+          final back = await page.goBack();
+          expect(back?.url(), equals(server.url('/title')));
+          expect(page.url(), equals(server.url('/title')));
 
-          expect(await page.goForward(), isTrue);
-          expect(await page.url(), equals(server.url('/text')));
+          final forward = await page.goForward();
+          expect(forward?.url(), equals(server.url('/text')));
+          expect(page.url(), equals(server.url('/text')));
 
-          expect(await page.goForward(), isFalse);
+          // Sem entrada seguinte: null, e a pagina fica onde esta.
+          expect(await page.goForward(), isNull);
+          expect(page.url(), equals(server.url('/text')));
         });
 
         test('Deve substituir o documento com setContent', () async {

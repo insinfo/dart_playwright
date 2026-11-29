@@ -26,8 +26,8 @@ void main() {
             .catchError((Object _) => <String, dynamic>{}));
       } else if (core is FfPage) {
         unawaited(core.session
-            .send('Page.crash', <String, dynamic>{})
-            .then<void>((_) {}, onError: (Object _) {}));
+            .send('Page.crash', <String, dynamic>{}).then<void>((_) {},
+                onError: (Object _) {}));
       }
     }
 

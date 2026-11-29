@@ -65,7 +65,7 @@ void main() {
       await page().goto('${t.server.CROSS_PROCESS_PREFIX}/input/button.html');
       await main().dispatchEvent('button', 'click');
       expect(await page().evaluate('() => window["result"]'), 'Clicked');
-    }, skip: t.isWebKit ? kWebKitProcessSwap : null);
+    });
 
     test('should not fail when element is blocked on hover', () async {
       await page().setContent('''<style>

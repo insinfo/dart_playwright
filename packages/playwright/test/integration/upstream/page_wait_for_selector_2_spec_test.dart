@@ -28,7 +28,7 @@ void main() {
       await page().goto('${t.server.CROSS_PROCESS_PREFIX}/grid.html');
       await waitForSelector;
       expect(boxFound, true);
-    }, skip: t.isWebKit ? kWebKitProcessSwap : null);
+    });
 
     test('should wait for visible', () async {
       var divFound = false;

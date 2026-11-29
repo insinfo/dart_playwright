@@ -275,7 +275,7 @@ void main() {
       addTearDown(sub.cancel);
       await page().goto('${t.server.CROSS_PROCESS_PREFIX}/empty.html');
       expect(await frameEvaluation, 42);
-    }, skip: t.isWebKit ? kWebKitProcessSwap : null);
+    });
 
     test('should reject promise with exception', () async {
       final error =

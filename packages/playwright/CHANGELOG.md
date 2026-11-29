@@ -12,6 +12,31 @@ First release on pub.dev.
   the page closed no longer surfaces later as an unhandled "User initiated
   close". Existing `await page.url()` still compiles.
 
+### Navigation returns the `Response`
+
+- `page.goto`, `frame.goto`, `page.reload`, `page.goBack`,
+  `page.goForward`, `page.waitForNavigation` and `frame.waitForNavigation`
+  return `Future<Response?>`: the main resource's response (the last one of
+  a redirect chain), or null when the navigation loads nothing from the
+  network (`about:blank`, a `data:` URL, an anchor or `history.pushState`).
+  `goBack`/`goForward` also return null when there is no entry to go to
+  (they used to return `bool`). `reload`, `goBack` and `goForward` take
+  `timeout`; `frame.goto` takes `referer`.
+- A navigation fails as soon as the engine says so, as upstream: the main
+  resource cannot be loaded (connection refused, a 204, a bad certificate),
+  another navigation replaces it (`Navigation to "..." is interrupted by
+  another navigation to "..."`), the frame detaches (`Frame was detached`),
+  the page closes, or the page crashes (`Page crashed`;
+  `Navigation failed because page crashed!` from `waitForNavigation`).
+  `page.waitForEvent` also stops when the page crashes or closes.
+- `goto` refuses a `referer` that contradicts one set with
+  `setExtraHTTPHeaders`, and uses the header's when it gives none.
+- `setContent` waits for the lifecycle event of the new content (its images
+  and stylesheets), not for `document.readyState`.
+- WebKit cross-site navigations, which move the page to another web process
+  (a provisional target), complete; so does a `Cross-Origin-Opener-Policy`
+  navigation.
+
 ### Browser, BrowserType
 
 - `browser.newPage(...)`: a page in a context of its own, closed with the

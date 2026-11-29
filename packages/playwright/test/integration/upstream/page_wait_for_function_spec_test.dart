@@ -180,7 +180,7 @@ void main() {
       await page().evaluate('() => window["__FOO"] = 1');
       await waitForFunction;
       expect(fooFound, true);
-    }, skip: t.isWebKit ? kWebKitProcessSwap : null);
+    });
 
     test('should survive navigations', () async {
       final watchdog = page().waitForFunction('() => window["__done"]');

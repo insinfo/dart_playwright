@@ -502,7 +502,8 @@ abstract class Frame {
   Future<ElementHandle?> frameElement();
 
   // Navegação, conteúdo e avaliação por frame
-  Future<void> goto(String url, {WaitUntilState? waitUntil, Duration? timeout});
+  Future<Response?> goto(String url,
+      {WaitUntilState? waitUntil, Duration? timeout, String? referer});
   Future<String> title();
   Future<String> content();
   Future<void> setContent(String html, {WaitUntilState? waitUntil, Duration? timeout});
@@ -512,7 +513,7 @@ abstract class Frame {
   // Esperas
   Future<dynamic> waitForFunction(String expression, {Duration? timeout, Duration? polling});
   Future<void> waitForLoadState({WaitUntilState state, Duration? timeout});
-  Future<void> waitForNavigation({WaitUntilState? waitUntil, Duration? timeout});
+  Future<Response?> waitForNavigation({WaitUntilState? waitUntil, Duration? timeout});
   Future<void> waitForURL(Pattern url, {Duration? timeout});
   Future<ElementHandle?> waitForSelector(String selector,
       {WaitForSelectorState state, Duration timeout, bool strict});

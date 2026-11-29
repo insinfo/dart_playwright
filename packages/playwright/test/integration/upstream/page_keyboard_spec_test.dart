@@ -505,7 +505,7 @@ void main() {
       final lastEvent = await captureLastKeydown();
       await keyboard().press('a');
       expect(await lastEvent.evaluate('(l) => l.key'), 'a');
-    }, skip: t.isWebKit ? kWebKitProcessSwap : null);
+    });
 
     test('should expose keyIdentifier in webkit', () async {
       final lastEvent = await captureLastKeydown();
