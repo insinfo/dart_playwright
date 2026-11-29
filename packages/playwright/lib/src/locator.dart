@@ -18,6 +18,7 @@ import 'api_request.dart' show FilePayload;
 import 'input_files.dart';
 import 'instrumented.dart';
 import 'frame.dart';
+import 'screenshot_queue.dart';
 import 'test_id.dart';
 import 'frame_locator.dart';
 import 'js_handle.dart';
@@ -1606,38 +1607,46 @@ class LocatorImpl extends Locator {
           omitBackground: omitBackground,
         );
         options.validate();
-        // Upstream prepares the page before scrolling the element into view,
-        // because `style` can change the layout the element ends up at.
-        await _corePage.preparePageForScreenshot(options);
-        try {
-          final target = await _waitForActionable(
-              states: const ['visible', 'stable'],
-              timeout: timeout,
-              strict: strict);
-          final rect = await _corePage.documentRectForTarget(
-              target.frame, target.resolver);
-          // screenshotter.ts#screenshotElement: only an element larger than
-          // the viewport is captured beyond it. Chromium's
-          // captureBeyondViewport resizes the view, which the page sees as a
-          // `resize` event.
-          final viewport = await _corePage.evaluateInjected(_corePage.mainFrame,
-              '() => ({ width: innerWidth, height: innerHeight })') as Map;
-          final fitsViewport = rect.width <= (viewport['width'] as num) &&
-              rect.height <= (viewport['height'] as num);
-          final bytes = await _corePage.screenshotWithDecorations(
-              options,
-              () => _corePage.screenshotRect(rect, options,
-                  fitsViewport: fitsViewport));
-          if (path != null) {
-            // `mkdirIfNeeded` do upstream: o caminho pode ter pastas novas.
-            await File(path).parent.create(recursive: true);
-            await File(path).writeAsBytes(bytes);
-          }
-          return bytes;
-        } finally {
-          await _corePage.restorePageAfterScreenshot();
-        }
+        // screenshotter.ts: one screenshot at a time per page; see
+        // runScreenshotTask.
+        return runScreenshotTask(_corePage,
+            () => _screenshotElement(options, path, timeout, strict));
       });
+
+  Future<List<int>> _screenshotElement(CoreScreenshotOptions options,
+      String? path, Duration? timeout, bool strict) async {
+    // Upstream prepares the page before scrolling the element into view,
+    // because `style` can change the layout the element ends up at.
+    await _corePage.preparePageForScreenshot(options);
+    try {
+      final target = await _waitForActionable(
+          states: const ['visible', 'stable'],
+          timeout: timeout,
+          strict: strict);
+      final rect =
+          await _corePage.documentRectForTarget(target.frame, target.resolver);
+      // screenshotter.ts#screenshotElement: only an element larger than
+      // the viewport is captured beyond it. Chromium's
+      // captureBeyondViewport resizes the view, which the page sees as a
+      // `resize` event.
+      final viewport = await _corePage.evaluateInjected(_corePage.mainFrame,
+          '() => ({ width: innerWidth, height: innerHeight })') as Map;
+      final fitsViewport = rect.width <= (viewport['width'] as num) &&
+          rect.height <= (viewport['height'] as num);
+      final bytes = await _corePage.screenshotWithDecorations(
+          options,
+          () => _corePage.screenshotRect(rect, options,
+              fitsViewport: fitsViewport));
+      if (path != null) {
+        // `mkdirIfNeeded` do upstream: o caminho pode ter pastas novas.
+        await File(path).parent.create(recursive: true);
+        await File(path).writeAsBytes(bytes);
+      }
+      return bytes;
+    } finally {
+      await _corePage.restorePageAfterScreenshot();
+    }
+  }
 
   @override
   Future<void> clear(

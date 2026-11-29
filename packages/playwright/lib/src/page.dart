@@ -37,6 +37,7 @@ import 'web_storage.dart';
 import 'api_request.dart';
 import 'har.dart';
 import 'har_router.dart';
+import 'screenshot_queue.dart';
 import 'package:playwright_core/src/accessibility.dart';
 import 'package:playwright_core/src/server/evaluation_serializer.dart'
     show evaluateSerialized;
@@ -1065,32 +1066,28 @@ class PageImpl implements Page {
     String? style,
     bool omitBackground = false,
   }) =>
-      _call(
-          'Page',
-          'screenshot',
-          {'type': type, 'fullPage': fullPage},
-          () async => _corePage.screenshot(
-                path: path,
-                options: CoreScreenshotOptions(
-                  type: type,
-                  quality: quality,
-                  fullPage: fullPage,
-                  clip: clip == null
-                      ? null
-                      : CoreRect(
-                          x: clip.x,
-                          y: clip.y,
-                          width: clip.width,
-                          height: clip.height),
-                  scale: scale,
-                  mask: await coreMaskFor(mask),
-                  maskColor: maskColor,
-                  animations: animations,
-                  caret: caret,
-                  style: style,
-                  omitBackground: omitBackground,
-                ),
-              ));
+      _call('Page', 'screenshot', {'type': type, 'fullPage': fullPage},
+          () async {
+        final options = CoreScreenshotOptions(
+          type: type,
+          quality: quality,
+          fullPage: fullPage,
+          clip: clip == null
+              ? null
+              : CoreRect(
+                  x: clip.x, y: clip.y, width: clip.width, height: clip.height),
+          scale: scale,
+          mask: await coreMaskFor(mask),
+          maskColor: maskColor,
+          animations: animations,
+          caret: caret,
+          style: style,
+          omitBackground: omitBackground,
+        );
+        // screenshotter.ts: one screenshot at a time per page.
+        return runScreenshotTask(_corePage,
+            () => _corePage.screenshot(path: path, options: options));
+      });
 
   @override
   Future<List<int>> pdf({
