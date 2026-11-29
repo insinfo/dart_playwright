@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'package:playwright_protocol/playwright_protocol.dart';
 import '../core_route.dart';
 import '../core_request.dart';
 
@@ -51,20 +52,20 @@ class CrRoute implements CoreRoute {
     Map<String, String>? headers,
     List<int>? postData,
   }) async {
-    await session.send('Fetch.continueRequest', {
-      'requestId': fetchRequestId,
-      if (url != null) 'url': url,
-      if (method != null) 'method': method,
-      // CDP takes an array of {name, value}. `cookie` is stripped because
-      // Chromium rejects it here (upstream does the same, crNetworkManager
-      // .ts:727).
-      if (headers != null)
-        'headers': headers.entries
-            .where((e) => e.key.toLowerCase() != 'cookie')
-            .map((e) => {'name': e.key, 'value': e.value})
-            .toList(),
-      if (postData != null) 'postData': base64Encode(postData),
-    });
+    await _catchDisallowedErrors(() => session.send('Fetch.continueRequest', {
+          'requestId': fetchRequestId,
+          if (url != null) 'url': url,
+          if (method != null) 'method': method,
+          // CDP takes an array of {name, value}. `cookie` is stripped because
+          // Chromium rejects it here (upstream does the same, crNetworkManager
+          // .ts:727).
+          if (headers != null)
+            'headers': headers.entries
+                .where((e) => e.key.toLowerCase() != 'cookie')
+                .map((e) => {'name': e.key, 'value': e.value})
+                .toList(),
+          if (postData != null) 'postData': base64Encode(postData),
+        }));
   }
 
   @override
@@ -84,15 +85,40 @@ class CrRoute implements CoreRoute {
     if (bodyBytes != null) {
       params['body'] = base64Encode(bodyBytes);
     }
-    await session.send('Fetch.fulfillRequest', params);
+    await _catchDisallowedErrors(
+        () => session.send('Fetch.fulfillRequest', params));
   }
 
   @override
   Future<void> abort([String errorCode = 'failed']) async {
-    await session.send('Fetch.failRequest', {
-      'requestId': fetchRequestId,
-      'errorReason':
-          RouteErrorCodes.resolve(RouteErrorCodes.chromium, errorCode),
-    });
+    // An unknown code is the caller's fault: it fails before the command,
+    // outside what the protocol may be forgiven for (upstream asserts first).
+    final errorReason =
+        RouteErrorCodes.resolve(RouteErrorCodes.chromium, errorCode);
+    await _catchDisallowedErrors(() => session.send('Fetch.failRequest', {
+          'requestId': fetchRequestId,
+          'errorReason': errorReason,
+        }));
+  }
+}
+
+/// crNetworkManager.ts#catchDisallowedErrors: the protocol fails a route
+/// command when the request was already cancelled or the page closed (its
+/// session detached: "Session with given id not found"). Upstream tolerates
+/// those and propagates only the errors that are the caller's fault.
+///
+/// Route handlers often do not await `fulfill`/`continue`/`abort`, so an
+/// error here that escapes lands as an unhandled error in whatever zone the
+/// handler ran in - a test that already moved on and closed the page fails
+/// with no stack.
+Future<void> _catchDisallowedErrors(Future<dynamic> Function() command) async {
+  try {
+    await command();
+  } catch (error) {
+    if (error is ProtocolException &&
+        (error.message.contains('Invalid http status code or phrase') ||
+            error.message.contains('Unsafe header'))) {
+      rethrow;
+    }
   }
 }

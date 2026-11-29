@@ -7,6 +7,13 @@
   after `Page.crashed`, and the session reported `Session closed` instead
   whenever the detach landed first; the crash now wins, as in upstream's
   `ffConnection.ts`.
+- `Route.fulfill`, `continue_` and `abort` no longer fail when the request
+  is already gone - cancelled, or its page closed and its session detached
+  (Chromium's "Session with given id not found"). Upstream tolerates those
+  protocol errors on all three engines; a route handler that did not await
+  the call used to surface them as an unhandled error, with no stack, in
+  whatever test was running. Chromium still reports an invalid status or an
+  unsafe header, and an unknown abort code still throws.
 
 ## 0.1.0
 

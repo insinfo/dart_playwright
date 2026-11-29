@@ -50,7 +50,7 @@ class FfRoute implements CoreRoute {
     Map<String, String>? headers,
     List<int>? postData,
   }) async {
-    await session.send('Network.resumeInterceptedRequest', {
+    await _sendMayFail('Network.resumeInterceptedRequest', {
       'requestId': requestId,
       if (url != null) 'url': url,
       if (method != null) 'method': method,
@@ -67,7 +67,7 @@ class FfRoute implements CoreRoute {
       {int status = 200,
       Map<String, String>? headers,
       List<int>? bodyBytes}) async {
-    await session.send('Network.fulfillInterceptedRequest', {
+    await _sendMayFail('Network.fulfillInterceptedRequest', {
       'requestId': requestId,
       'status': status,
       'statusText': 'OK',
@@ -83,9 +83,18 @@ class FfRoute implements CoreRoute {
   Future<void> abort([String errorCode = 'failed']) async {
     // Juggler takes the API spelling verbatim; upstream has no mapping table
     // for Firefox (ffNetworkManager.ts:272).
-    await session.send('Network.abortInterceptedRequest', {
+    await _sendMayFail('Network.abortInterceptedRequest', {
       'requestId': requestId,
       'errorCode': errorCode,
     });
+  }
+
+  /// ffNetworkManager.ts: route commands go out with `sendMayFail`. The
+  /// request may already be gone (cancelled, or its page closed), and a
+  /// handler that did not await this must not get an unhandled error.
+  Future<void> _sendMayFail(String method, Map<String, dynamic> params) async {
+    try {
+      await session.send(method, params);
+    } catch (_) {}
   }
 }

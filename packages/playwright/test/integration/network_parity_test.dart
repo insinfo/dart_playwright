@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -105,6 +106,31 @@ void main() {
           expect(request.url(), contains('/style.css'));
           expect(request.failure(), isNotNull);
           expect(request.failure(), isNotEmpty);
+        });
+
+        // crNetworkManager.ts#catchDisallowedErrors e o sendMayFail do
+        // Firefox e do WebKit: um handler que so responde depois que a
+        // pagina fechou nao recebe erro. No Chromium a sessao ja se foi e o
+        // protocolo responde "Session with given id not found"; como os
+        // handlers costumam nao aguardar o fulfill, isso virava um erro sem
+        // dono no meio de outro teste.
+        test('Deve tolerar fulfill, continue e abort depois que a pagina fecha',
+            () async {
+          final routes = <Route>[];
+          final intercepted = Completer<void>();
+          await page.route('**/hello', (route) {
+            routes.add(route);
+            if (!intercepted.isCompleted) intercepted.complete();
+          });
+          unawaited(page
+              .goto(server.url('/hello'))
+              .then<void>((_) {}, onError: (Object _) {}));
+          await intercepted.future.timeout(const Duration(seconds: 15));
+          await page.close();
+          final route = routes.single;
+          await route.fulfill(body: 'tarde demais');
+          await route.continue_();
+          await route.abort();
         });
 
         test('Deve expor sizes e timing apos o fim da requisicao', () async {

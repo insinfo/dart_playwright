@@ -59,13 +59,13 @@ class WkRoute implements CoreRoute {
     // request restated. Note the headers are a plain object here, unlike
     // Chromium and Firefox, which take an array.
     if (url == null && method == null && headers == null && postData == null) {
-      await session.sendToTarget('Network.interceptContinue', {
+      await _sendMayFail('Network.interceptContinue', {
         'requestId': requestId,
         'stage': 'request',
       });
       return;
     }
-    await session.sendToTarget('Network.interceptWithRequest', {
+    await _sendMayFail('Network.interceptWithRequest', {
       'requestId': requestId,
       if (url != null) 'url': url,
       if (method != null) 'method': method,
@@ -86,7 +86,7 @@ class WkRoute implements CoreRoute {
     headers?.forEach((name, value) {
       if (name.toLowerCase() == 'content-type') contentType = value;
     });
-    await session.sendToTarget('Network.interceptRequestWithResponse', {
+    await _sendMayFail('Network.interceptRequestWithResponse', {
       'requestId': requestId,
       'status': status,
       'statusText': 'OK',
@@ -99,9 +99,18 @@ class WkRoute implements CoreRoute {
 
   @override
   Future<void> abort([String errorCode = 'failed']) async {
-    await session.sendToTarget('Network.interceptRequestWithError', {
+    await _sendMayFail('Network.interceptRequestWithError', {
       'requestId': requestId,
       'errorType': RouteErrorCodes.resolve(RouteErrorCodes.webkit, errorCode),
     });
+  }
+
+  /// wkInterceptableRequest.ts: route commands go out with `sendMayFail`.
+  /// The request may already be gone (cancelled, or its page closed), and a
+  /// handler that did not await this must not get an unhandled error.
+  Future<void> _sendMayFail(String method, Map<String, dynamic> params) async {
+    try {
+      await session.sendToTarget(method, params);
+    } catch (_) {}
   }
 }
