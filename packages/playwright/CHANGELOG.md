@@ -248,7 +248,9 @@ What the items above are built on.
 
 ### Artifacts
 
-- Uploads: `Locator.setInputFiles`, `Page.setInputFiles`, and `FileChooser`
+- Uploads: `setInputFiles` on `Page`, `Frame`, `Locator` and `ElementHandle`,
+  and `FileChooser.setFiles`, taking file paths, in-memory `FilePayload`s
+  (up to 50MB) or a directory for a `webkitdirectory` input; plus `FileChooser`
   with `Page.onFileChooser` / `Page.waitForFileChooser`.
 - Downloads: `Download` with `path`, `saveAs`, `failure`, `cancel`, `delete`;
   `Page.onDownload`, `Page.waitForDownload`, `BrowserContext.onDownload`, and

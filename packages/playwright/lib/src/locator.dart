@@ -12,6 +12,8 @@ import 'package:playwright_isomorphic/playwright_isomorphic.dart'
     show asLocator, asLocatorDescription, Languages;
 
 import 'element_handle.dart';
+import 'api_request.dart' show FilePayload;
+import 'input_files.dart';
 import 'instrumented.dart';
 import 'frame.dart';
 import 'test_id.dart';
@@ -361,12 +363,18 @@ abstract class Locator with LocatorFactory {
   Future<void> fill(String text,
       {Duration? timeout, bool strict = true, bool force = false});
 
-  /// Point this `<input type=file>` at [paths].
+  /// Set the files of this `<input type=file>`.
   ///
-  /// The engines resolve the paths in the browser process, so the files have
-  /// to exist where the browser runs; passing bytes instead is not supported
-  /// yet. An empty list clears the input.
-  Future<void> setInputFiles(List<String> paths,
+  /// [files] is a file path (`String`), an in-memory [FilePayload]
+  /// (`(name: ..., mimeType: ..., buffer: ...)`), or a list of either; paths
+  /// and payloads cannot be mixed. A path to a directory uploads the whole
+  /// directory to an `<input webkitdirectory>`. An empty list clears the
+  /// input.
+  ///
+  /// The engines resolve paths in the browser process, so the files have to
+  /// exist where the browser runs. Payloads are built in the page and are
+  /// capped at 50MB in total; pass a path for anything larger.
+  Future<void> setInputFiles(Object files,
       {Duration? timeout, bool strict = true});
 
   /// Tap this element, as a finger would.
@@ -1239,11 +1247,11 @@ class LocatorImpl extends Locator {
       });
 
   @override
-  Future<void> setInputFiles(List<String> paths,
+  Future<void> setInputFiles(Object files,
           {Duration? timeout, bool strict = true}) =>
-      _call(
-          'setInputFiles', {'selector': _selector.description, 'files': paths},
-          () async {
+      _call('setInputFiles', {'selector': _selector.description}, () async {
+        final items = await convertInputFiles(files);
+        final directoryUpload = items.localDirectory != null;
         // The file input does not have to be visible — upstream explicitly
         // supports the common pattern of a hidden input driven by a styled
         // button — so only attachment is required here.
@@ -1254,31 +1262,73 @@ class LocatorImpl extends Locator {
           const el = window.__pwDart.query(${jsonEncode(_selector.parts)}, $strict);
           if (!el) throw new Error('Element not found');
           const input = window.__pwDart.retarget(el, 'follow-label');
-          if (!input || input.tagName !== 'INPUT' || input.type !== 'file')
-            throw new Error('Element is not an <input type=file>');
+          if (!input) throw new Error('Element not found');
+          // Upstream's checks, in its order and with its messages.
+          if (input.tagName !== 'INPUT')
+            return { error: 'Node is not an HTMLInputElement' };
+          if ((input.type || '').toLowerCase() !== 'file')
+            return { error: 'Not an input[type=file] element' };
+          if (${items.count > 1} && !input.multiple && !input.webkitdirectory)
+            return { error: 'Non-multiple file input can only accept single file' };
+          if ($directoryUpload && !input.webkitdirectory)
+            return { error: 'File input does not support directories, pass individual files instead' };
+          if (${!directoryUpload} && input.webkitdirectory)
+            return { error: '[webkitdirectory] input requires passing a path to a directory' };
           return input;
         }
       ''');
+          final error = await handle
+              .evaluate('(r) => r instanceof Node ? null : r.error');
+          if (error != null) {
+            await handle.dispose().catchError((Object _) {});
+            throw ElementError('$error');
+          }
           return (frame: frames.frame, handle: handle);
         });
         try {
-          if (paths.isEmpty) {
-            // Chromium's DOM.setFileInputFiles ignores an empty list, so clearing
-            // goes through the DOM instead. Assigning '' is the one mutation the
-            // HTML spec allows on a file input, and it works on every engine.
-            await resolved.handle.evaluate('''
-          (el) => {
-            el.value = '';
-            el.dispatchEvent(new Event('input', { bubbles: true }));
-            el.dispatchEvent(new Event('change', { bubbles: true }));
-          }
-        ''');
+          final paths = items.localPaths ??
+              (directoryUpload ? [items.localDirectory!] : null);
+          if (paths != null) {
+            // Browsers walk a directory asynchronously; upstream waits for the
+            // input event so every file is in before returning.
+            final waitForInput = directoryUpload
+                ? resolved.handle.evaluate('''(node) => new Promise(fulfill =>
+                        node.addEventListener('input', () => fulfill(), { once: true }))''').catchError((Object
+                        _) =>
+                    null)
+                : Future<Object?>.value();
+            // The engines resolve the paths themselves; the core normalizes
+            // them to absolute, native-separator form first.
+            await _corePage.setInputFilePaths(
+                resolved.frame, resolved.handle, paths);
+            await waitForInput;
             return;
           }
-          // The engines resolve the paths themselves; the core normalizes them to
-          // absolute, native-separator form first.
-          await _corePage.setInputFilePaths(
-              resolved.frame, resolved.handle, paths);
+          // In-memory files, and the empty list that clears the input, are
+          // built in the page as upstream's injected `setInputFiles` does
+          // (Chromium's DOM.setFileInputFiles would ignore an empty list).
+          final payloads = jsonEncode([
+            for (final payload in items.payloads!)
+              {
+                'name': payload.name,
+                'mimeType': payload.mimeType.isEmpty
+                    ? 'application/octet-stream'
+                    : payload.mimeType,
+                'buffer': base64Encode(payload.buffer),
+              }
+          ]);
+          await resolved.handle.evaluate('''(input) => {
+            const files = $payloads.map(file => {
+              const bytes = Uint8Array.from(atob(file.buffer), c => c.charCodeAt(0));
+              return new File([bytes], file.name, { type: file.mimeType });
+            });
+            const dt = new DataTransfer();
+            for (const file of files)
+              dt.items.add(file);
+            input.files = dt.files;
+            input.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+            input.dispatchEvent(new Event('change', { bubbles: true }));
+          }''');
         } finally {
           await resolved.handle.dispose().catchError((Object _) {});
         }

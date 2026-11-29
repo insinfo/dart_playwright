@@ -206,8 +206,9 @@ abstract class Page {
   /// Overrides the viewport the context was created with, for this page only.
   Future<void> setViewportSize(int width, int height);
 
-  /// Point the `<input type=file>` matched by [selector] at [paths].
-  Future<void> setInputFiles(String selector, List<String> paths,
+  /// Set the files of the `<input type=file>` matched by [selector]; see
+  /// [Locator.setInputFiles] for what [files] may be.
+  Future<void> setInputFiles(String selector, Object files,
       {Duration? timeout, bool strict = false});
 
   /// Turn file chooser interception on or off.
@@ -1105,9 +1106,9 @@ class PageImpl implements Page {
       () => _corePage.setExtraHTTPHeaders(headers));
 
   @override
-  Future<void> setInputFiles(String selector, List<String> paths,
+  Future<void> setInputFiles(String selector, Object files,
           {Duration? timeout, bool strict = false}) =>
-      _mainFrame.setInputFiles(selector, paths,
+      _mainFrame.setInputFiles(selector, files,
           timeout: timeout, strict: strict);
 
   @override

@@ -1,21 +1,31 @@
 // Porte de tests/page/page-set-input-files.spec.ts.
 //
-// O porte tem `Page.setInputFiles(sel, paths)` e `Locator.setInputFiles`,
-// mas nao `ElementHandle.setInputFiles` nem arquivos em memoria (buffer);
-// os testes que dependem deles ficam pulados.
+// Os testes que leem o upload no servidor (formidable no upstream) esperam o
+// multipart/form-data do servidor de teste.
+import 'dart:convert';
 import 'dart:io';
 
+import 'package:path/path.dart' as p;
 import 'package:playwright/playwright.dart';
 import 'package:test/test.dart';
 
 import 'page_specs_server.dart';
 
-const _noBuffer = 'API ausente: setInputFiles com arquivo em memoria (buffer)';
+const _multipart = 'depende do multipart do servidor de teste';
 
 void main() {
   pageSpecs('page-set-input-files.spec.ts', (t) {
     Page page() => t.page;
     Frame main() => t.page.mainFrame();
+
+    // O `testInfo.outputDir` do upstream: um diretorio por teste.
+    Directory? output;
+    Directory outputDir() =>
+        output ??= Directory.systemTemp.createTempSync('pw-upload-');
+    tearDown(() {
+      output?.deleteSync(recursive: true);
+      output = null;
+    });
 
     test('should upload the file', () async {
       await page().goto('${t.server.PREFIX}/input/fileupload.html');
@@ -65,24 +75,92 @@ void main() {
       expect('$error', contains('i actually do not exist.txt'));
     });
 
-    test('should upload a folder', () {},
-        skip: 'API ausente: setInputFiles com diretorio (webkitdirectory)');
-    test('should upload a folder and throw for multiple directories', () {},
-        skip: 'API ausente: setInputFiles com diretorio (webkitdirectory)');
-    test('should throw if a directory and files are passed', () {},
-        skip: 'API ausente: setInputFiles com diretorio (webkitdirectory)');
+    test('should upload a folder', () async {
+      await page().goto('${t.server.PREFIX}/input/folderupload.html');
+      final input = (await page().querySelector('input'))!;
+      final dir = p.join(outputDir().path, 'file-upload-test');
+      Directory(p.join(dir, 'sub-dir')).createSync(recursive: true);
+      File(p.join(dir, 'file1.txt')).writeAsStringSync('file1 content');
+      File(p.join(dir, 'file2')).writeAsStringSync('file2 content');
+      File(p.join(dir, 'sub-dir', 'really.txt'))
+          .writeAsStringSync('sub-dir file content');
+      await input.setInputFiles(dir);
+      final webkitRelativePaths = (await input.evaluate(
+              '(e) => [...e.files].map(f => f.webkitRelativePath)') as List)
+          .cast<String>();
+      expect(webkitRelativePaths.toSet(), {
+        'file-upload-test/sub-dir/really.txt',
+        'file-upload-test/file1.txt',
+        'file-upload-test/file2',
+      });
+      for (var i = 0; i < webkitRelativePaths.length; i++) {
+        final content = await input.evaluate('''(e) => {
+      const reader = new FileReader();
+      const promise = new Promise(fulfill => reader.onload = fulfill);
+      reader.readAsText(e.files[$i]);
+      return promise.then(() => reader.result);
+    }''');
+        expect(content,
+            File(p.join(dir, '..', webkitRelativePaths[i])).readAsStringSync());
+      }
+    });
+
+    test('should upload a folder and throw for multiple directories', () async {
+      await page().goto('${t.server.PREFIX}/input/folderupload.html');
+      final input = (await page().querySelector('input'))!;
+      final dir = p.join(outputDir().path, 'file-upload-test');
+      Directory(p.join(dir, 'folder1')).createSync(recursive: true);
+      File(p.join(dir, 'folder1', 'file1.txt'))
+          .writeAsStringSync('file1 content');
+      Directory(p.join(dir, 'folder2')).createSync(recursive: true);
+      File(p.join(dir, 'folder2', 'file2.txt'))
+          .writeAsStringSync('file2 content');
+      final error = await errorOf(input
+          .setInputFiles([p.join(dir, 'folder1'), p.join(dir, 'folder2')]));
+      expect('$error', contains('Multiple directories are not supported'));
+    });
+
+    test('should throw if a directory and files are passed', () async {
+      await page().goto('${t.server.PREFIX}/input/folderupload.html');
+      final input = (await page().querySelector('input'))!;
+      final dir = p.join(outputDir().path, 'file-upload-test');
+      Directory(p.join(dir, 'folder1')).createSync(recursive: true);
+      File(p.join(dir, 'folder1', 'file1.txt'))
+          .writeAsStringSync('file1 content');
+      final error = await errorOf(input.setInputFiles(
+          [p.join(dir, 'folder1'), p.join(dir, 'folder1', 'file1.txt')]));
+      expect('$error',
+          contains('File paths must be all files or a single directory'));
+    });
+
     test('should throw when uploading a folder in a normal file upload input',
-        () {},
-        skip: 'API ausente: setInputFiles com diretorio (webkitdirectory)');
-    test(
-        'should throw when uploading a file in a directory upload input', () {},
-        skip: 'API ausente: setInputFiles com diretorio (webkitdirectory)');
-    test('should upload large file', () {},
-        skip: 'Sem equivalente: o servidor de teste do porte nao interpreta '
-            'multipart/form-data (formidable)');
+        () async {
+      await page().goto('${t.server.PREFIX}/input/fileupload.html');
+      final input = (await page().querySelector('input'))!;
+      final dir = p.join(outputDir().path, 'file-upload-test');
+      Directory(dir).createSync(recursive: true);
+      File(p.join(dir, 'file1.txt')).writeAsStringSync('file1 content');
+      final error = await errorOf(input.setInputFiles(dir));
+      expect(
+          '$error',
+          contains('File input does not support directories, pass individual '
+              'files instead'));
+    });
+
+    test('should throw when uploading a file in a directory upload input',
+        () async {
+      await page().goto('${t.server.PREFIX}/input/folderupload.html');
+      final input = (await page().querySelector('input'))!;
+      final error = await errorOf(
+          input.setInputFiles(t.server.asset('file to upload.txt')));
+      expect(
+          '$error',
+          contains(
+              '[webkitdirectory] input requires passing a path to a directory'));
+    });
+    test('should upload large file', () {}, skip: _multipart);
     test('should upload large file with relative path', () {},
-        skip: 'Sem equivalente: o servidor de teste do porte nao interpreta '
-            'multipart/form-data (formidable)');
+        skip: _multipart);
 
     test('should work @smoke', () async {
       await page().setContent('<input type=file>');
@@ -97,7 +175,21 @@ void main() {
           'file-to-upload.txt');
     });
 
-    test('should set from memory', () {}, skip: _noBuffer);
+    test('should set from memory', () async {
+      await page().setContent('<input type=file>');
+      await page().setInputFiles('input', (
+        name: 'test.txt',
+        mimeType: 'text/plain',
+        buffer: utf8.encode('this is a test'),
+      ));
+      expect(
+          await main().evalOnSelector('input', '(input) => input.files.length'),
+          1);
+      expect(
+          await main()
+              .evalOnSelector('input', '(input) => input.files[0].name'),
+          'test.txt');
+    });
 
     test('should work with CSP', () async {
       t.server.setRoute('/empty.html', (req, res) async {
@@ -117,12 +209,8 @@ void main() {
           'file-to-upload.txt');
     });
 
-    test('should detect mime type', () {},
-        skip: 'Sem equivalente: o servidor de teste do porte nao interpreta '
-            'multipart/form-data (formidable)');
-    test('should not trim big uploaded files', () {},
-        skip: 'Sem equivalente: o servidor de teste do porte nao interpreta '
-            'multipart/form-data (formidable)');
+    test('should detect mime type', () {}, skip: _multipart);
+    test('should not trim big uploaded files', () {}, skip: _multipart);
     test('should emit input and change events', () async {
       final events = <dynamic>[];
       await page()
@@ -140,8 +228,40 @@ void main() {
       expect((events[1] as Map)['type'], 'change');
     });
     test('input event.composed should be true and cross shadow dom boundary',
-        () {},
-        skip: _noBuffer);
+        () async {
+      await page().goto(t.server.EMPTY_PAGE);
+      await page().setContent('''<body><script>
+  const div = document.createElement('div');
+  const shadowRoot = div.attachShadow({mode: 'open'});
+  shadowRoot.innerHTML = '<input type=file></input>';
+  document.body.appendChild(div);
+</script></body>''');
+      await page().locator('body').evaluate('''(select) => {
+    window.firedBodyEvents = [];
+    for (const event of ['input', 'change']) {
+      select.addEventListener(event, e => {
+        window.firedBodyEvents.push(e.type + ':' + e.composed);
+      }, false);
+    }
+  }''');
+      await page().locator('input').evaluate('''(select) => {
+    window.firedEvents = [];
+    for (const event of ['input', 'change']) {
+      select.addEventListener(event, e => {
+        window.firedEvents.push(e.type + ':' + e.composed);
+      }, false);
+    }
+  }''');
+      await page().locator('input').setInputFiles((
+        name: 'test.txt',
+        mimeType: 'text/plain',
+        buffer: utf8.encode('this is a test'),
+      ));
+      expect(await page().evaluate('() => window["firedEvents"]'),
+          ['input:true', 'change:false']);
+      expect(await page().evaluate('() => window["firedBodyEvents"]'),
+          ['input:true']);
+    });
 
     test('input should trigger events when files changed second time',
         () async {

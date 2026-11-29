@@ -59,7 +59,7 @@ What is **missing**:
 | WebAuthn (`context.credentials`) and client certificates | They need the same server layer |
 | `evaluate` arguments that are not JSON (`Date`, `RegExp`, `NaN`, handles nested in objects) | Return values come back in full; arguments are still JSON |
 | `ConsoleMessage.args()` | The engines would have to keep each argument's object alive |
-| Some call options and results: `trial` and `modifiers` on actions, `goto`/`reload` returning the `Response`, `waitForFunction` with `arg` or returning a handle, `setInputFiles` with a directory or an in-memory file | Not ported yet |
+| Some call options and results: `trial` and `modifiers` on actions, `goto`/`reload` returning the `Response`, `waitForFunction` with `arg` or returning a handle | Not ported yet |
 
 Known defects, each covered by a skipped test that names it:
 

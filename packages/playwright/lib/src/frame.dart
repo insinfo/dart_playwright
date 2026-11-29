@@ -211,8 +211,9 @@ abstract class Frame with LocatorFactory {
   Future<List<String>> selectOption(String selector, dynamic value,
       {Duration? timeout, bool strict = false, bool force = false});
 
-  /// Point the `<input type=file>` matched by [selector] at [paths].
-  Future<void> setInputFiles(String selector, List<String> paths,
+  /// Set the files of the `<input type=file>` matched by [selector]; see
+  /// [Locator.setInputFiles] for what [files] may be.
+  Future<void> setInputFiles(String selector, Object files,
       {Duration? timeout, bool strict = false});
 
   /// Drag the element matched by [source] onto the one matched by [target].
@@ -696,9 +697,9 @@ class FrameImpl extends Frame {
           .selectOption(value, timeout: timeout, strict: strict, force: force);
 
   @override
-  Future<void> setInputFiles(String selector, List<String> paths,
+  Future<void> setInputFiles(String selector, Object files,
           {Duration? timeout, bool strict = false}) =>
-      locator(selector).setInputFiles(paths, timeout: timeout, strict: strict);
+      locator(selector).setInputFiles(files, timeout: timeout, strict: strict);
 
   @override
   Future<void> dragAndDrop(String source, String target,

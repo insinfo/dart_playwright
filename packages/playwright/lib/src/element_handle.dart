@@ -136,8 +136,9 @@ abstract class ElementHandle extends JSHandle {
   /// Selects the element's text (or its input's value).
   Future<void> selectText({Duration? timeout});
 
-  /// Points this `<input type=file>` at [paths].
-  Future<void> setInputFiles(List<String> paths, {Duration? timeout});
+  /// Sets the files of this `<input type=file>`; see [Locator.setInputFiles]
+  /// for what [files] may be.
+  Future<void> setInputFiles(Object files, {Duration? timeout});
 
   /// Dispatches a DOM event of [type] on the element.
   Future<void> dispatchEvent(String type,
@@ -437,8 +438,8 @@ class ElementHandleImpl extends JSHandleImpl implements ElementHandle {
       (await _locator()).selectText(timeout: timeout);
 
   @override
-  Future<void> setInputFiles(List<String> paths, {Duration? timeout}) async =>
-      (await _locator()).setInputFiles(paths, timeout: timeout);
+  Future<void> setInputFiles(Object files, {Duration? timeout}) async =>
+      (await _locator()).setInputFiles(files, timeout: timeout);
 
   @override
   Future<void> dispatchEvent(String type,
