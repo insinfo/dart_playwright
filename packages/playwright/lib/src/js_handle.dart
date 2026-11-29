@@ -76,7 +76,7 @@ class JSHandleImpl implements JSHandle {
   /// nodes, the value for primitives and the type for other objects.
   static const String _kPreviewJs = r'''(o) => {
     const oneLine = s => s.replace(/\n/g, '↵').replace(/\t/g, '⇆');
-    const trim = (s, cap) => s.length > cap ? s.substring(0, cap - 1) + '…' : s;
+    const trim = (s, cap) => { if (s.length <= cap) return s; const chars = [...s]; return chars.length > cap ? chars.slice(0, cap - 1).join('') + '…' : s; };
     if (typeof Node !== 'undefined' && o instanceof Node) {
       if (o.nodeType === Node.TEXT_NODE)
         return oneLine('#text=' + (o.nodeValue || ''));

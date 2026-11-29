@@ -106,7 +106,7 @@ void main() {
     test('should dispatch drag drop events', () {},
         skip: 'API ausente: JSHandle como valor de eventInit (dataTransfer)');
     test('should dispatch drag drop events via ElementHandles', () {},
-        skip: 'API ausente: ElementHandle.dispatchEvent');
+        skip: 'API ausente: JSHandle como valor de eventInit (dataTransfer)');
     test('should dispatch click event via ElementHandles', () async {
       await page().goto('${t.server.PREFIX}/input/button.html');
       final button = (await page().querySelector('button'))!;

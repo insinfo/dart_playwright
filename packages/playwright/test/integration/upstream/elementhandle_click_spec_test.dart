@@ -48,10 +48,7 @@ void main() {
           '() => document.querySelector("#outer").lastChild') as ElementHandle;
       await buttonTextNode.click();
       expect(await page().evaluate('() => window["result"]'), 'Clicked outer');
-    },
-        skip: 'fixme(porte): o click de um ElementHandle de no de texto nao '
-            'termina (o handle vira o locator internal:handle, que nao '
-            'resolve texto)');
+    });
 
     test('should throw for detached nodes', () async {
       await page().goto('${t.server.PREFIX}/input/button.html');

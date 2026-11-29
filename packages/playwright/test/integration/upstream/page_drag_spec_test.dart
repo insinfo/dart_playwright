@@ -3,6 +3,7 @@
 // `page.X(seletor)` do upstream aparece como `page.mainFrame().X(seletor)`
 // (ou `main().X`), que e o que o `page.X` do upstream faz por baixo: os
 // testes foram escritos antes de o `Page` do porte ganhar esses atalhos.
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:playwright/playwright.dart';
@@ -26,13 +27,6 @@ const _trackEvents = '''(target) => {
     }
     return events;
   }''';
-
-/// O upstream intercepta o arrasto nativo do Chromium (Input.setInterceptDrags
-/// e Input.dispatchDragEvent, o DragManager); o porte deixa o navegador
-/// arrastar sozinho, e a sequencia de eventos, o Escape e o dataTransfer
-/// saem diferentes.
-const _noDragManager = 'fixme(porte): sem o DragManager do Chromium '
-    '(Input.setInterceptDrags)';
 
 const _sourceInTarget =
     "(target) => target.contains(document.querySelector('#source'))";
@@ -94,7 +88,7 @@ void main() {
               'dragend',
             ],
             reason: await viewport());
-      }, skip: t.isChromium ? _noDragManager : null);
+      });
       test('should not send dragover on the first mousemove', () async {
         await page().goto('${t.server.PREFIX}/drag-n-drop.html');
         final events = await trackEvents(main(), 'body');
@@ -108,10 +102,7 @@ void main() {
           'dragstart at 120;86',
           'dragenter at 240;350',
         ]);
-      },
-          skip: !t.isChromium
-              ? 'fixme: upstream it.fixme(!chromium)'
-              : _noDragManager);
+      }, skip: !t.isChromium ? 'fixme: upstream it.fixme(!chromium)' : null);
 
       test('should work inside iframe', () async {
         await page().goto(t.server.EMPTY_PAGE);
@@ -159,7 +150,7 @@ void main() {
               'mouseup at 240;350',
             ].whereType<String>().toList(),
             reason: await viewport());
-      }, skip: t.isChromium ? _noDragManager : null);
+      });
       group('iframe', () {
         test('should drag into an iframe', () {},
             skip: 'fixme: implement dragging with iframes');
@@ -254,17 +245,65 @@ void main() {
         ]);
       });
 
-      test('should work if a frame is stalled', () {},
-          skip: 'Sem equivalente: depende de toImpl');
+      test('should work if a frame is stalled', () async {
+        await page().goto('${t.server.PREFIX}/drag-n-drop.html');
+        final routePromise = Completer<Route>();
+        await page().route('**/empty.html', (route) {
+          if (!routePromise.isCompleted) routePromise.complete(route);
+        });
+        unawaited(attachFrame(page(), 'frame', t.server.EMPTY_PAGE)
+            .then<void>((_) {}, onError: (Object _) {}));
+        final route = await routePromise.future;
+        await hoverDownHoverUp(main(), main());
+        await route.abort();
+        expect(await main().evalOnSelector('#target', _sourceInTarget), true,
+            reason: 'could not find source in target');
+      });
       test('should work with the helper method', () async {
         await page().goto('${t.server.PREFIX}/drag-n-drop.html');
         await page().dragAndDrop('#source', '#target');
         expect(await main().evalOnSelector('#target', _sourceInTarget), true);
       });
-      test('should dragAndDrop with tweened mouse movement', () {},
-          skip: 'API ausente: Page.dragAndDrop');
-      test('should dragTo with tweened mouse movement', () {},
-          skip: 'API ausente: opcao steps em Locator.dragTo');
+      for (final (title, drag) in <(String, Future<void> Function(int))>[
+        (
+          'dragAndDrop',
+          (steps) => page().dragAndDrop('#red', '#blue', steps: steps)
+        ),
+        (
+          'dragTo',
+          (steps) => page()
+              .locator('#red')
+              .dragTo(page().locator('#blue'), steps: steps)
+        ),
+      ]) {
+        test('should $title with tweened mouse movement', () async {
+          await page().setContent('''
+        <body style="margin: 0; padding: 0;">
+          <div style="width:100px;height:100px;background:red;" id="red"></div>
+          <div style="width:300px;height:100px;background:blue;" id="blue"></div>
+        </body>
+      ''');
+          final eventsHandle = await page().evaluateHandle('''() => {
+        const events = [];
+        for (const type of ['mousedown', 'mouseup', 'mousemove']) {
+          document.addEventListener(type, event => {
+            events.push({ type, x: event.pageX, y: event.pageY });
+          });
+        }
+        return events;
+      }''');
+          await drag(4);
+          await expectPoll(() => jsonValue(eventsHandle), [
+            {'type': 'mousemove', 'x': 50, 'y': 50},
+            {'type': 'mousedown', 'x': 50, 'y': 50},
+            {'type': 'mousemove', 'x': 75, 'y': 75},
+            {'type': 'mousemove', 'x': 100, 'y': 100},
+            {'type': 'mousemove', 'x': 125, 'y': 125},
+            {'type': 'mousemove', 'x': 150, 'y': 150},
+            {'type': 'mouseup', 'x': 150, 'y': 150},
+          ]);
+        });
+      }
       test('should allow specifying the position', () async {
         await page().setContent('''
       <div style="width:100px;height:100px;background:red;" id="red">
@@ -369,12 +408,7 @@ void main() {
         'types': ['custom-type'],
         'data': 'Hello World',
       });
-    },
-        skip: t.isChromium
-            ? _noDragManager
-            : t.isWebKit && t.isWindows
-                ? 'fixme: webkit windows'
-                : null);
+    }, skip: t.isWebKit && t.isWindows ? 'fixme: webkit windows' : null);
 
     test('what happens when dragging element is destroyed', () async {
       await page().setContent('''

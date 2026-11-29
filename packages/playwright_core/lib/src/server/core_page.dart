@@ -288,18 +288,21 @@ abstract class CorePage extends EventEmitter {
   // inside [frame], so a locator can drive input on any frame without the
   // element having to be reachable by a CSS selector from the main document.
 
-  /// Clicks the element [resolverJs] resolves to inside [frame].
+  /// Clicks the element [resolverJs] resolves to inside [frame], reaching it
+  /// in [steps] mouse moves (one by default).
   Future<void> clickTarget(CoreFrame frame, String resolverJs,
       {String button = 'left',
       int clickCount = 1,
       Duration? delay,
-      ({double x, double y})? position});
+      ({double x, double y})? position,
+      int? steps});
 
   /// Double-clicks the element [resolverJs] resolves to inside [frame].
   Future<void> dblclickTarget(CoreFrame frame, String resolverJs,
       {String button = 'left',
       Duration? delay,
-      ({double x, double y})? position});
+      ({double x, double y})? position,
+      int? steps});
 
   /// Hovers the element [resolverJs] resolves to inside [frame].
   Future<void> hoverTarget(CoreFrame frame, String resolverJs,
@@ -1545,12 +1548,13 @@ mixin CorePageInputHelpers {
       {String button = 'left',
       int clickCount = 1,
       Duration? delay,
-      ({double x, double y})? position}) {
+      ({double x, double y})? position,
+      int? steps}) {
     return mouse.exclusive(() async {
       final point =
           await clickPointForTarget(frame, resolverJs, position: position);
       await mouse.click(point.x, point.y,
-          button: button, clickCount: clickCount, delay: delay);
+          button: button, clickCount: clickCount, delay: delay, steps: steps);
     });
   }
 
@@ -1558,9 +1562,14 @@ mixin CorePageInputHelpers {
   Future<void> dblclickTarget(CoreFrame frame, String resolverJs,
           {String button = 'left',
           Duration? delay,
-          ({double x, double y})? position}) =>
+          ({double x, double y})? position,
+          int? steps}) =>
       clickTarget(frame, resolverJs,
-          button: button, clickCount: 2, delay: delay, position: position);
+          button: button,
+          clickCount: 2,
+          delay: delay,
+          position: position,
+          steps: steps);
 
   /// Hovers the element [resolverJs] resolves to inside [frame].
   Future<void> hoverTarget(CoreFrame frame, String resolverJs,

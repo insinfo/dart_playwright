@@ -148,11 +148,17 @@ abstract class Frame with LocatorFactory {
   // --------------------------------------------------------------- actions
 
   /// Click an element in this frame.
+  ///
+  /// [modifiers] are the only modifier keys held during the click (the ones
+  /// held before are restored afterwards); with [trial] only the
+  /// actionability checks run. See [Locator.click].
   Future<void> click(String selector,
       {String button = 'left',
       int clickCount = 1,
       Duration? delay,
       ({double x, double y})? position,
+      List<String>? modifiers,
+      bool trial = false,
       Duration? timeout,
       bool strict = false,
       bool force = false});
@@ -162,6 +168,8 @@ abstract class Frame with LocatorFactory {
       {String button = 'left',
       Duration? delay,
       ({double x, double y})? position,
+      List<String>? modifiers,
+      bool trial = false,
       Duration? timeout,
       bool strict = false,
       bool force = false});
@@ -169,6 +177,8 @@ abstract class Frame with LocatorFactory {
   /// Hover over an element in this frame.
   Future<void> hover(String selector,
       {({double x, double y})? position,
+      List<String>? modifiers,
+      bool trial = false,
       Duration? timeout,
       bool strict = false,
       bool force = false});
@@ -176,6 +186,8 @@ abstract class Frame with LocatorFactory {
   /// Tap an element in this frame. Needs `hasTouch: true` on the context.
   Future<void> tap(String selector,
       {({double x, double y})? position,
+      List<String>? modifiers,
+      bool trial = false,
       Duration? timeout,
       bool strict = false,
       bool force = false});
@@ -195,17 +207,29 @@ abstract class Frame with LocatorFactory {
   /// Focus an element in this frame.
   Future<void> focus(String selector, {Duration? timeout, bool strict = false});
 
-  /// Check a checkbox/radio in this frame.
+  /// Check a checkbox/radio in this frame. See [Locator.check].
   Future<void> check(String selector,
-      {Duration? timeout, bool strict = false, bool force = false});
+      {({double x, double y})? position,
+      bool trial = false,
+      Duration? timeout,
+      bool strict = false,
+      bool force = false});
 
   /// Uncheck a checkbox in this frame.
   Future<void> uncheck(String selector,
-      {Duration? timeout, bool strict = false, bool force = false});
+      {({double x, double y})? position,
+      bool trial = false,
+      Duration? timeout,
+      bool strict = false,
+      bool force = false});
 
   /// Check or uncheck a checkbox/radio in this frame.
   Future<void> setChecked(String selector, bool checked,
-      {Duration? timeout, bool strict = false, bool force = false});
+      {({double x, double y})? position,
+      bool trial = false,
+      Duration? timeout,
+      bool strict = false,
+      bool force = false});
 
   /// Select option(s) of a `<select>` in this frame.
   Future<List<String>> selectOption(String selector, dynamic value,
@@ -216,9 +240,12 @@ abstract class Frame with LocatorFactory {
       {Duration? timeout, bool strict = false});
 
   /// Drag the element matched by [source] onto the one matched by [target].
+  /// See [Locator.dragTo].
   Future<void> dragAndDrop(String source, String target,
       {({double x, double y})? sourcePosition,
       ({double x, double y})? targetPosition,
+      int? steps,
+      bool trial = false,
       Duration? timeout,
       bool strict = false,
       bool force = false});
@@ -581,17 +608,11 @@ class FrameImpl extends Frame {
 
   @override
   Future<ElementHandle?> waitForSelector(String selector,
-      {WaitForSelectorState state = WaitForSelectorState.visible,
-      Duration? timeout,
-      bool strict = false}) async {
-    final target = locator(selector);
-    await target.waitFor(state: state, timeout: timeout, strict: strict);
-    if (state == WaitForSelectorState.detached ||
-        state == WaitForSelectorState.hidden) {
-      return null;
-    }
-    return target.elementHandle(timeout: timeout, strict: strict);
-  }
+          {WaitForSelectorState state = WaitForSelectorState.visible,
+          Duration? timeout,
+          bool strict = false}) =>
+      (locator(selector) as LocatorImpl)
+          .waitForSelector(state: state, timeout: timeout, strict: strict);
 
   @override
   Future<void> waitForTimeout(Duration timeout) =>
@@ -605,6 +626,8 @@ class FrameImpl extends Frame {
           int clickCount = 1,
           Duration? delay,
           ({double x, double y})? position,
+          List<String>? modifiers,
+          bool trial = false,
           Duration? timeout,
           bool strict = false,
           bool force = false}) =>
@@ -613,6 +636,8 @@ class FrameImpl extends Frame {
           clickCount: clickCount,
           delay: delay,
           position: position,
+          modifiers: modifiers,
+          trial: trial,
           timeout: timeout,
           strict: strict,
           force: force);
@@ -622,6 +647,8 @@ class FrameImpl extends Frame {
           {String button = 'left',
           Duration? delay,
           ({double x, double y})? position,
+          List<String>? modifiers,
+          bool trial = false,
           Duration? timeout,
           bool strict = false,
           bool force = false}) =>
@@ -629,6 +656,8 @@ class FrameImpl extends Frame {
           button: button,
           delay: delay,
           position: position,
+          modifiers: modifiers,
+          trial: trial,
           timeout: timeout,
           strict: strict,
           force: force);
@@ -636,20 +665,34 @@ class FrameImpl extends Frame {
   @override
   Future<void> hover(String selector,
           {({double x, double y})? position,
+          List<String>? modifiers,
+          bool trial = false,
           Duration? timeout,
           bool strict = false,
           bool force = false}) =>
       locator(selector).hover(
-          position: position, timeout: timeout, strict: strict, force: force);
+          position: position,
+          modifiers: modifiers,
+          trial: trial,
+          timeout: timeout,
+          strict: strict,
+          force: force);
 
   @override
   Future<void> tap(String selector,
           {({double x, double y})? position,
+          List<String>? modifiers,
+          bool trial = false,
           Duration? timeout,
           bool strict = false,
           bool force = false}) =>
       locator(selector).tap(
-          position: position, timeout: timeout, strict: strict, force: force);
+          position: position,
+          modifiers: modifiers,
+          trial: trial,
+          timeout: timeout,
+          strict: strict,
+          force: force);
 
   @override
   Future<void> fill(String selector, String text,
@@ -675,19 +718,45 @@ class FrameImpl extends Frame {
 
   @override
   Future<void> check(String selector,
-          {Duration? timeout, bool strict = false, bool force = false}) =>
-      locator(selector).check(timeout: timeout, strict: strict, force: force);
+          {({double x, double y})? position,
+          bool trial = false,
+          Duration? timeout,
+          bool strict = false,
+          bool force = false}) =>
+      locator(selector).check(
+          position: position,
+          trial: trial,
+          timeout: timeout,
+          strict: strict,
+          force: force);
 
   @override
   Future<void> uncheck(String selector,
-          {Duration? timeout, bool strict = false, bool force = false}) =>
-      locator(selector).uncheck(timeout: timeout, strict: strict, force: force);
+          {({double x, double y})? position,
+          bool trial = false,
+          Duration? timeout,
+          bool strict = false,
+          bool force = false}) =>
+      locator(selector).uncheck(
+          position: position,
+          trial: trial,
+          timeout: timeout,
+          strict: strict,
+          force: force);
 
   @override
   Future<void> setChecked(String selector, bool checked,
-          {Duration? timeout, bool strict = false, bool force = false}) =>
-      locator(selector)
-          .setChecked(checked, timeout: timeout, strict: strict, force: force);
+          {({double x, double y})? position,
+          bool trial = false,
+          Duration? timeout,
+          bool strict = false,
+          bool force = false}) =>
+      locator(selector).setChecked(checked,
+          position: position,
+          trial: trial,
+          timeout: timeout,
+          strict: strict,
+          force: force);
 
   @override
   Future<List<String>> selectOption(String selector, dynamic value,
@@ -704,12 +773,16 @@ class FrameImpl extends Frame {
   Future<void> dragAndDrop(String source, String target,
           {({double x, double y})? sourcePosition,
           ({double x, double y})? targetPosition,
+          int? steps,
+          bool trial = false,
           Duration? timeout,
           bool strict = false,
           bool force = false}) =>
       locator(source).dragTo(locator(target),
           sourcePosition: sourcePosition,
           targetPosition: targetPosition,
+          steps: steps,
+          trial: trial,
           timeout: timeout,
           strict: strict,
           force: force);

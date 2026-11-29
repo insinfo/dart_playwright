@@ -146,13 +146,25 @@ void main() {
       <a href=${jsonEncode(t.server.EMPTY_PAGE)}>I am a long link that goes away so that nothing good will happen if you click on me</a>
       Click me
     </label>''');
-    }, skip: 'API ausente: opcao position em Frame.check/Locator.check');
+      final box =
+          (await (await main().querySelector('text=Click me'))!.boundingBox())!;
+      await page().check('text=Click me', position: (x: box.width - 10, y: 2));
+      expect(await main().evalOnSelector('input', '(input) => input.checked'),
+          true);
+    });
 
-    test('trial run should not check', () {},
-        skip: 'API ausente: opcao trial em Frame.check/Locator.check');
+    test('trial run should not check', () async {
+      await page().setContent("<input id='checkbox' type='checkbox'></input>");
+      await page().check('input', trial: true);
+      expect(await page().evaluate("() => window['checkbox'].checked"), false);
+    });
 
-    test('trial run should not uncheck', () {},
-        skip: 'API ausente: opcao trial em Frame.uncheck/Locator.uncheck');
+    test('trial run should not uncheck', () async {
+      await page()
+          .setContent("<input id='checkbox' type='checkbox' checked></input>");
+      await page().uncheck('input', trial: true);
+      expect(await page().evaluate("() => window['checkbox'].checked"), true);
+    });
 
     test('should check the box using setChecked', () async {
       await page().setContent("<input id='checkbox' type='checkbox'></input>");
