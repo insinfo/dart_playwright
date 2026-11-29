@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.1
+
+- Firefox: an action on a page whose content process crashed fails with
+  `Target crashed` again. Juggler detaches the crashed page's target right
+  after `Page.crashed`, and the session reported `Session closed` instead
+  whenever the detach landed first; the crash now wins, as in upstream's
+  `ffConnection.ts`.
+
 ## 0.1.0
 
 First release, extracted as the engine layer under `playwright`.

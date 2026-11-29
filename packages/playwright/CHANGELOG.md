@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.1
+
+- Screenshots on one page run one at a time, as upstream's `Screenshotter`
+  queue does. `Page.screenshot`, `Locator.screenshot` and
+  `ElementHandle.screenshot` started together used to interleave: one
+  scrolled the page or resized the view (`captureBeyondViewport`) between
+  another's measuring and its capture, which then came out blank.
+
 ## 0.1.0
 
 First release on pub.dev.
