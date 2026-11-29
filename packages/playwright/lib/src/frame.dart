@@ -116,9 +116,16 @@ abstract class Frame with LocatorFactory {
 
   // --------------------------------------------------------------- waiting
 
-  /// Poll [expression] in this frame until it is truthy, then return it.
-  Future<dynamic> waitForFunction(String expression,
-      {Duration? timeout, Duration? polling});
+  /// Wait until [expression] is truthy in this frame and return a handle to
+  /// that value.
+  ///
+  /// When [expression] is a function it is called with [arg] (serialized as
+  /// for [evaluate], so it may hold handles). It runs in the page, on every
+  /// animation frame when [polling] is null, and every [polling] otherwise. A
+  /// predicate that throws fails the wait; a navigation only restarts it in
+  /// the new document. A [timeout] of zero waits forever.
+  Future<JSHandle> waitForFunction(String expression,
+      {Object? arg, Duration? timeout, Duration? polling});
 
   /// Wait for this frame to reach a load state.
   Future<void> waitForLoadState(
@@ -559,11 +566,99 @@ class FrameImpl extends Frame {
 
   // --------------------------------------------------------------- waiting
 
+  /// Port of frames.ts#waitForFunctionExpression: the predicate is polled in
+  /// the page (by `requestAnimationFrame`, or `setTimeout` with [polling]),
+  /// parked under a key with its result promise and an abort switch, and the
+  /// promise is then awaited by a second evaluation that hands the value
+  /// back as a handle. A navigation that takes the document away fails that
+  /// evaluation, and the wait starts over in the new one.
   @override
-  Future<dynamic> waitForFunction(String expression,
-          {Duration? timeout, Duration? polling}) =>
-      _coreFrame.waitForFunction(expression,
-          timeout: _timeouts.timeout(timeout), polling: polling);
+  Future<JSHandle> waitForFunction(String expression,
+      {Object? arg, Duration? timeout, Duration? polling}) async {
+    if (polling != null && polling <= Duration.zero) {
+      throw ArgumentError('Cannot poll with non-positive interval: '
+          '${polling.inMilliseconds}');
+    }
+    final effective = _timeouts.timeout(timeout);
+    final deadline =
+        effective == Duration.zero ? null : DateTime.now().add(effective);
+    final predicate = isFunctionExpression(expression)
+        ? '($expression)'
+        : '(() => ($expression))';
+    return withArgument(arg, (argJs) async {
+      while (true) {
+        final key = newSlotKey();
+        final attempt = _pollFunction(predicate, argJs, polling, key);
+        try {
+          if (deadline == null) return await attempt;
+          return await attempt.timeout(deadline.difference(DateTime.now()));
+        } on async.TimeoutException {
+          attempt.ignore();
+          // Stop the poller before reporting, so that it has no side effects
+          // after the wait failed.
+          await _coreFrame
+              .evaluateInjected('() => globalThis.__pwDartSlots'
+                  '?.get(${jsonEncode(key)})?.abort()')
+              .timeout(const Duration(seconds: 5))
+              .catchError((Object _) => null);
+          throw TimeoutException(
+              'Timeout ${effective.inMilliseconds}ms exceeded while waiting '
+              'for function',
+              timeout: effective);
+        } catch (error) {
+          if (!isExecutionContextGone(error)) rethrow;
+        }
+      }
+    });
+  }
+
+  /// One attempt of [waitForFunction], in the current document.
+  Future<JSHandle> _pollFunction(
+      String predicate, String argJs, Duration? polling, String key) async {
+    final keyJs = jsonEncode(key);
+    await _coreFrame.evaluateInjected('''() => {
+      const predicate = $predicate;
+      const arg = $argJs;
+      const polling = ${polling?.inMilliseconds ?? 'undefined'};
+      let fulfill, reject, aborted = false;
+      const result = new Promise((f, r) => { fulfill = f; reject = r; });
+      result.catch(() => {});
+      const next = () => {
+        if (aborted)
+          return;
+        try {
+          const success = predicate(arg);
+          if (success) {
+            fulfill(success);
+            return;
+          }
+          if (polling === undefined)
+            requestAnimationFrame(next);
+          else
+            setTimeout(next, polling);
+        } catch (e) {
+          reject(e);
+        }
+      };
+      next();
+      (globalThis.__pwDartSlots ||= new Map())
+          .set($keyJs, { result, abort: () => aborted = true });
+    }''');
+    final resultKey = newSlotKey();
+    await _coreFrame.evaluateInjected('''async () => {
+      const slots = globalThis.__pwDartSlots;
+      const poll = slots && slots.get($keyJs);
+      // The document the poll ran in went away between the two steps.
+      if (!poll)
+        throw new Error('Execution context was destroyed');
+      try {
+        slots.set(${jsonEncode(resultKey)}, await poll.result);
+      } finally {
+        slots.delete($keyJs);
+      }
+    }''');
+    return takeSlotHandle(resultKey);
+  }
 
   @override
   Future<void> waitForLoadState(

@@ -1436,6 +1436,10 @@ bool isExecutionContextGone(Object error) {
       message.contains('Cannot find default execution context') ||
       message.contains('Execution context is not available') ||
       message.contains('context was destroyed') ||
+      // Juggler, for an evaluation still awaiting when the document went
+      // away (upstream maps every protocol error of an evaluation to a
+      // destroyed context, ffExecutionContext.ts#rewriteError).
+      message.contains('evaluation terminated') ||
       // WebKit, for an object that belonged to the document that went away.
       message.contains('Missing injected script for given objectId');
 }

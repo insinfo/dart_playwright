@@ -80,9 +80,10 @@ abstract class Page {
   Future<void> setContent(String html,
       {WaitUntilState? waitUntil, Duration? timeout});
 
-  /// Poll [expression] until it evaluates to a truthy value and return it.
-  Future<dynamic> waitForFunction(String expression,
-      {Duration? timeout, Duration? polling});
+  /// Wait until [expression] is truthy in the main frame and return a handle
+  /// to that value. See [Frame.waitForFunction].
+  Future<JSHandle> waitForFunction(String expression,
+      {Object? arg, Duration? timeout, Duration? polling});
 
   /// Wait for [timeout] to elapse.
   ///
@@ -979,14 +980,14 @@ class PageImpl implements Page {
               timeout: _timeouts.navigationTimeout(timeout)));
 
   @override
-  Future<dynamic> waitForFunction(String expression,
-          {Duration? timeout, Duration? polling}) =>
+  Future<JSHandle> waitForFunction(String expression,
+          {Object? arg, Duration? timeout, Duration? polling}) =>
       _call(
           'Frame',
           'waitForFunction',
           {'expression': expression},
-          () => _corePage.waitForFunction(expression,
-              timeout: _timeouts.timeout(timeout), polling: polling));
+          () => _mainFrame.waitForFunction(expression,
+              arg: arg, timeout: timeout, polling: polling));
 
   @override
   Future<void> waitForTimeout(Duration timeout) => _call(
