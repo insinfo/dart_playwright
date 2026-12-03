@@ -1,7 +1,7 @@
 # Roadmap
 
-Última atualização: 2026-12-03. Versões no pub.dev: `playwright` e
-`playwright_test` 0.2.0; `playwright_core` 0.1.3; `playwright_protocol`,
+Última atualização: 2026-12-03. Versões no pub.dev: `playwright` 0.2.1 e
+`playwright_test` 0.2.0; `playwright_core` 0.1.4; `playwright_protocol`,
 `playwright_mcp` e `playwright_trace_viewer` 0.1.1; `playwright_isomorphic` e
 `playwright_trace_viewer_ui` 0.1.0.
 
@@ -15,6 +15,9 @@ O que saiu em 2026-12-03:
 - `playwright` 0.2.0 (quebra): o `TimeoutException` exportado é o do
   `dart:async`; o erro de timeout do Playwright é `PlaywrightTimeoutException`,
   que o implementa. Importar os dois juntos não exige mais `hide`.
+- `playwright` 0.2.1 e `playwright_core` 0.1.4: o interceptador de alvo do
+  clique (`setupHitTargetInterceptor`), `install-deps` e
+  `install --with-deps` no Linux, e o WebKit do macOS 14 na r2251.
 
 Este arquivo lista o que ficou em aberto e a ordem em que vale atacar. O
 detalhe da paridade com o upstream continua em
@@ -23,7 +26,18 @@ detalhe da paridade com o upstream continua em
 Regra de publicação: só publicar no pub.dev depois que o CI do GitHub
 (Linux, macOS e Windows) estiver verde no commit que vai sair.
 
-## Próxima versão (0.1.3)
+## Próximos passos
+
+1. **Portar os specs de `tests/page` que faltam**, em lotes, rede primeiro:
+   `page-route`, `page-request-continue`, `-fulfill`, `-fallback`,
+   `-intercept`, `page-event-network`, `page-event-request`,
+   `page-network-request`, `-response`, `-sizes`, `page-network-idle`,
+   `page-set-extra-http-headers`, `network-post-data`, `interception`.
+   Depois navegação e espera, e o restante. O bug do favicon da 0.1.2 estava
+   num spec não portado.
+2. **Viewport padrão de 1280x720**, como o upstream (ver abaixo). Muda
+   comportamento: vai numa versão que quebra, com nota no CHANGELOG.
+3. **Mundo utilitário** (ver abaixo).
 
 ## Diferenças de comportamento em relação ao upstream
 
@@ -46,19 +60,6 @@ Regra de publicação: só publicar no pub.dev depois que o CI do GitHub
   - Uma página que mexe nos próprios globais pode interferir nessas chamadas,
     e o upstream fica protegido disso.
 
-## Testes ainda pulados por limitação do port
-
-A suíte tem cerca de 53 testes pulados no macOS e 69 no Windows. A maior parte
-são pulos que o próprio upstream faz por motor ou sistema. Os que dependem do
-port:
-
-- **`should not wait with noAutoWaiting 2`:** o port confere o alvo do clique
-  antes de mover o mouse, então não vê um hover que tira o botão do lugar.
-  - Para corrigir, é preciso portar o interceptador de alvo do clique do
-    upstream (`setupHitTargetInterceptor`).
-  - Está em
-    [page_click_spec_test.dart](../packages/playwright/test/integration/upstream/page_click_spec_test.dart).
-
 ## Fora do escopo por enquanto
 
 Estes itens estão na tabela "What is missing" do README do `playwright`:
@@ -72,6 +73,13 @@ Estes itens estão na tabela "What is missing" do README do `playwright`:
 | `ConsoleMessage.args()` | Os motores teriam de manter vivo o objeto de cada argumento |
 
 ## Já resolvido (referência rápida)
+
+- **Interceptador de alvo do clique:** desde a 0.2.1 o clique é conferido no
+  próprio evento, e o teste `should not wait with noAutoWaiting 2` roda nas
+  três engines.
+- **`install-deps`:** desde a 0.2.1, sem Node.
+- **WebKit no macOS 14:** desde a `playwright_core` 0.1.4, na r2251 pelo
+  `revisionOverrides`.
 
 - **Travamento do WebKit no Linux:**
   - Era um defeito do build r2333: o compositor copiava um quadro de 1280x720
