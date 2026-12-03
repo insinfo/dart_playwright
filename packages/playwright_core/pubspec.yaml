@@ -3,7 +3,7 @@ description: >-
   Engine layer of Playwright for Dart: browser registry and download, process
   transport, and the Chromium (CDP), Firefox (Juggler) and WebKit protocol
   drivers. Use the `playwright` package instead.
-version: 0.1.1
+version: 0.1.2
 repository: https://github.com/insinfo/dart_playwright
 issue_tracker: https://github.com/insinfo/dart_playwright/issues
 

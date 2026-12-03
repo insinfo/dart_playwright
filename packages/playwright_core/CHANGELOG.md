@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.1.2
+
+- The browser's own `/favicon.ico` request, and any redirect it follows, no
+  longer reaches the page's and the context's `request`, `response`,
+  `requestfinished` and `requestfailed` events, and is aborted when routing
+  is on, so no route handler sees it. This matches upstream's
+  `frames.ts#requestStarted`. Firefox fetches the icon even headless, so a
+  test that counted the requests of a navigation could see one more than it
+  expected (`page-goto.spec.ts` "should work with Cross-Origin-Opener-Policy
+  after redirect" failed this way on CI). A navigation to a `/favicon.ico`
+  URL is still reported.
+
 ## 0.1.1
 
 - Firefox: an action on a page whose content process crashed fails with

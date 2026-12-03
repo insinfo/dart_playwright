@@ -286,6 +286,23 @@ mixin CoreRequestState {
   }
 }
 
+/// network.ts#Request._isFavicon: the browser's own `/favicon.ico` fetch, or
+/// a hop of a redirect that started as one.
+///
+/// Upstream keeps these requests out of the page's network events and aborts
+/// them when routing is on (frames.ts#requestStarted); Firefox is the engine
+/// that fetches the icon even headless. A navigation is never the browser's
+/// own fetch, and the frames here learn of navigations from those same
+/// events, so a `goto` to a `/favicon.ico` stays an ordinary request.
+bool isFaviconRequest(CoreRequest request) {
+  if (request.isNavigationRequest) return false;
+  if (request.url.endsWith('/favicon.ico')) return true;
+  final state =
+      request is CoreRequestState ? request as CoreRequestState : null;
+  final previous = state?.redirectedFrom;
+  return previous != null && isFaviconRequest(previous);
+}
+
 /// Normalizes an engine's resource type onto [kResourceTypes].
 String normalizeResourceType(String? raw) {
   if (raw == null || raw.isEmpty) return 'other';

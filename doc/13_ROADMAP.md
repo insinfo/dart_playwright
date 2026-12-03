@@ -1,7 +1,13 @@
 # Roadmap
 
-Última atualização: 2026-11-30, depois da publicação da 0.1.1 de `playwright`
-e `playwright_core` (os outros seis pacotes estão na 0.1.0).
+Última atualização: 2026-12-03, depois da publicação da 0.1.2 de
+`playwright_core` (`playwright` está na 0.1.1; os outros seis pacotes, na
+0.1.0).
+
+A 0.1.2 do `playwright_core` resolveu o teste intermitente do Firefox no COOP
+depois de redirecionamento: a terceira requisição era o `favicon.ico` que o
+Firefox pede mesmo headless. O port agora esconde e aborta o favicon como o
+upstream (`frames.ts#requestStarted`).
 
 Este arquivo lista o que ficou em aberto e a ordem em que vale atacar. O
 detalhe da paridade com o upstream continua em
@@ -10,7 +16,7 @@ detalhe da paridade com o upstream continua em
 Regra de publicação: só publicar no pub.dev depois que o CI do GitHub
 (Linux, macOS e Windows) estiver verde no commit que vai sair.
 
-## Próxima versão (0.1.2)
+## Próxima versão (0.1.3)
 
 ### WebKit não baixa no macOS 14
 
@@ -49,38 +55,6 @@ antiga só para o macOS 14:
 - Um teste de unidade do registry cobre a escolha da revisão por versão do
   macOS (14 fica na 2251; 15 e 26 ficam na revisão principal), sem rede.
 - O ideal é confirmar numa máquina ou VM com macOS 14; o CI usa macOS 15.
-
-### Teste intermitente do Firefox: COOP depois de redirecionamento
-
-**Teste:** `page-goto.spec.ts [firefox] should work with
-Cross-Origin-Opener-Policy after redirect`, em
-[page_goto_spec_test.dart](../packages/playwright/test/integration/upstream/page_goto_spec_test.dart).
-
-**O que aconteceu:** falhou uma vez na suíte completa no Mac, sob carga, no
-commit `56fffea`. O teste espera dois ciclos `request`, `response` e
-`requestfinished`: o do redirecionamento e o da página final. Vieram três.
-
-**Ainda não reproduzido:**
-
-- 5 de 5 verde rodando só esse teste;
-- 6 de 6 verde rodando todos os testes de navegação do Firefox, com registro
-  de cada requisição;
-- verde no CI nos três sistemas.
-
-**Suspeitas a confirmar:**
-
-1. uma requisição extra do próprio Firefox, como a do `favicon.ico`;
-2. uma requisição atrasada do teste anterior, se a página for reaproveitada
-   entre os testes do grupo.
-
-**Próximo passo:**
-
-- Fazer o teste mostrar a URL, o tipo e o frame de cada requisição quando
-  falhar, para que a próxima ocorrência já diga qual é a terceira.
-- Depois disso:
-  - se for o favicon, comparar com as preferências do Firefox que o upstream
-    usa ao lançar o navegador;
-  - se vier do teste anterior, isolar a página por teste.
 
 ## Diferenças de comportamento em relação ao upstream
 

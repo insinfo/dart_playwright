@@ -1152,6 +1152,12 @@ mixin CorePageRoutes on CorePageOwnership {
   /// first, then the context's, newest first.
   void dispatchRoute(CoreRoute route) {
     final routed = route.request;
+    if (isFaviconRequest(routed)) {
+      // frames.ts#requestStarted: aborted so that routing never lets the
+      // favicon reach the network, and no handler sees it.
+      route.abort('aborted').catchError((Object _) {});
+      return;
+    }
     if (routed is CoreRequestState && this is CorePage) {
       final state = routed as CoreRequestState;
       state.page ??= this as CorePage;
@@ -1308,6 +1314,8 @@ void forwardNetworkEvents(EventEmitter networkManager, EventEmitter page) {
       // frame (resolved now, while the frame is surely still attached) and,
       // through the page, its context.
       final request = payload is CoreResponse ? payload.request : payload;
+      // frames.ts: favicon requests never reach the page's listeners.
+      if (request is CoreRequest && isFaviconRequest(request)) return;
       if (request is CoreRequestState && page is CorePage) {
         request.page ??= page;
         request.resolveFrame();
