@@ -2,6 +2,9 @@
 
 ## 0.1.4
 
+- The registry knows the system packages each browser needs on Linux
+  (upstream's `nativeDeps.ts`) and installs them with `apt-get`
+  (`installDependencies`, behind `playwright install-deps`).
 - The input helpers (`clickTarget`, `dblclickTarget`, `hoverTarget`,
   `tapTarget`) can check the hit target while the input happens, with
   upstream's hit target interceptor; see `playwright` 0.2.1.

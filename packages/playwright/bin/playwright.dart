@@ -1,6 +1,7 @@
 import 'dart:io';
 import 'package:args/command_runner.dart';
 import 'package:playwright/src/recorder/codegen_command.dart';
+import 'package:playwright_core/src/registry/dependencies.dart';
 import 'package:playwright_core/src/registry/registry.dart';
 
 Future<void> main(List<String> args) async {
@@ -9,6 +10,7 @@ Future<void> main(List<String> args) async {
     'Playwright for Dart — Browser automation',
   )
     ..addCommand(InstallCommand())
+    ..addCommand(InstallDepsCommand())
     ..addCommand(ListCommand())
     ..addCommand(CodegenCommand());
 
@@ -30,10 +32,20 @@ class InstallCommand extends Command<void> {
   @override
   String get description => 'Install browser binaries';
 
+  InstallCommand() {
+    argParser.addFlag('with-deps',
+        negatable: false,
+        help: 'Also install the system packages the browsers need '
+            '(Linux, with apt-get; see install-deps)');
+  }
+
   @override
   Future<void> run() async {
     final registry = BrowserRegistry();
     final browsers = argResults!.rest;
+    if (argResults!['with-deps'] == true) {
+      await installDependencies(dependencyGroupsFor(browsers));
+    }
 
     if (browsers.isEmpty) {
       await registry.installAll(onProgress: _progressPrinter());
@@ -67,6 +79,34 @@ class InstallCommand extends Command<void> {
         stdout.writeln('$browser: $percent%');
       }
     };
+  }
+}
+
+/// `install-deps`: the system packages of the browsers, with `apt-get` on
+/// Linux, as `npx playwright install-deps` does. Runs `sudo` when not root.
+class InstallDepsCommand extends Command<void> {
+  @override
+  String get name => 'install-deps';
+
+  @override
+  String get description =>
+      'Install the system packages the browsers need (Linux, with apt-get)';
+
+  @override
+  String get invocation => '${runner!.executableName} install-deps '
+      '[chromium] [firefox] [webkit]';
+
+  InstallDepsCommand() {
+    argParser.addFlag('dry-run',
+        negatable: false,
+        help: 'Only list the missing packages; exits with 1 when any is');
+  }
+
+  @override
+  Future<void> run() async {
+    final ok = await installDependencies(dependencyGroupsFor(argResults!.rest),
+        dryRun: argResults!['dry-run'] == true);
+    if (!ok) exit(1);
   }
 }
 

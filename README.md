@@ -69,6 +69,13 @@ dart run playwright install chromium firefox webkit
 `ffmpeg`, which video recording needs; `dart run playwright install ffmpeg`
 adds it on its own.
 
+On Linux the browsers also need system libraries and fonts.
+`dart run playwright install-deps` installs them with `apt-get` (through
+`sudo` when not root), on the distributions upstream supports: Ubuntu 22.04,
+24.04 and 26.04, and Debian 12 and 13. Name browsers to install only theirs,
+pass `--dry-run` to list what is missing without installing anything, or
+use `dart run playwright install --with-deps` to do both steps at once.
+
 List installed browsers:
 
 ```bash

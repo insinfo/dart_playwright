@@ -951,8 +951,13 @@ class LocatorImpl extends Locator {
   /// the first line's subject (the locator by default). With
   /// [noAutoWaiting] the first unsuccessful attempt fails the call with the
   /// reason it would have retried for, as upstream's `noAutoWaiting`.
+  ///
+  /// [reportedTimeout] is the timeout the error names, when [timeout] is only
+  /// what is left of a longer one (a pointer action that retries).
   Future<T> _poll<T>(Duration timeout, Future<T> Function() attempt,
-          {String? waitingFor, bool noAutoWaiting = false}) =>
+          {String? waitingFor,
+          bool noAutoWaiting = false,
+          Duration? reportedTimeout}) =>
       runWithCallLog(() async {
         final description = waitingFor ?? _logDescription;
         if (description != null) logToCall('waiting for $description');
@@ -1016,10 +1021,11 @@ class LocatorImpl extends Locator {
           }
           if (!DateTime.now().isBefore(deadline)) {
             // Upstream's shape: the timeout, then the call log.
+            final reported = reportedTimeout ?? timeout;
             throw PlaywrightTimeoutException(
-                'Timeout ${timeout.inMilliseconds}ms exceeded.'
+                'Timeout ${reported.inMilliseconds}ms exceeded.'
                 '${formatCurrentCallLog()}',
-                timeout: timeout);
+                timeout: reported);
           }
           await Future<void>.delayed(const Duration(milliseconds: 50));
         }
@@ -1205,7 +1211,8 @@ class LocatorImpl extends Locator {
       String? action,
       bool trial = false,
       bool preChecks = true,
-      _Attempts? attempts}) {
+      _Attempts? attempts,
+      Duration? reportedTimeout}) {
     final counter = attempts ?? _Attempts();
     final hooks = currentActionTestHooks;
     final noAutoWaiting = hooks?.noAutoWaiting ?? false;
@@ -1225,8 +1232,9 @@ class LocatorImpl extends Locator {
       if (!force) logToCall('  waiting for element to be $waitingFor');
     }
 
-    return _poll(timeout ?? _defaultTimeout, noAutoWaiting: noAutoWaiting,
-        () async {
+    return _poll(timeout ?? _defaultTimeout,
+        noAutoWaiting: noAutoWaiting,
+        reportedTimeout: reportedTimeout, () async {
       if (!force && preChecks && !noAutoWaiting) await _actionPreChecks();
       final resolved = await _resolveFrames(strict);
       var parts = resolved.parts;
@@ -1335,7 +1343,8 @@ class LocatorImpl extends Locator {
           position: position,
           action: action,
           trial: trial,
-          attempts: attempts);
+          attempts: attempts,
+          reportedTimeout: total);
       final missed = await _performPointerAction(
           action, () => input(target.frame, target.resolver, !force),
           modifiers: modifiers, trial: trial);

@@ -2,6 +2,12 @@
 
 ## 0.2.1
 
+- `dart run playwright install-deps [browsers]` installs the system packages
+  the browsers need on Linux with `apt-get`, as `npx playwright install-deps`
+  does, so Linux no longer needs Node.js for it. `--dry-run` lists what is
+  missing, and `install --with-deps` downloads the browsers and installs
+  their packages in one step. Ubuntu 22.04, 24.04 and 26.04, Debian 12 and
+  13; other Linuxes get the Ubuntu 24.04 list, as upstream.
 - `click`, `dblclick`, `hover`, `tap`, `check` and `uncheck` check that the
   input lands on the element while it happens, as upstream's hit target
   interceptor does. The check before moving the mouse was already there; it
