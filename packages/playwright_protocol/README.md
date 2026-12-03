@@ -15,7 +15,8 @@ agree on a handful of types without depending on each other.
   protocols share, including the WebKit `pageProxyId` and the flattened CDP
   `sessionId`.
 - **Errors** — `PlaywrightException` and the taxonomy under it:
-  `TimeoutException`, `TargetClosedException`, `ProtocolException`,
+  `PlaywrightTimeoutException` (also a `dart:async` `TimeoutException`),
+  `TargetClosedException`, `ProtocolException`,
   `NavigationException`, `AbortException`, `ActionabilityException`,
   `SelectorException`.
 - **Event emitter** — ordered listener dispatch with `once`, bridged to Dart

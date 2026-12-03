@@ -13,7 +13,7 @@ typedef WaitAbort = ({Stream<void> stream, Object Function() error});
 ///
 /// The wait ends, in whichever order comes first:
 /// - a matching value, which is returned;
-/// - [timeout] elapsing, with a [TimeoutException] worded like upstream's;
+/// - [timeout] elapsing, with a [PlaywrightTimeoutException] worded like upstream's;
 /// - any stream in [abortOn] producing a value, with its error;
 /// - [source] closing without a match, with a [TargetClosedException] — that
 ///   is how a page or context closing cancels every wait attached to it.
@@ -53,7 +53,7 @@ Future<T> waitForStreamEvent<T>(
   if (timeout != null) {
     timer = Timer(
         timeout,
-        () => fail(TimeoutException(
+        () => fail(PlaywrightTimeoutException(
             'Timeout ${timeout.inMilliseconds}ms exceeded while waiting for event "$eventName"',
             timeout: timeout)));
   }

@@ -55,4 +55,9 @@ export 'package:playwright_protocol/playwright_protocol.dart'
         LoadState,
         WaitUntil,
         PlaywrightException,
-        TimeoutException;
+        PlaywrightTimeoutException;
+
+// `dart:async`'s own class, which every Playwright timeout implements: the
+// name no longer clashes with `dart:async`, and `on TimeoutException` still
+// catches the timeouts of this library.
+export 'dart:async' show TimeoutException;

@@ -439,7 +439,7 @@ void main() {
           } catch (e) {
             error = e;
           }
-          expect(error, isNot(isA<TimeoutException>()),
+          expect(error, isNot(isA<PlaywrightTimeoutException>()),
               reason: 'video.path() ficou pendurado depois do crash');
           if (path != null) expect(File(path).existsSync(), isTrue);
 

@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.2.0
+
+### Breaking: `TimeoutException` is `dart:async`'s
+
+Importing `package:playwright/playwright.dart` and `dart:async` together no
+longer clashes on `TimeoutException`, so `hide TimeoutException` is not needed
+any more.
+
+- Playwright's timeout error is now `PlaywrightTimeoutException`. It is still
+  a `PlaywrightException`, and it also implements the `TimeoutException` of
+  `dart:async`.
+- The name `TimeoutException` exported by this library is now `dart:async`'s
+  own class. `on TimeoutException catch (e)` keeps catching every Playwright
+  timeout, and now also catches a `Future.timeout` that ran out.
+- What breaks: through the `TimeoutException` type, `message` is a
+  `String?` and the timeout is `duration`, as in `dart:async`. Code that read
+  `e.timeout`, used `e.message` as a non-null `String`, or built
+  `TimeoutException(message, timeout: ...)` should switch to
+  `PlaywrightTimeoutException`, which keeps `timeout` and a non-null
+  `message`.
+- A `try` that catches `TimeoutException` before `PlaywrightException` now
+  takes the Playwright timeouts in the first clause; put the Playwright
+  clause first to keep them apart.
+
 ## 0.1.2
 
 - `Keyboard`, `Mouse` and `Touchscreen`, the types of `page.keyboard`,

@@ -146,13 +146,13 @@ void main() {
       final error = await errorOf(page()
           .waitForFunction('false', timeout: const Duration(milliseconds: 10)));
       expect('$error', contains('Timeout 10ms exceeded'));
-      expect(error, isA<TimeoutException>());
+      expect(error, isA<PlaywrightTimeoutException>());
     });
 
     test('should respect default timeout', () async {
       page().setDefaultTimeout(const Duration(milliseconds: 1));
       final error = await errorOf(page().waitForFunction('false'));
-      expect(error, isA<TimeoutException>());
+      expect(error, isA<PlaywrightTimeoutException>());
       expect('$error', contains('Timeout 1ms exceeded'));
     });
 

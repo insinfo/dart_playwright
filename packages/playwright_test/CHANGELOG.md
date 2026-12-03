@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.0
+
+- Requires `playwright` 0.2.0, which this package re-exports: its
+  `TimeoutException` is now `dart:async`'s, and Playwright's timeout error is
+  `PlaywrightTimeoutException`. See the `playwright` 0.2.0 changelog.
+
 ## 0.1.0
 
 First release on pub.dev.

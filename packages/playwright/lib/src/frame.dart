@@ -11,7 +11,7 @@ import 'package:playwright_core/src/server/selectors.dart';
 import 'package:playwright_isomorphic/playwright_isomorphic.dart'
     show constructURLBasedOnBaseURL;
 import 'package:playwright_protocol/playwright_protocol.dart'
-    show PlaywrightException, TimeoutException;
+    show PlaywrightException, PlaywrightTimeoutException;
 
 import 'element_handle.dart';
 import 'js_handle.dart';
@@ -633,6 +633,10 @@ class FrameImpl extends Frame {
         try {
           if (deadline == null) return await attempt;
           return await attempt.timeout(deadline.difference(DateTime.now()));
+        } on PlaywrightTimeoutException {
+          // The poll's own error, not the deadline above: a Playwright
+          // timeout is a dart:async one too.
+          rethrow;
         } on async.TimeoutException {
           attempt.ignore();
           // Stop the poller before reporting, so that it has no side effects
@@ -642,7 +646,7 @@ class FrameImpl extends Frame {
                   '?.get(${jsonEncode(key)})?.abort()')
               .timeout(const Duration(seconds: 5))
               .catchError((Object _) => null);
-          throw TimeoutException(
+          throw PlaywrightTimeoutException(
               'Timeout ${effective.inMilliseconds}ms exceeded while waiting '
               'for function',
               timeout: effective);

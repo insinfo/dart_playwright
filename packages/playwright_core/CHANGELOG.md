@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.3
+
+- Throws `PlaywrightTimeoutException` (`playwright_protocol` 0.1.1), which is
+  also a `TimeoutException` of `dart:async`.
+
 ## 0.1.2
 
 - The browser's own `/favicon.ico` request, and any redirect it follows, no

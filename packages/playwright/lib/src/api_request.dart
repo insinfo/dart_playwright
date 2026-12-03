@@ -5,7 +5,7 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:playwright_protocol/playwright_protocol.dart'
-    show PlaywrightException, TargetClosedException, TimeoutException;
+    show PlaywrightException, TargetClosedException, PlaywrightTimeoutException;
 
 import 'browser_context.dart';
 import 'browser_type.dart' show ProxySettings;
@@ -531,7 +531,7 @@ class APIRequestContextImpl implements APIRequestContext {
         response = effectiveTimeout == Duration.zero
             ? await sending
             : await sending.timeout(effectiveTimeout,
-                onTimeout: () => throw TimeoutException(
+                onTimeout: () => throw PlaywrightTimeoutException(
                     'Request timed out after '
                     '${effectiveTimeout.inMilliseconds}ms',
                     timeout: effectiveTimeout));

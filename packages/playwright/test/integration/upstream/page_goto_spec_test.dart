@@ -381,7 +381,7 @@ void main() {
           timeout: const Duration(milliseconds: 1)));
       expect('$error', contains('Timeout 1ms exceeded.'));
       expect('$error', contains('${t.server.PREFIX}/empty.html'));
-      expect(error, isA<TimeoutException>());
+      expect(error, isA<PlaywrightTimeoutException>());
     });
     test('should fail when exceeding default maximum navigation timeout',
         () async {
@@ -393,7 +393,7 @@ void main() {
       final error = await errorOf(page().goto('${t.server.PREFIX}/empty.html'));
       expect('$error', contains('Timeout 1ms exceeded.'));
       expect('$error', contains('${t.server.PREFIX}/empty.html'));
-      expect(error, isA<TimeoutException>());
+      expect(error, isA<PlaywrightTimeoutException>());
     });
     test('should fail when exceeding browser context navigation timeout',
         () async {
@@ -404,7 +404,7 @@ void main() {
       final error = await errorOf(page().goto('${t.server.PREFIX}/empty.html'));
       expect('$error', contains('Timeout 2ms exceeded.'));
       expect('$error', contains('${t.server.PREFIX}/empty.html'));
-      expect(error, isA<TimeoutException>());
+      expect(error, isA<PlaywrightTimeoutException>());
     });
     test('should fail when exceeding default maximum timeout', () async {
       t.server.setRoute('/empty.html', (req, res) => Completer<void>().future);
@@ -414,7 +414,7 @@ void main() {
       final error = await errorOf(page().goto('${t.server.PREFIX}/empty.html'));
       expect('$error', contains('Timeout 1ms exceeded.'));
       expect('$error', contains('${t.server.PREFIX}/empty.html'));
-      expect(error, isA<TimeoutException>());
+      expect(error, isA<PlaywrightTimeoutException>());
     });
     test('should fail when exceeding browser context timeout', () async {
       t.server.setRoute('/empty.html', (req, res) => Completer<void>().future);
@@ -423,7 +423,7 @@ void main() {
       final error = await errorOf(page().goto('${t.server.PREFIX}/empty.html'));
       expect('$error', contains('Timeout 2ms exceeded.'));
       expect('$error', contains('${t.server.PREFIX}/empty.html'));
-      expect(error, isA<TimeoutException>());
+      expect(error, isA<PlaywrightTimeoutException>());
     });
     test('should prioritize default navigation timeout over default timeout',
         () async {
@@ -433,7 +433,7 @@ void main() {
       final error = await errorOf(page().goto('${t.server.PREFIX}/empty.html'));
       expect('$error', contains('Timeout 1ms exceeded.'));
       expect('$error', contains('${t.server.PREFIX}/empty.html'));
-      expect(error, isA<TimeoutException>());
+      expect(error, isA<PlaywrightTimeoutException>());
     });
 
     test('should disable timeout when its set to 0', () async {

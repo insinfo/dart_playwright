@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.1
+
+- Accepts `playwright` 0.2.0.
+
 ## 0.1.0
 
 First release: the trace model of the Playwright trace viewer, in pure Dart,

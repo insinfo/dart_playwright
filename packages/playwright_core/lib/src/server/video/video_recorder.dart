@@ -281,7 +281,7 @@ class VideoRecorder {
     int exitCode;
     try {
       exitCode = await _process.exitCode.timeout(_closeTimeout);
-    } on TimeoutException {
+    } on PlaywrightTimeoutException {
       _process.kill(ProcessSignal.sigkill);
       await _process.exitCode;
       throw PlaywrightException(

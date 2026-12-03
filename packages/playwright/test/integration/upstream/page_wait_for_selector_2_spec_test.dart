@@ -155,7 +155,7 @@ void main() {
           timeout: const Duration(seconds: 3),
           state: WaitForSelectorState.attached));
       expect('$error', contains('Timeout 3000ms exceeded'));
-      expect(error, isA<TimeoutException>());
+      expect(error, isA<PlaywrightTimeoutException>());
     });
 
     test(
@@ -248,7 +248,7 @@ void main() {
           state: WaitForSelectorState.attached,
           timeout: const Duration(seconds: 3)));
       expect('$error', contains('Timeout 3000ms exceeded'));
-      expect(error, isA<TimeoutException>());
+      expect(error, isA<PlaywrightTimeoutException>());
     });
 
     test('should run in specified frame xpath', () async {

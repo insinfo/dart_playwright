@@ -13,8 +13,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:path/path.dart' as p;
-import 'package:playwright/playwright.dart' hide TimeoutException;
-import 'package:playwright/playwright.dart' as pw show TimeoutException;
+import 'package:playwright/playwright.dart';
 
 import 'assertions.dart' show AssertionFailure;
 import 'comparators.dart';
@@ -483,11 +482,11 @@ Future<_ExpectScreenshotResult> _expectScreenshot({
       previous = actual;
       try {
         actual = await rafrafScreenshot(wait, remaining);
-      } on TimeoutException {
-        rethrow;
-      } on pw.TimeoutException catch (error) {
+      } on PlaywrightTimeoutException catch (error) {
         // The screenshot had what was left of the timeout: it ran out.
         throw TimeoutException('$error');
+      } on TimeoutException {
+        rethrow;
       } catch (error) {
         if (page.isClosed()) rethrow;
         log.add('failed to take screenshot - $error');

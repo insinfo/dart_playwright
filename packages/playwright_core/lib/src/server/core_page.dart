@@ -1512,7 +1512,7 @@ Future<dynamic> pollForTruthy(
         value != null && value != false && value != 0 && value != '';
     if (isTruthy) return value;
     if (deadline != null && DateTime.now().isAfter(deadline)) {
-      throw TimeoutException(
+      throw PlaywrightTimeoutException(
           'Timeout ${effectiveTimeout.inMilliseconds}ms exceeded while '
           'waiting for function',
           timeout: effectiveTimeout);

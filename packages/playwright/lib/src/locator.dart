@@ -2,7 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:playwright_protocol/playwright_protocol.dart'
-    show PlaywrightException, TimeoutException;
+    show PlaywrightException, PlaywrightTimeoutException;
 import 'package:playwright_core/src/accessibility.dart';
 import 'package:playwright_core/src/server/core_js_handle.dart';
 import 'package:playwright_core/src/server/core_element_handle.dart';
@@ -1016,7 +1016,7 @@ class LocatorImpl extends Locator {
           }
           if (!DateTime.now().isBefore(deadline)) {
             // Upstream's shape: the timeout, then the call log.
-            throw TimeoutException(
+            throw PlaywrightTimeoutException(
                 'Timeout ${timeout.inMilliseconds}ms exceeded.'
                 '${formatCurrentCallLog()}',
                 timeout: timeout);

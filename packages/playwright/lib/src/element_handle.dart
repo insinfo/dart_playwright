@@ -3,7 +3,7 @@ import 'dart:convert';
 import 'package:playwright_core/src/server/core_element_handle.dart';
 import 'package:playwright_core/src/server/selectors.dart';
 import 'package:playwright_protocol/playwright_protocol.dart'
-    show PlaywrightException, TimeoutException;
+    show PlaywrightException, PlaywrightTimeoutException;
 
 import 'frame.dart';
 import 'js_handle.dart';
@@ -361,7 +361,7 @@ class ElementHandleImpl extends JSHandleImpl implements ElementHandle {
         throw ElementNotAttachedError();
       }
       if (!DateTime.now().isBefore(deadline)) {
-        throw TimeoutException(
+        throw PlaywrightTimeoutException(
             'Timeout ${effective.inMilliseconds}ms exceeded waiting for '
             'element to be $state',
             timeout: effective);

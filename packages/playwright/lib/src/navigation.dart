@@ -23,13 +23,6 @@ Future<T> withNavigationErrors<T>(Future<T> Function() body,
     {String? url, String? what}) async {
   try {
     return await body();
-  } on dart_async.TimeoutException catch (error) {
-    // The lifecycle wait times out with the bare dart:async error;
-    // upstream's message names the timeout and the URL.
-    final ms = error.duration?.inMilliseconds;
-    throw TimeoutException(
-        'Timeout ${ms}ms exceeded.${what == null ? '' : '\n  $what'}',
-        timeout: error.duration);
   } on PlaywrightException catch (error) {
     // The engine reports the URL it was handed, already encoded; upstream
     // names the one the caller wrote.
@@ -37,10 +30,18 @@ Future<T> withNavigationErrors<T>(Future<T> Function() body,
       rethrow;
     }
     final message = '${error.message}\n  $what';
-    if (error is TimeoutException) {
-      throw TimeoutException(message, timeout: error.timeout);
+    if (error is PlaywrightTimeoutException) {
+      throw PlaywrightTimeoutException(message, timeout: error.timeout);
     }
     if (error is TargetClosedException) throw TargetClosedException(message);
     throw PlaywrightException(message);
+  } on dart_async.TimeoutException catch (error) {
+    // The lifecycle wait times out with the bare dart:async error;
+    // upstream's message names the timeout and the URL. Checked after
+    // PlaywrightException: a Playwright timeout is a dart:async one too.
+    final ms = error.duration?.inMilliseconds;
+    throw PlaywrightTimeoutException(
+        'Timeout ${ms}ms exceeded.${what == null ? '' : '\n  $what'}',
+        timeout: error.duration);
   }
 }

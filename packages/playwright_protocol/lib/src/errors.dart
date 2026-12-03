@@ -1,3 +1,5 @@
+import 'dart:async' as async;
+
 /// Base exception for all Playwright errors.
 class PlaywrightException implements Exception {
   final String message;
@@ -26,15 +28,31 @@ class ProtocolException extends PlaywrightException {
 }
 
 /// Exception thrown when an operation times out.
-class TimeoutException extends PlaywrightException {
+///
+/// It is also a `TimeoutException` of `dart:async`: `on TimeoutException`
+/// catches it with either name in scope, and the `playwright` library
+/// exports `dart:async`'s class under that name, so importing both no longer
+/// clashes. [duration] is that interface's name for [timeout].
+class PlaywrightTimeoutException extends PlaywrightException
+    implements async.TimeoutException {
   final Duration? timeout;
 
-  TimeoutException(super.message, {this.timeout, super.stack});
+  PlaywrightTimeoutException(super.message, {this.timeout, super.stack});
+
+  @override
+  Duration? get duration => timeout;
 
   @override
   String toString() =>
       'TimeoutException: $message${timeout != null ? ' (after $timeout)' : ''}';
 }
+
+/// The name [PlaywrightTimeoutException] had up to 0.1.0. Inside this package
+/// it still names the same class; `package:playwright` exports
+/// `dart:async`'s `TimeoutException` in its place.
+@Deprecated('Use PlaywrightTimeoutException, or the TimeoutException of '
+    'dart:async, which it implements.')
+typedef TimeoutException = PlaywrightTimeoutException;
 
 /// Exception thrown when a navigation fails.
 class NavigationException extends PlaywrightException {

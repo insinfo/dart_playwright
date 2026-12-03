@@ -81,7 +81,7 @@ class CoreWorker extends EventEmitter {
     final future = _contextCompleter.future;
     if (timeout == null) return future;
     return future.timeout(timeout,
-        onTimeout: () => throw TimeoutException(
+        onTimeout: () => throw PlaywrightTimeoutException(
             'Timeout ${timeout.inMilliseconds}ms exceeded while waiting for '
             'the worker execution context',
             timeout: timeout));

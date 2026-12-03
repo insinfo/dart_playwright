@@ -26,7 +26,7 @@ const int kTraceVersion = 9;
 
 /// Version of this port, reported in the trace metadata and as the `creator`
 /// of a recorded HAR.
-const String kPlaywrightDartVersion = '0.1.2';
+const String kPlaywrightDartVersion = '0.2.0';
 
 /// A monotonic clock shared by every trace event, in milliseconds.
 ///

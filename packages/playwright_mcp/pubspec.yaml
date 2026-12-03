@@ -2,7 +2,7 @@ name: playwright_mcp
 description: >-
   A Model Context Protocol server that drives Chromium, Firefox or WebKit
   through the Dart port of Playwright, over stdio.
-version: 0.1.0
+version: 0.1.1
 repository: https://github.com/insinfo/dart_playwright
 issue_tracker: https://github.com/insinfo/dart_playwright/issues
 
@@ -22,7 +22,7 @@ executables:
   playwright_mcp:
 
 dependencies:
-  playwright: ^0.1.0
+  playwright: ^0.2.0
 
 dev_dependencies:
   async: ^2.11.0

@@ -247,7 +247,7 @@ void main() {
           await page.goto(server.url('/popup'));
           expect(
             () => page.waitForPopup(timeout: const Duration(milliseconds: 300)),
-            throwsA(isA<TimeoutException>()),
+            throwsA(isA<PlaywrightTimeoutException>()),
           );
         });
 

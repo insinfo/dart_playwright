@@ -60,7 +60,7 @@ void main() {
       final error = await errorOf(page().setContent(
           '<img src="${t.server.PREFIX}$imgPath"></img>',
           timeout: const Duration(milliseconds: 1)));
-      expect(error, isA<TimeoutException>());
+      expect(error, isA<PlaywrightTimeoutException>());
     });
 
     test('should respect default navigation timeout', () async {
@@ -70,7 +70,7 @@ void main() {
       final error = await errorOf(
           page().setContent('<img src="${t.server.PREFIX}$imgPath"></img>'));
       expect('$error', contains('Timeout 1ms exceeded'));
-      expect(error, isA<TimeoutException>());
+      expect(error, isA<PlaywrightTimeoutException>());
     });
 
     test('should await resources to load', () async {

@@ -290,7 +290,7 @@ void main() {
                   .frameLocator('#nao-existe')
                   .locator('#x')
                   .textContent(timeout: const Duration(seconds: 1)),
-              throwsA(isA<TimeoutException>()));
+              throwsA(isA<PlaywrightTimeoutException>()));
         });
 
         // --------------------------------------------------------- getBy*
@@ -473,14 +473,14 @@ void main() {
               page
                   .locator('#nao-existe')
                   .click(timeout: const Duration(milliseconds: 300)),
-              throwsA(isA<TimeoutException>()));
+              throwsA(isA<PlaywrightTimeoutException>()));
 
           // O botao desabilitado nunca fica actionable...
           await expectLater(
               page
                   .locator('#disabledBtn')
                   .click(timeout: const Duration(milliseconds: 500)),
-              throwsA(isA<TimeoutException>()));
+              throwsA(isA<PlaywrightTimeoutException>()));
           // ...mas force pula as verificacoes de actionability.
           await page
               .locator('#disabledBtn')
@@ -665,7 +665,7 @@ void main() {
             page
                 .locator('#target')
                 .click(timeout: const Duration(milliseconds: 800)),
-            throwsA(isA<TimeoutException>()),
+            throwsA(isA<PlaywrightTimeoutException>()),
           );
           expect(await page.evaluate('() => window.__hit'), isFalse);
         });

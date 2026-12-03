@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.1
+
+- `PlaywrightTimeoutException`, the timeout error, implements the
+  `TimeoutException` of `dart:async` (its `duration` is the `timeout`). The
+  old name `TimeoutException` stays as a deprecated alias of it.
+
 ## 0.1.0
 
 First release, extracted as the shared bottom layer under `playwright`.

@@ -367,11 +367,11 @@ void main() {
           await page.setContent('<p>x</p>');
           page.setDefaultTimeout(const Duration(milliseconds: 300));
           final watch = Stopwatch()..start();
-          await expectLater(
-              page.click('#nao-existe'), throwsA(isA<TimeoutException>()));
+          await expectLater(page.click('#nao-existe'),
+              throwsA(isA<PlaywrightTimeoutException>()));
           expect(watch.elapsed, lessThan(const Duration(seconds: 10)));
           await expectLater(page.locator('#nao-existe').textContent(),
-              throwsA(isA<TimeoutException>()));
+              throwsA(isA<PlaywrightTimeoutException>()));
 
           page.setDefaultNavigationTimeout(const Duration(milliseconds: 300));
           await expectLater(

@@ -4,7 +4,7 @@ description: >-
   versioned trace format, the modernizer that brings old traces up to the
   current one, the action tree, and the snapshot renderer. No UI, no dart:io
   in the core, so it compiles to the web with dart2js.
-version: 0.1.0
+version: 0.1.1
 repository: https://github.com/insinfo/dart_playwright
 issue_tracker: https://github.com/insinfo/dart_playwright/issues
 
@@ -30,4 +30,4 @@ dev_dependencies:
   # Only the end-to-end test uses this: it records a trace with this port and
   # reads it back with this model. The library does not depend on the viewer,
   # so there is no cycle.
-  playwright: ^0.1.0
+  playwright: ^0.2.0
