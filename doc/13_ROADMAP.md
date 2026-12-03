@@ -25,44 +25,6 @@ Regra de publicação: só publicar no pub.dev depois que o CI do GitHub
 
 ## Próxima versão (0.1.3)
 
-### WebKit não baixa no macOS 14
-
-**Sintoma:** `dart run playwright install webkit` falha no macOS 14. O CDN não
-tem `webkit-mac-14` para a revisão atual (r2364), nem tinha para a anterior
-(r2333).
-
-**Como o upstream resolve:** o `browsers.json` dele fixa uma revisão mais
-antiga só para o macOS 14:
-
-```json
-"revisionOverrides": {
-  "mac14": "2251",
-  "mac14-arm64": "2251"
-}
-```
-
-**O que falta no port:**
-
-- O `BrowserDescriptor` já lê `revisionOverrides` e tem `effectiveRevision`
-  ([browser_descriptor.dart](../packages/playwright_core/lib/src/registry/browser_descriptor.dart)),
-  mas o registry passa a plataforma no formato `mac-arm64`/`mac-x64`. A chave
-  do upstream inclui a versão do sistema (`mac14`, `mac14-arm64`), então a
-  sobreposição nunca casa.
-- O `browsers.json` embutido no `playwright_core` precisa trazer a entrada
-  `revisionOverrides` do WebKit, como o do upstream.
-- O nome do zip do macOS já é escolhido pela versão do sistema
-  (`webkitMacBuild` em
-  [registry.dart](../packages/playwright_core/lib/src/registry/registry.dart)),
-  e a pasta de instalação (`webkit-<revisão>`) passa a usar a revisão
-  sobreposta.
-
-**Pronto quando:**
-
-- No macOS 14 o install baixa `webkit-mac-14` da r2251.
-- Um teste de unidade do registry cobre a escolha da revisão por versão do
-  macOS (14 fica na 2251; 15 e 26 ficam na revisão principal), sem rede.
-- O ideal é confirmar numa máquina ou VM com macOS 14; o CI usa macOS 15.
-
 ## Diferenças de comportamento em relação ao upstream
 
 - **Viewport padrão:** o `newContext()` do port não tem viewport padrão. O do

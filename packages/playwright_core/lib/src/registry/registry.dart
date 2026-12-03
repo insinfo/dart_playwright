@@ -103,10 +103,14 @@ class BrowserRegistry {
     final pathSegments = _executablePaths[browserName]?[platform];
     if (pathSegments == null) return null;
 
-    final browserDir =
-        _browserDirectory(browserName, descriptor.effectiveRevision(platform));
+    final browserDir = _browserDirectory(browserName, _revisionOf(descriptor));
     return path.joinAll([browserDir, ...pathSegments]);
   }
+
+  /// The revision of [descriptor] this machine installs: the WebKit of
+  /// macOS 14 stays on an older one, which the CDN still has a build of.
+  String _revisionOf(BrowserDescriptor descriptor) =>
+      descriptor.effectiveRevision(HostPlatform.detectDetailed());
 
   String _browserDirectory(String browserName, String revision) {
     return path.join(_cacheDir, '$browserName-$revision');
@@ -128,13 +132,12 @@ class BrowserRegistry {
       downloadPath = linuxDownloadPath(
           browserName, HostPlatform.linuxBuild(), platform == 'linux-arm64');
     }
+    if (browserName == 'webkit' && platform.startsWith('mac-')) {
+      return macWebKitDownloadPath(_revisionOf(descriptor),
+          HostPlatform.macMajorVersion(), platform == 'mac-arm64');
+    }
     if (downloadPath != null) {
-      if (browserName == 'webkit' && platform.startsWith('mac-')) {
-        downloadPath = downloadPath.replaceFirst('webkit-mac-15',
-            'webkit-mac-${webkitMacBuild(HostPlatform.macMajorVersion())}');
-      }
-      return downloadPath.replaceFirst(
-          '%s', descriptor.effectiveRevision(platform));
+      return downloadPath.replaceFirst('%s', _revisionOf(descriptor));
     }
     // Chromium e o headless shell vem do Chrome for Testing (CfT).
     final suffix = _cftSuffixes[browserName]?[platform];
@@ -157,7 +160,7 @@ class BrowserRegistry {
     }
 
     final platform = HostPlatform.detect();
-    final revision = descriptor.effectiveRevision(platform);
+    final revision = _revisionOf(descriptor);
     final url = downloadUrl(browserName);
 
     if (url == null) {
@@ -255,10 +258,9 @@ const _downloadPaths = <String, Map<String, String?>>{
     'mac-x64': 'builds/firefox/%s/firefox-mac.zip',
     'mac-arm64': 'builds/firefox/%s/firefox-mac-arm64.zip',
   },
+  // The macOS builds depend on the system version: `macWebKitDownloadPath`.
   'webkit': {
     'win-x64': 'builds/webkit/%s/webkit-win64.zip',
-    'mac-x64': 'builds/webkit/%s/webkit-mac-15.zip',
-    'mac-arm64': 'builds/webkit/%s/webkit-mac-15-arm64.zip',
   },
   'ffmpeg': {
     'win-x64': 'builds/ffmpeg/%s/ffmpeg-win64.zip',
@@ -315,6 +317,11 @@ const _cftSuffixes = <String, Map<String, String>>{
     'linux-arm64': 'linux-arm64/chrome-headless-shell-linux-arm64.zip',
   },
 };
+
+/// Caminho do zip do WebKit do macOS [macMajor], na revisao [revision].
+String macWebKitDownloadPath(String revision, int macMajor, bool arm64) =>
+    'builds/webkit/$revision/webkit-mac-${webkitMacBuild(macMajor)}'
+    '${arm64 ? '-arm64' : ''}.zip';
 
 /// O WebKit do macOS e compilado por versao do sistema: 14, 15 e 26. Uma
 /// versao mais nova que a ultima conhecida usa a ultima, como o upstream faz

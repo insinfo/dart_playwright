@@ -34,6 +34,10 @@ const browsersJsonString = '''
       "name": "webkit",
       "revision": "2364",
       "installByDefault": true,
+      "revisionOverrides": {
+        "mac14": "2251",
+        "mac14-arm64": "2251"
+      },
       "browserVersion": "26.6",
       "title": "WebKit"
     },

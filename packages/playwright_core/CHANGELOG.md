@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.4
+
+- `install webkit` works on macOS 14: the CDN has no build of the current
+  WebKit for it, and macOS 14 now gets r2251, as upstream's
+  `revisionOverrides` (`mac14`, `mac14-arm64`) does. The override keys use
+  upstream's host platform names, which the registry did not pass before.
+
 ## 0.1.3
 
 - Throws `PlaywrightTimeoutException` (`playwright_protocol` 0.1.1), which is

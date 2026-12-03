@@ -28,8 +28,10 @@ class BrowserDescriptor {
     );
   }
 
-  /// Get the effective revision for a specific platform.
-  String effectiveRevision(String platform) {
-    return revisionOverrides?[platform] ?? revision;
+  /// The revision to install on [hostPlatform], in upstream's notation
+  /// (`HostPlatform.detectDetailed`: `mac14-arm64`, `ubuntu24.04-x64`...),
+  /// which is what the keys of `revisionOverrides` use.
+  String effectiveRevision(String hostPlatform) {
+    return revisionOverrides?[hostPlatform] ?? revision;
   }
 }
