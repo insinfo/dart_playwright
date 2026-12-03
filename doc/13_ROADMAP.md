@@ -1,13 +1,20 @@
 # Roadmap
 
-Última atualização: 2026-12-03, depois da publicação da 0.1.2 de
-`playwright_core` (`playwright` está na 0.1.1; os outros seis pacotes, na
-0.1.0).
+Última atualização: 2026-12-03. Versões no pub.dev: `playwright` e
+`playwright_test` 0.2.0; `playwright_core` 0.1.3; `playwright_protocol`,
+`playwright_mcp` e `playwright_trace_viewer` 0.1.1; `playwright_isomorphic` e
+`playwright_trace_viewer_ui` 0.1.0.
 
-A 0.1.2 do `playwright_core` resolveu o teste intermitente do Firefox no COOP
-depois de redirecionamento: a terceira requisição era o `favicon.ico` que o
-Firefox pede mesmo headless. O port agora esconde e aborta o favicon como o
-upstream (`frames.ts#requestStarted`).
+O que saiu em 2026-12-03:
+
+- `playwright_core` 0.1.2: o favicon fica fora dos eventos de rede e é
+  abortado com interceptação ligada, como no upstream
+  (`frames.ts#requestStarted`). Era a terceira requisição do teste
+  intermitente do Firefox no COOP depois de redirecionamento.
+- `playwright` 0.1.2: `Keyboard`, `Mouse` e `Touchscreen` exportados.
+- `playwright` 0.2.0 (quebra): o `TimeoutException` exportado é o do
+  `dart:async`; o erro de timeout do Playwright é `PlaywrightTimeoutException`,
+  que o implementa. Importar os dois juntos não exige mais `hide`.
 
 Este arquivo lista o que ficou em aberto e a ordem em que vale atacar. O
 detalhe da paridade com o upstream continua em
