@@ -43,6 +43,10 @@ export 'src/har_router.dart' show HarRouter;
 export 'src/tracing.dart';
 export 'src/video.dart';
 export 'src/web_storage.dart' show WebStorage;
+// The types behind `page.keyboard`, `page.mouse` and `page.touchscreen`, so
+// that a helper can take one as a parameter.
+export 'package:playwright_core/src/server/keyboard.dart' show Keyboard;
+export 'package:playwright_core/src/server/mouse.dart' show Mouse, Touchscreen;
 
 // Re-export common types from protocol
 export 'package:playwright_protocol/playwright_protocol.dart'

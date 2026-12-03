@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.2
+
+- `Keyboard`, `Mouse` and `Touchscreen`, the types of `page.keyboard`,
+  `page.mouse` and `page.touchscreen`, are exported from
+  `package:playwright/playwright.dart`. A helper can now take one as a
+  parameter; before, the type had no public name.
+
 ## 0.1.1
 
 - Screenshots on one page run one at a time, as upstream's `Screenshotter`
