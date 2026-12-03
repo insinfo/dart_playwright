@@ -247,6 +247,27 @@ class CoreFrame {
   /// The document a navigation in flight will commit, if any.
   CoreDocumentInfo? get pendingDocument => _pendingDocument;
 
+  /// Completes once a navigation of this frame is in flight: at once when
+  /// one already is, otherwise when the next one starts. What
+  /// `frames.ts#raceAgainstEvaluationStallingEvents` races an evaluation
+  /// against, since an evaluation sent then may only answer after the new
+  /// document commits.
+  ///
+  /// [cancel] stops listening, for the caller that no longer cares.
+  Future<void> navigationPending({Future<void>? cancel}) {
+    if (_pendingDocument != null) return Future<void>.value();
+    final completer = Completer<void>();
+    void listener([dynamic _]) {
+      if (!completer.isCompleted) completer.complete();
+    }
+
+    _emitter.once('pendingdocument', listener);
+    cancel?.then((_) => _emitter.off('pendingdocument', listener));
+    return completer.future;
+  }
+
+  void _announcePendingDocument() => _emitter.emit('pendingdocument');
+
   void _fireNavigation(CoreNavigationEvent event) =>
       _emitter.emit('navigation', event);
 
@@ -319,6 +340,7 @@ class CoreFrame {
       }
     }
     _pendingDocument = CoreDocumentInfo(documentId, request);
+    _announcePendingDocument();
   }
 
   /// frames.ts#frameAbortedNavigation: the pending navigation failed, and
@@ -340,6 +362,7 @@ class CoreFrame {
     if (documentId == null) return;
     _navigationRequests.add(request);
     _pendingDocument = CoreDocumentInfo(documentId, request);
+    _announcePendingDocument();
   }
 
   void onRequestFinished(CoreRequest request) =>

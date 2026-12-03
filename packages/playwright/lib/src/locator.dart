@@ -1204,7 +1204,9 @@ class LocatorImpl extends Locator {
       ({double x, double y})? position,
       String? action,
       bool trial = false,
-      bool preChecks = true}) {
+      bool preChecks = true,
+      _Attempts? attempts}) {
+    final counter = attempts ?? _Attempts();
     final hooks = currentActionTestHooks;
     final noAutoWaiting = hooks?.noAutoWaiting ?? false;
     final beforeStable = action == null ? null : hooks?.beforeStable;
@@ -1216,9 +1218,8 @@ class LocatorImpl extends Locator {
     final waitingFor = states.contains('enabled')
         ? 'visible, enabled and stable'
         : 'visible and stable';
-    var attempts = 0;
     void logAttempt() {
-      logToCall(attempts++ == 0
+      logToCall(counter.count++ == 0
           ? 'attempting $action action$suffix'
           : 'retrying $action action$suffix');
       if (!force) logToCall('  waiting for element to be $waitingFor');
@@ -1274,21 +1275,93 @@ class LocatorImpl extends Locator {
   /// upstream's `ensureModifiers`, and skipping the input itself on a
   /// [trial] run (the modifiers are still pressed, which upstream documents:
   /// it lets a trial run reveal what only shows with a key held).
-  Future<void> _performPointerAction(
-      String action, Future<void> Function() input,
+  ///
+  /// Returns what [input] returns: null when the input reached the element,
+  /// or why it did not (see [CorePage.clickTarget]).
+  Future<String?> _performPointerAction(
+      String action, Future<String?> Function() input,
       {List<String>? modifiers, bool trial = false}) async {
     final keyboard = _corePage.keyboard;
     final restore =
         modifiers == null ? null : await keyboard.ensureModifiers(modifiers);
+    String? missed;
     try {
       if (!trial) {
         logToCall('  performing $action action');
-        await input();
+        missed = await input();
       }
     } finally {
       if (restore != null) await keyboard.ensureModifiers(restore);
     }
-    logToCall('  ${trial ? 'trial ' : ''}$action action done');
+    if (missed == null)
+      logToCall('  ${trial ? 'trial ' : ''}$action action done');
+    return missed;
+  }
+
+  /// dom.ts#_retryPointerAction: waits for the element to be actionable,
+  /// performs the input with the hit target interceptor on, and starts over
+  /// when the input landed on another element (a `:hover` rule moved the
+  /// target, an overlay appeared with the mouse) or the element went away.
+  /// The page got none of a missed input, so retrying is safe.
+  Future<void> _retryPointerAction(String action,
+      {required List<String> states,
+      required Future<String?> Function(
+              CoreFrame frame, String resolver, bool hitTarget)
+          input,
+      Duration? timeout,
+      bool strict = true,
+      bool force = false,
+      ({double x, double y})? position,
+      List<String>? modifiers,
+      bool trial = false}) async {
+    final total = timeout ?? _defaultTimeout;
+    final deadline = DateTime.now().add(total);
+    final attempts = _Attempts();
+    final noAutoWaiting = currentActionTestHooks?.noAutoWaiting ?? false;
+    var retries = 0;
+    while (true) {
+      final left = deadline.difference(DateTime.now());
+      final target = await _waitForActionable(
+          states: states,
+          // Zero is no timeout at all; a deadline already reached is the
+          // shortest wait that still makes one attempt.
+          timeout: total == Duration.zero
+              ? Duration.zero
+              : (left > const Duration(milliseconds: 1)
+                  ? left
+                  : const Duration(milliseconds: 1)),
+          strict: strict,
+          force: force,
+          position: position,
+          action: action,
+          trial: trial,
+          attempts: attempts);
+      final missed = await _performPointerAction(
+          action, () => input(target.frame, target.resolver, !force),
+          modifiers: modifiers, trial: trial);
+      if (missed == null) return;
+      final reason = missed == kHitTargetNotConnected
+          ? 'element is not attached to the DOM'
+          : '$missed intercepts pointer events';
+      if (noAutoWaiting && missed != kHitTargetNotConnected) {
+        throw ElementError('$reason${formatCurrentCallLog()}');
+      }
+      logToCall('  $reason');
+      if (total > Duration.zero && !DateTime.now().isBefore(deadline)) {
+        throw PlaywrightTimeoutException(
+            'Timeout ${total.inMilliseconds}ms exceeded.'
+            '${formatCurrentCallLog()}',
+            timeout: total);
+      }
+      // dom.ts#_retryAction waits a little longer after each miss.
+      const waits = [0, 20, 100, 100, 500];
+      final wait = waits[retries < waits.length ? retries : waits.length - 1];
+      retries++;
+      if (wait > 0) {
+        logToCall('  waiting ${wait}ms');
+        await Future<void>.delayed(Duration(milliseconds: wait));
+      }
+    }
   }
 
   /// The action callback handed to the injected `run`: it tells the trace
@@ -1358,24 +1431,22 @@ class LocatorImpl extends Locator {
         'button': button,
         'clickCount': clickCount
       }, () async {
-        final target = await _waitForActionable(
+        await _retryPointerAction('click',
             states: _clickStates,
             timeout: timeout,
             strict: strict,
             force: force,
             position: position,
-            action: 'click',
-            trial: trial);
-        await _performPointerAction(
-            'click',
-            () => _corePage.clickTarget(target.frame, target.resolver,
+            modifiers: modifiers,
+            trial: trial,
+            input: (frame, resolver, hitTarget) => _corePage.clickTarget(
+                frame, resolver,
                 button: button,
                 clickCount: clickCount,
                 delay: delay,
                 position: position,
-                steps: steps),
-            modifiers: modifiers,
-            trial: trial);
+                steps: steps,
+                hitTarget: hitTarget));
       });
 
   @override
@@ -1391,20 +1462,21 @@ class LocatorImpl extends Locator {
           bool force = false}) =>
       _call('dblclick', {'selector': _selector.description, 'button': button},
           () async {
-        final target = await _waitForActionable(
+        await _retryPointerAction('dblclick',
             states: _clickStates,
             timeout: timeout,
             strict: strict,
             force: force,
             position: position,
-            action: 'dblclick',
-            trial: trial);
-        await _performPointerAction(
-            'dblclick',
-            () => _corePage.dblclickTarget(target.frame, target.resolver,
-                button: button, delay: delay, position: position, steps: steps),
             modifiers: modifiers,
-            trial: trial);
+            trial: trial,
+            input: (frame, resolver, hitTarget) => _corePage.dblclickTarget(
+                frame, resolver,
+                button: button,
+                delay: delay,
+                position: position,
+                steps: steps,
+                hitTarget: hitTarget));
       });
 
   @override
@@ -1416,20 +1488,17 @@ class LocatorImpl extends Locator {
           bool strict = true,
           bool force = false}) =>
       _call('hover', {'selector': _selector.description}, () async {
-        final target = await _waitForActionable(
+        await _retryPointerAction('hover',
             states: _hoverStates,
             timeout: timeout,
             strict: strict,
             force: force,
             position: position,
-            action: 'hover',
-            trial: trial);
-        await _performPointerAction(
-            'hover',
-            () => _corePage.hoverTarget(target.frame, target.resolver,
-                position: position),
             modifiers: modifiers,
-            trial: trial);
+            trial: trial,
+            input: (frame, resolver, hitTarget) => _corePage.hoverTarget(
+                frame, resolver,
+                position: position, hitTarget: hitTarget));
       });
 
   @override
@@ -1562,20 +1631,17 @@ class LocatorImpl extends Locator {
     bool force = false,
   }) =>
       _call('tap', {'selector': _selector.description}, () async {
-        final target = await _waitForActionable(
+        await _retryPointerAction('tap',
             states: _clickStates,
             timeout: timeout,
             strict: strict,
             force: force,
             position: position,
-            action: 'tap',
-            trial: trial);
-        await _performPointerAction(
-            'tap',
-            () => _corePage.tapTarget(target.frame, target.resolver,
-                position: position),
             modifiers: modifiers,
-            trial: trial);
+            trial: trial,
+            input: (frame, resolver, hitTarget) => _corePage.tapTarget(
+                frame, resolver,
+                position: position, hitTarget: hitTarget));
       });
 
   @override
@@ -1882,6 +1948,7 @@ class LocatorImpl extends Locator {
               position: sourcePosition);
           await mouse.move(from.x, from.y);
           await mouse.down();
+          return null;
         }, trial: trial);
 
         // No locator handlers here: they would move the mouse in the middle
@@ -1901,6 +1968,7 @@ class LocatorImpl extends Locator {
               position: targetPosition);
           await mouse.move(to.x, to.y, steps: steps ?? 1);
           await mouse.up();
+          return null;
         }, trial: trial);
       });
 
@@ -2329,6 +2397,12 @@ class LocatorImpl extends Locator {
 /// [reason] is the call log line, in upstream's words; [fatal] is the error
 /// upstream's `noAutoWaiting` fails with instead of retrying, when the
 /// attempt has one.
+/// How many times an action has been attempted, shared by the waits of one
+/// pointer action so that the call log says `retrying` after a miss.
+class _Attempts {
+  int count = 0;
+}
+
 class _NotResolved implements Exception {
   final Object reason;
   final String? fatal;

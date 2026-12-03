@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.2.1
+
+- `click`, `dblclick`, `hover`, `tap`, `check` and `uncheck` check that the
+  input lands on the element while it happens, as upstream's hit target
+  interceptor does. The check before moving the mouse was already there; it
+  missed the page changing under the pointer, a `:hover` rule that moves the
+  button or a menu that opens over it, and the click went to whatever was
+  there. Now the page does not get that input, the call log says what
+  intercepted it, and the action is retried. `force: true` skips the check.
+
 ## 0.2.0
 
 ### Breaking: `TimeoutException` is `dart:async`'s

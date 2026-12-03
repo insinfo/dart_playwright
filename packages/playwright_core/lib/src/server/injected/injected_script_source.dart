@@ -781,6 +781,75 @@ function hitTargetAt(element, point) {
   return hitTargetDescription;
 }
 
+// Ports injectedScript.ts#setupHitTargetInterceptor: the check made while the
+// input happens, not before it. `receivesEvents` looks at the action point
+// before the mouse moves; moving the mouse can change the page (a `:hover`
+// rule shifts the button, a menu opens over it), and then the click lands on
+// something else. The interceptor checks the first trusted event of the
+// action and, when it hits the wrong element, cancels it and every event
+// after it, so the page never sees a click it was not meant to get. The
+// Dart side then retries the action.
+const hitTargetInterceptorEvents = {
+  hover: new Set(['mousemove']),
+  tap: new Set(['pointerdown', 'pointerup', 'touchstart', 'touchend', 'touchcancel']),
+  mouse: new Set(['mousedown', 'mouseup', 'pointerdown', 'pointerup', 'click', 'auxclick', 'dblclick', 'contextmenu']),
+};
+let hitTargetInterceptor;
+const hitTargetInterceptions = new Map();
+for (const type of new Set([
+  ...hitTargetInterceptorEvents.hover,
+  ...hitTargetInterceptorEvents.tap,
+  ...hitTargetInterceptorEvents.mouse,
+])) {
+  window.addEventListener(type, event => {
+    if (hitTargetInterceptor)
+      hitTargetInterceptor(event);
+  }, { capture: true, passive: false });
+}
+
+function setupHitTargetInterceptor(token, node, action) {
+  const element = node && retarget(node, 'button-link');
+  if (!element || !element.isConnected)
+    return 'error:notconnected';
+  const events = hitTargetInterceptorEvents[action];
+  let result;
+  const listener = event => {
+    if (!events.has(event.type))
+      return;
+    // Playwright only issues trusted events: whatever the page or an
+    // extension dispatches itself is none of our business.
+    if (!event.isTrusted)
+      return;
+    const point = (window.TouchEvent && event instanceof window.TouchEvent)
+      ? event.touches[0] : event;
+    // The first event decides; the ones after it go to the same place.
+    if (result === undefined && point)
+      result = hitTargetAt(element, { x: point.clientX, y: point.clientY }) || 'done';
+    if (result !== undefined && result !== 'done') {
+      event.preventDefault();
+      event.stopPropagation();
+      event.stopImmediatePropagation();
+    }
+  };
+  // Replaces a previous interceptor, in case two actions overlap or one did
+  // not get to clean up.
+  hitTargetInterceptor = listener;
+  hitTargetInterceptions.set(token, () => {
+    if (hitTargetInterceptor === listener)
+      hitTargetInterceptor = undefined;
+    // No event at all counts as a hit: an <iframe> on top, JavaScript
+    // disabled, or a disabled control that fires nothing.
+    return result || 'done';
+  });
+  return 'ok';
+}
+
+function stopHitTargetInterceptor(token) {
+  const stop = hitTargetInterceptions.get(token);
+  hitTargetInterceptions.delete(token);
+  return stop ? stop() : 'done';
+}
+
 // The size of the viewport the element lives in. `innerWidth` can be
 // redefined by the page, so the layout viewport of the document wins.
 function viewportSize(doc) {
@@ -1702,6 +1771,8 @@ function unmaskElements() {
 }
 
 window.__pwDart = {
+  setupHitTargetInterceptor,
+  stopHitTargetInterceptor,
   normalizeWhiteSpace,
   isElementVisible,
   getAriaRole,

@@ -325,23 +325,32 @@ abstract class CorePage extends EventEmitter {
 
   /// Clicks the element [resolverJs] resolves to inside [frame], reaching it
   /// in [steps] mouse moves (one by default).
-  Future<void> clickTarget(CoreFrame frame, String resolverJs,
+  ///
+  /// With [hitTarget], the click is checked as it happens (upstream's hit
+  /// target interceptor): the result is null when it reached the element,
+  /// [kHitTargetNotConnected] when the element was gone, or the description
+  /// of what intercepted it, in which case the page did not get the click.
+  Future<String?> clickTarget(CoreFrame frame, String resolverJs,
       {String button = 'left',
       int clickCount = 1,
       Duration? delay,
       ({double x, double y})? position,
-      int? steps});
+      int? steps,
+      bool hitTarget = false});
 
   /// Double-clicks the element [resolverJs] resolves to inside [frame].
-  Future<void> dblclickTarget(CoreFrame frame, String resolverJs,
+  /// See [clickTarget] for [hitTarget] and the result.
+  Future<String?> dblclickTarget(CoreFrame frame, String resolverJs,
       {String button = 'left',
       Duration? delay,
       ({double x, double y})? position,
-      int? steps});
+      int? steps,
+      bool hitTarget = false});
 
   /// Hovers the element [resolverJs] resolves to inside [frame].
-  Future<void> hoverTarget(CoreFrame frame, String resolverJs,
-      {({double x, double y})? position});
+  /// See [clickTarget] for [hitTarget] and the result.
+  Future<String?> hoverTarget(CoreFrame frame, String resolverJs,
+      {({double x, double y})? position, bool hitTarget = false});
 
   /// Fills the element [resolverJs] resolves to inside [frame].
   Future<void> fillTarget(CoreFrame frame, String resolverJs, String text);
@@ -357,8 +366,9 @@ abstract class CorePage extends EventEmitter {
   Touchscreen get touchscreen;
 
   /// Taps the element [resolverJs] resolves to inside [frame].
-  Future<void> tapTarget(CoreFrame frame, String resolverJs,
-      {({double x, double y})? position});
+  /// See [clickTarget] for [hitTarget] and the result.
+  Future<String?> tapTarget(CoreFrame frame, String resolverJs,
+      {({double x, double y})? position, bool hitTarget = false});
 
   /// The rectangle of the element [resolverJs] resolves to inside [frame],
   /// in the top document's coordinates, which is what the screenshot
@@ -738,8 +748,25 @@ mixin CorePageDialogs on EventEmitter {
     _dialogHandler = handler;
   }
 
+  final List<Completer<void>> _dialogWaiters = [];
+
+  /// Completes when the next dialog opens. Unlike listening to `'dialog'`,
+  /// waiting here does not count as watching, so it does not keep the dialog
+  /// from being auto-dismissed. [cancel] stops waiting.
+  Future<void> nextDialogOpened({Future<void>? cancel}) {
+    final waiter = Completer<void>();
+    _dialogWaiters.add(waiter);
+    cancel?.then((_) => _dialogWaiters.remove(waiter));
+    return waiter.future;
+  }
+
   /// Routes an opened [dialog] to whoever is watching, or auto-dismisses it.
   void dispatchDialog(Dialog dialog) {
+    final waiters = List.of(_dialogWaiters);
+    _dialogWaiters.clear();
+    for (final waiter in waiters) {
+      waiter.complete();
+    }
     dialog.page = this;
     dialog.onClosed = () => emit('dialogclosed', dialog);
     final handler = _dialogHandler;
@@ -1325,6 +1352,10 @@ void forwardNetworkEvents(EventEmitter networkManager, EventEmitter page) {
   }
 }
 
+/// What the input helpers of [CorePageInputHelpers] return when the element
+/// was detached before the input reached it.
+const String kHitTargetNotConnected = 'error:notconnected';
+
 /// Per-frame evaluation, shared by the engine pages.
 ///
 /// Each engine only has to map a frame to its execution context; everything
@@ -1565,51 +1596,132 @@ mixin CorePageInputHelpers {
   /// The page touchscreen; classes using this mixin must provide it.
   Touchscreen get touchscreen;
 
-  /// Taps the element [resolverJs] resolves to inside [frame].
-  Future<void> tapTarget(CoreFrame frame, String resolverJs,
-      {({double x, double y})? position}) {
+  /// Completes when the next dialog of this page opens; see
+  /// [CorePageDialogs.nextDialogOpened].
+  Future<void> nextDialogOpened({Future<void>? cancel});
+
+  static int _hitTargetSeq = 0;
+
+  /// Runs [input] with upstream's hit target interceptor installed on the
+  /// element [resolverJs] resolves to (`dom.ts#_performPointerAction`).
+  ///
+  /// [hitTarget] is the kind of input (`mouse`, `hover`, `tap`), or null to
+  /// skip the check (a forced action). Returns null when the input reached
+  /// the element, [kHitTargetNotConnected] when the element was gone before
+  /// the input, or the description of the element that got it instead, in
+  /// which case the page saw none of it and the caller retries.
+  Future<String?> _withHitTargetInterceptor(CoreFrame frame, String resolverJs,
+      String? hitTarget, Future<void> Function() input) async {
+    if (hitTarget == null) {
+      await input();
+      return null;
+    }
+    final token = jsonEncode('hit${++_hitTargetSeq}');
+    final setup = await evaluateInjected(
+        frame,
+        '() => { let node; try { node = $resolverJs; } catch (e) {} '
+        'return window.__pwDart.setupHitTargetInterceptor($token, node, '
+        '${jsonEncode(hitTarget)}); }');
+    if (setup == kHitTargetNotConnected) return kHitTargetNotConnected;
+    try {
+      await input();
+    } catch (_) {
+      // Do not wait: the page may be stuck, and the error is what matters.
+      evaluateInjected(
+              frame, '() => window.__pwDart.stopHitTargetInterceptor($token)')
+          .ignore();
+      rethrow;
+    }
+    // frames.ts#raceAgainstEvaluationStallingEvents: the input may have
+    // opened a dialog, which blocks every evaluation until it is closed, or
+    // started a navigation, whose new document is where an evaluation sent
+    // now would answer. Neither is a miss: the page got the input.
+    final stop = evaluateInjected(
+        frame, '() => window.__pwDart.stopHitTargetInterceptor($token)');
+    final settled = Completer<void>();
+    // A page busy past this is not worth holding the action for.
+    final giveUp = Completer<Object?>();
+    final timer = Timer(const Duration(seconds: 5), () => giveUp.complete());
+    try {
+      final result = await Future.any<Object?>([
+        stop,
+        frame.navigationPending(cancel: settled.future).then((_) => 'done'),
+        nextDialogOpened(cancel: settled.future).then((_) => 'done'),
+        giveUp.future,
+      ]).catchError((Object _) => 'done');
+      return result is String && result != 'done' ? result : null;
+    } finally {
+      timer.cancel();
+      settled.complete();
+      stop.ignore();
+    }
+  }
+
+  /// Taps the element [resolverJs] resolves to inside [frame]. See
+  /// [clickTarget] for [hitTarget] and the result.
+  Future<String?> tapTarget(CoreFrame frame, String resolverJs,
+      {({double x, double y})? position, bool hitTarget = false}) {
     return mouse.exclusive(() async {
       final point =
           await clickPointForTarget(frame, resolverJs, position: position);
-      await touchscreen.tap(point.x, point.y);
+      return _withHitTargetInterceptor(frame, resolverJs,
+          hitTarget ? 'tap' : null, () => touchscreen.tap(point.x, point.y));
     });
   }
 
   /// Clicks the element [resolverJs] resolves to inside [frame].
-  Future<void> clickTarget(CoreFrame frame, String resolverJs,
+  ///
+  /// With [hitTarget], the click is checked as it happens: the result is
+  /// null when it reached the element, [kHitTargetNotConnected] when the
+  /// element was gone, or the description of what intercepted it (and the
+  /// page did not get the click).
+  Future<String?> clickTarget(CoreFrame frame, String resolverJs,
       {String button = 'left',
       int clickCount = 1,
       Duration? delay,
       ({double x, double y})? position,
-      int? steps}) {
+      int? steps,
+      bool hitTarget = false}) {
     return mouse.exclusive(() async {
       final point =
           await clickPointForTarget(frame, resolverJs, position: position);
-      await mouse.click(point.x, point.y,
-          button: button, clickCount: clickCount, delay: delay, steps: steps);
+      return _withHitTargetInterceptor(
+          frame,
+          resolverJs,
+          hitTarget ? 'mouse' : null,
+          () => mouse.click(point.x, point.y,
+              button: button,
+              clickCount: clickCount,
+              delay: delay,
+              steps: steps));
     });
   }
 
-  /// Double-clicks the element [resolverJs] resolves to inside [frame].
-  Future<void> dblclickTarget(CoreFrame frame, String resolverJs,
+  /// Double-clicks the element [resolverJs] resolves to inside [frame]. See
+  /// [clickTarget] for [hitTarget] and the result.
+  Future<String?> dblclickTarget(CoreFrame frame, String resolverJs,
           {String button = 'left',
           Duration? delay,
           ({double x, double y})? position,
-          int? steps}) =>
+          int? steps,
+          bool hitTarget = false}) =>
       clickTarget(frame, resolverJs,
           button: button,
           clickCount: 2,
           delay: delay,
           position: position,
-          steps: steps);
+          steps: steps,
+          hitTarget: hitTarget);
 
-  /// Hovers the element [resolverJs] resolves to inside [frame].
-  Future<void> hoverTarget(CoreFrame frame, String resolverJs,
-      {({double x, double y})? position}) {
+  /// Hovers the element [resolverJs] resolves to inside [frame]. See
+  /// [clickTarget] for [hitTarget] and the result.
+  Future<String?> hoverTarget(CoreFrame frame, String resolverJs,
+      {({double x, double y})? position, bool hitTarget = false}) {
     return mouse.exclusive(() async {
       final point =
           await clickPointForTarget(frame, resolverJs, position: position);
-      await mouse.move(point.x, point.y);
+      return _withHitTargetInterceptor(frame, resolverJs,
+          hitTarget ? 'hover' : null, () => mouse.move(point.x, point.y));
     });
   }
 

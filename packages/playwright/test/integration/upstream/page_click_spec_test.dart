@@ -1325,10 +1325,7 @@ void main() {
   ''');
       final error = await clickWithoutWaiting(page().locator('button'));
       expect('$error', contains('<div>…</div> intercepts pointer events'));
-    },
-        skip: 'fixme(porte): sem o interceptador de hit target do upstream '
-            '(setupHitTargetInterceptor), o porte so confere o alvo antes de '
-            'mover o mouse; o hover que tira o botao do lugar passa despercebido');
+    });
 
     test('should not wait with noAutoWaiting 3', () async {
       await page().setContent('<button disabled>click me</button>');

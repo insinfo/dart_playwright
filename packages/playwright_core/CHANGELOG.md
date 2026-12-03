@@ -2,6 +2,9 @@
 
 ## 0.1.4
 
+- The input helpers (`clickTarget`, `dblclickTarget`, `hoverTarget`,
+  `tapTarget`) can check the hit target while the input happens, with
+  upstream's hit target interceptor; see `playwright` 0.2.1.
 - `install webkit` works on macOS 14: the CDN has no build of the current
   WebKit for it, and macOS 14 now gets r2251, as upstream's
   `revisionOverrides` (`mac14`, `mac14-arm64`) does. The override keys use
