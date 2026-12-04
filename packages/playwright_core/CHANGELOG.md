@@ -6,6 +6,11 @@
   that navigates away does not hold the capture, and log upstream's
   `taking page screenshot`; each look at the page size across navigations is
   bounded too.
+- Chromium: a screenshot reads `Page.getLayoutMetrics` before the capture, as
+  upstream does, and captures again when the main frame commits a new
+  document meanwhile: Chromium never answers a capture whose document is
+  replaced under it, so a screenshot taken while the page reloaded could hang
+  until the timeout.
 - `CorePage.scrollRectIntoViewIfNeeded` reports upstream's outcome (`done`,
   `error:notvisible`, `error:notconnected`); `scrollOutcomeOf` maps the
   engines' protocol errors to it.

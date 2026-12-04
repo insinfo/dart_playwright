@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:playwright_protocol/playwright_protocol.dart';
@@ -1041,7 +1042,7 @@ class CrPage extends EventEmitter
       final ratio = await evaluate('() => window.devicePixelRatio') as num?;
       if (ratio != null && ratio > 0) clipScale = 1 / ratio.toDouble();
     }
-    final result = await session.send('Page.captureScreenshot', {
+    final result = await _captureScreenshot({
       'format': options.type,
       if (options.effectiveQuality != null) 'quality': options.effectiveQuality,
       'clip': {
@@ -1055,6 +1056,62 @@ class CrPage extends EventEmitter
       'captureBeyondViewport': !fitsViewport,
     });
     return base64Decode(result['data'] as String);
+  }
+
+  /// Sends `Page.captureScreenshot` once the document that is there can be
+  /// captured, and again if a new document replaces it meanwhile.
+  ///
+  /// crPage.ts#takeScreenshot reads `Page.getLayoutMetrics` first. Blink
+  /// answers it, so a navigation that is committing answers from the new
+  /// document, and the capture is not sent into the commit. Chromium never
+  /// answers a capture whose document is replaced under it (one sent just
+  /// before a reload, say): the main frame's commit is then the signal to
+  /// read the metrics of the new document and capture again, which Chromium
+  /// does answer, while the first capture is left unanswered. A document
+  /// caught in the middle of being swapped is "not attached to an active
+  /// page" for a moment; that is retried too, for a bounded time.
+  Future<Map<String, dynamic>> _captureScreenshot(
+      Map<String, dynamic> params) async {
+    for (var swaps = 0;; swaps++) {
+      try {
+        return await _captureDocument(params);
+      } on ProtocolException catch (error) {
+        if (!error.message.contains('Not attached to an active page') ||
+            swaps >= 50) {
+          rethrow;
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+    }
+  }
+
+  Future<Map<String, dynamic>> _captureDocument(
+      Map<String, dynamic> params) async {
+    while (true) {
+      await session.send('Page.getLayoutMetrics');
+      final committed = Completer<Object?>();
+      void onNavigated(dynamic event) {
+        final frame = (event as Map)['frame'] as Map?;
+        if (frame != null &&
+            frame['parentId'] == null &&
+            !committed.isCompleted) {
+          committed.complete(_newDocument);
+        }
+      }
+
+      session.on('Page.frameNavigated', onNavigated);
+      try {
+        final capture = session.send('Page.captureScreenshot', params);
+        final first = await Future.any<Object?>([capture, committed.future]);
+        if (!identical(first, _newDocument)) {
+          return first as Map<String, dynamic>;
+        }
+        // The first capture may still answer, or fail: neither matters now.
+        unawaited(capture.then((_) {}, onError: (Object _) {}));
+      } finally {
+        session.off('Page.frameNavigated', onNavigated);
+      }
+    }
   }
 
   @override
@@ -1339,3 +1396,7 @@ class CrPage extends EventEmitter
     disposeStreams();
   }
 }
+
+/// What [CrPage._captureScreenshot] races a capture against: the main frame
+/// committed a new document.
+const _newDocument = Object();
