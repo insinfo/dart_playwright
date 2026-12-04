@@ -683,6 +683,64 @@ function elementState(node, state) {
 // box matches the box seen on the previous poll.
 const stableRectCache = new WeakMap();
 
+// injectedScript.ts#_checkElementIsStable: the element is stable when its
+// box is the same on two consecutive animation frames. Frames closer than
+// 15ms apart are skipped, as upstream does for Firefox, whose rAF can fire
+// twice within one frame. Resolves `null` when stable, else the state that
+// failed (`stable`, or `attached` for an element that left the DOM). A page
+// that paints no frame never answers: the caller's timeout ends the wait.
+function waitForStableFrames(node) {
+  return new Promise(resolve => {
+    const element = retarget(node, 'no-follow-label');
+    if (!element || !element.isConnected)
+      return resolve('attached');
+    const timers = window.__playwright_builtins__ || window;
+    let last = null;
+    let lastTime = 0;
+    let done = false;
+    let sawFrame = false;
+    let useTimer = false;
+    const finish = value => {
+      if (done)
+        return;
+      done = true;
+      resolve(value);
+    };
+    const next = () => {
+      if (useTimer)
+        timers.setTimeout(() => step(performance.now(), true), 16);
+      else
+        requestAnimationFrame(time => step(time, false));
+    };
+    const step = (time, fromTimer) => {
+      if (done || fromTimer !== useTimer)
+        return;
+      sawFrame = true;
+      if (last !== null && time - lastTime < 15)
+        return next();
+      if (!element.isConnected)
+        return finish('attached');
+      const b = element.getBoundingClientRect();
+      const rect = [b.left, b.top, b.width, b.height].join();
+      if (last !== null)
+        return finish(rect === last ? null : 'stable');
+      last = rect;
+      lastTime = time;
+      next();
+    };
+    next();
+    // Full Chrome gives no animation frame to an out-of-process iframe that
+    // is out of view (upstream runs the headless shell, which does): with no
+    // frame after 500ms, the box is sampled on a timer instead.
+    timers.setTimeout(() => {
+      if (!sawFrame && !done) {
+        useTimer = true;
+        next();
+      }
+    }, 500);
+  });
+}
+
 function checkElementIsStable(element) {
   const clientRect = element.getBoundingClientRect();
   const rect = {
@@ -1944,16 +2002,37 @@ window.__pwDart = {
     // An exception past this point is about the element itself (wrong kind
     // of node, a page function that threw): upstream fails the call at once
     // instead of retrying, and so does the Dart side on `fatal`.
-    try {
-      if (states && states.length) {
-        const missing = checkStates(element, states, options);
-        if (missing)
-          return Object.assign({ error: 'state', state: missing }, resolved);
+    const fatal = e => Object.assign({ error: 'fatal', message: (e && e.message !== undefined) ? e.message : String(e) }, resolved);
+    const finish = rest => {
+      try {
+        if (rest && rest.length) {
+          const missing = checkStates(element, rest, options);
+          if (missing)
+            return Object.assign({ error: 'state', state: missing }, resolved);
+        }
+        return Object.assign({ ok: true, value: body(element) }, resolved);
+      } catch (e) {
+        return fatal(e);
       }
-      return Object.assign({ ok: true, value: body(element) }, resolved);
+    };
+    const stableAt = states ? states.indexOf('stable') : -1;
+    if (stableAt < 0)
+      return finish(states);
+    // The states before `stable` are checked now; stability takes two
+    // animation frames, and the ones after it (the hit target) are checked
+    // once the element stopped moving.
+    try {
+      const missing = checkStates(element, states.slice(0, stableAt), options);
+      if (missing)
+        return Object.assign({ error: 'state', state: missing }, resolved);
     } catch (e) {
-      return Object.assign({ error: 'fatal', message: (e && e.message !== undefined) ? e.message : String(e) }, resolved);
+      return fatal(e);
     }
+    return waitForStableFrames(element).then(missing => {
+      if (missing)
+        return Object.assign({ error: 'state', state: missing }, resolved);
+      return finish(states.slice(stableAt + 1));
+    });
   },
 
   describe: describeSelector,

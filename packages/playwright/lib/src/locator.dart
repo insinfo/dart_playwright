@@ -2140,37 +2140,13 @@ class LocatorImpl extends Locator {
           logToCall('  waiting for element to be stable');
           final resolved = await _resolveFrames(strict);
           final parts = resolved.parts;
-          // Resolution and its errors (not found, strict) come from `run`.
+          // `run` resolves the element (and reports not found, strict...) and
+          // waits for its box to be the same on two consecutive animation
+          // frames, as injectedScript.ts#_checkElementIsStable.
           _unwrap(await resolved.frame.evaluateInjected('''
-                () => window.__pwDart.run(${jsonEncode(parts)}, $strict, [],
-                    (el) => null)
+                () => window.__pwDart.run(${jsonEncode(parts)}, $strict,
+                    ['stable'], (el) => null)
               '''), parts);
-          // injectedScript.ts#_checkElementIsStable: the box is the same on two
-          // consecutive animation frames. Comparing looks taken at arbitrary
-          // moments could match an element animated back and forth.
-          final stable = await resolved.frame.evaluateInjected('''
-            () => new Promise(resolve => {
-              const el = window.__pwDart.query(${jsonEncode(parts)}, $strict);
-              if (!el || !el.isConnected)
-                return resolve('detached');
-              let last = null;
-              const step = () => {
-                if (!el.isConnected)
-                  return resolve('detached');
-                const b = el.getBoundingClientRect();
-                const rect = [b.left, b.top, b.width, b.height].join();
-                if (rect === last)
-                  return resolve('stable');
-                last = rect;
-                requestAnimationFrame(step);
-              };
-              requestAnimationFrame(step);
-            })
-          ''');
-          if (stable == 'detached') {
-            if (_isHandleOnly) throw ElementNotAttachedError();
-            throw _NotResolved('element is not attached to the DOM');
-          }
           final handle = await resolved.frame
               .evaluateHandleInjected('() => ${_resolverJs(parts, strict)}');
           final String outcome;

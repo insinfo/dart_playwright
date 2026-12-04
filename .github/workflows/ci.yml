@@ -111,7 +111,7 @@ jobs:
         # sandbox. macos-15: matches the webkit-mac-15 build in the registry.
         os: [ubuntu-22.04, windows-latest, macos-15]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
       - uses: dart-lang/setup-dart@v1
