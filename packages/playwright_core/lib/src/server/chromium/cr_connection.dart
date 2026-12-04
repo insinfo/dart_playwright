@@ -22,8 +22,10 @@ class CDPSession extends EventEmitter {
   Future<Map<String, dynamic>> send(String method,
       [Map<String, dynamic>? params]) {
     if (_isClosed) {
+      // Upstream's TargetClosedError, which is what a closed session's
+      // command becomes on the way out (dispatcher.ts).
       throw TargetClosedException(
-          'Session closed. Cannot send command: $method');
+          'Target page, context or browser has been closed');
     }
     // A future, not a throw: callers chain `.catchError` on this.
     if (_crashed) return Future.error(ProtocolException('Target crashed'));

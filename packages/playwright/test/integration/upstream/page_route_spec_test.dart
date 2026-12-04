@@ -23,12 +23,6 @@ String? _skipOn(PageSpecs t,
       _ => webkit,
     };
 
-// Bugs do porte que estes testes encontram; ver o relatorio do porte.
-const _routeRequestDetached = 'BUG: route.request() nao e o Request dos '
-    'eventos de rede (response()/redirectedTo() nulos)';
-const _abortNoEvent =
-    'BUG: abortar a navegacao pela rota nao emite requestfailed';
-
 /// O `Promise.all` do upstream: falha assim que um dos futuros falha.
 Future<List<Object?>> _all(List<Future<Object?>> futures) =>
     Future.wait(futures, eagerError: true);
@@ -340,11 +334,7 @@ void main() {
       } else {
         expect(seen, everyElement(t.server.EMPTY_PAGE));
       }
-    },
-        skip: _skipOn(t,
-            chromium: 'BUG: route.request().headers() vem do '
-                'Fetch.requestPaused, nao do Network.requestWillBeSent como '
-                'no upstream (sem o referer duplicado do Chromium < 154)'));
+    });
 
     test('should be abortable', () async {
       await page().route(RegExp(r'\.css$'), (route) => route.abort());
@@ -376,7 +366,7 @@ void main() {
       } else {
         expect(failedRequest!.failure(), 'net::ERR_INTERNET_DISCONNECTED');
       }
-    }, skip: _skipOn(t, firefox: _abortNoEvent, webkit: _abortNoEvent));
+    });
 
     test('should not throw if request was cancelled by the page', () async {
       // https://github.com/microsoft/playwright/issues/28490
@@ -610,7 +600,7 @@ void main() {
           '<link rel="stylesheet" href="${t.server.PREFIX}/fonts?helvetica|arial"/>');
       expect(requests.length, 1);
       expect((await requests[0].response())!.status(), 404);
-    }, skip: _skipOn(t, chromium: _routeRequestDetached));
+    });
 
     test(
         'should not throw "Invalid Interception Id" if the request was cancelled',

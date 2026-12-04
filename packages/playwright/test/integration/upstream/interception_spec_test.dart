@@ -442,10 +442,7 @@ void main() {
         expect(urlMatches(null, '$prefix:blank', '$prefix:*'), isTrue);
         expect(urlMatches(null, 'not$prefix:blank', '$prefix:*'), isFalse);
       }
-    },
-        skip: 'BUG: urlMatches nao normaliza host IDN do glob literal '
-            "('http://münchen.de/' nao casa 'http://xn--mnchen-3ya.de/'); "
-            'as demais assercoes passam');
+    });
 
     test('should throw on unbalanced glob braces', () async {
       expect(() => globToRegexPattern('{foo'),

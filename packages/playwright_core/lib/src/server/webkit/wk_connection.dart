@@ -157,7 +157,9 @@ class WkPageProxySession extends WkTargetSession {
   /// Send a pageProxy-level command (carries `pageProxyId` on the wire).
   Future<Map<String, dynamic>> send(String method,
       [Map<String, dynamic>? params]) {
-    if (_isClosed) throw PlaywrightException('Session closed');
+    if (_isClosed)
+      throw TargetClosedException(
+          'Target page, context or browser has been closed');
     return connection.sendMessage(method, params, pageProxyId: pageProxyId);
   }
 
@@ -169,7 +171,9 @@ class WkPageProxySession extends WkTargetSession {
   @override
   Future<Map<String, dynamic>> sendToTarget(String method,
       [Map<String, dynamic>? params]) {
-    if (_isClosed) throw PlaywrightException('Session closed');
+    if (_isClosed)
+      throw TargetClosedException(
+          'Target page, context or browser has been closed');
     final requestId = params?['requestId'];
     final tid =
         (requestId is String ? _requestTargets[requestId] : null) ?? targetId;
@@ -296,9 +300,12 @@ class WkPageProxySession extends WkTargetSession {
         if (completer != null && !completer.isCompleted) {
           final error = inner['error'];
           if (error != null) {
-            completer.completeError(PlaywrightException(
-                (error as Map<String, dynamic>)['message'] as String? ??
-                    'Unknown protocol error'));
+            // The target answered with an error: a protocol error, as
+            // upstream's `ProtocolError` of type 'error'.
+            final map = error as Map<String, dynamic>;
+            completer.completeError(ProtocolException(
+                map['message'] as String? ?? 'Unknown protocol error',
+                code: (map['code'] as num?)?.toInt()));
           } else {
             completer
                 .complete((inner['result'] as Map<String, dynamic>?) ?? {});
@@ -389,7 +396,9 @@ class WkWorkerSession extends WkTargetSession {
   @override
   Future<Map<String, dynamic>> sendToTarget(String method,
       [Map<String, dynamic>? params]) {
-    if (_isClosed) throw PlaywrightException('Worker session closed');
+    if (_isClosed)
+      throw TargetClosedException(
+          'Target page, context or browser has been closed');
     final id = ++_lastId;
     final completer = Completer<Map<String, dynamic>>();
     _callbacks[id] = completer;
@@ -435,7 +444,8 @@ class WkWorkerSession extends WkTargetSession {
     for (final completer in _callbacks.values) {
       if (completer.isCompleted) continue;
       completer.future.ignore();
-      completer.completeError(PlaywrightException('Worker session closed'));
+      completer.completeError(TargetClosedException(
+          'Target page, context or browser has been closed'));
     }
     _callbacks.clear();
     emit('closed');
@@ -504,7 +514,8 @@ class WkConnection extends EventEmitter {
       final completer = _callbacks.remove(response.id);
       if (completer != null && !completer.isCompleted) {
         if (response.error != null) {
-          completer.completeError(PlaywrightException(response.error!.message));
+          completer.completeError(ProtocolException(response.error!.message,
+              code: response.error!.code));
         } else {
           completer.complete(response.result ?? {});
         }

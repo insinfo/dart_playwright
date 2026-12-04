@@ -50,7 +50,8 @@ Future<T> waitForStreamEvent<T>(
         .listen((_) => fail(abort.error()), onError: fail, onDone: () {}));
   }
 
-  if (timeout != null) {
+  // A zero timeout is no timeout, as everywhere in the API.
+  if (timeout != null && timeout > Duration.zero) {
     timer = Timer(
         timeout,
         () => fail(PlaywrightTimeoutException(

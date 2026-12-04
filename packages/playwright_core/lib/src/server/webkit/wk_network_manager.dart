@@ -1,8 +1,15 @@
 import 'dart:convert';
+import 'dart:io' show Platform;
 import 'package:playwright_protocol/playwright_protocol.dart';
 import '../core_request.dart';
 import '../core_response.dart';
-import '../core_web_socket.dart' show stripFragmentFromUrl;
+import '../core_web_socket.dart'
+    show headersObjectToArray, stripFragmentFromUrl;
+
+/// wkInterceptableRequest.ts#wkSetCookieSeparator: how WebKit joins repeated
+/// `Set-Cookie` headers in a response.
+final String _wkSetCookieSeparator =
+    Platform.isMacOS ? ',' : 'playwright-set-cookie-separator';
 
 /// A network request reported by the WebKit Network domain.
 class WkRequest with CoreRequestState implements CoreRequest {
@@ -102,7 +109,31 @@ class WkResponse with CoreResponseState implements CoreResponse {
   final dynamic session;
   final Map<String, dynamic> params;
   final WkRequest _request;
-  WkResponse(this.session, this.params, this._request);
+
+  /// wkInterceptableRequest.ts#createResponse.
+  WkResponse(this.session, this.params, this._request) {
+    // No raw response headers in WebKit: the provisional ones are used.
+    setRawHeaders(null);
+    // Transfer size is not available in WebKit.
+    setTransferSize(null);
+    // The headers that went on the wire come with the response, without the
+    // Host WebKit adds itself. Without them, the provisional set is used.
+    final requestHeaders = _response['requestHeaders'];
+    if (requestHeaders is Map && requestHeaders.isNotEmpty) {
+      final raw = requestHeaders.map((key, value) => MapEntry('$key', value));
+      if (raw['host'] == null) {
+        // `new URL(url).host`: brackets around IPv6, the port unless default.
+        final uri = Uri.tryParse(_request.url);
+        if (uri != null && uri.host.isNotEmpty) {
+          final host = uri.host.contains(':') ? '[${uri.host}]' : uri.host;
+          raw['Host'] = uri.hasPort ? '$host:${uri.port}' : host;
+        }
+      }
+      _request.setRawHeaders(headersObjectToArray(raw));
+    } else {
+      _request.setRawHeaders(null);
+    }
+  }
 
   @override
   Future<List<int>> body() async {
@@ -143,6 +174,13 @@ class WkResponse with CoreResponseState implements CoreResponse {
     if (h is! Map) return const <String, String>{};
     return h.map((key, value) => MapEntry('$key', '$value'));
   }
+
+  /// wkInterceptableRequest.ts#createResponse: WebKit joins a repeated
+  /// header with a comma, which splits it again.
+  @override
+  List<CoreHeader> get headersArray =>
+      headersObjectToArray(_response['headers'],
+          separator: ',', setCookieSeparator: _wkSetCookieSeparator);
 }
 
 /// Tracks network requests and responses in WebKit.
@@ -201,8 +239,12 @@ class WkNetworkManager extends EventEmitter {
     if (params['redirectResponse'] != null && requestId != null) {
       previous = _requests.remove(requestId);
       if (previous != null) {
-        previous.response = WkResponse(session,
+        final redirect = WkResponse(session,
             {...params, 'response': params['redirectResponse']}, previous);
+        // wkPage.ts#_handleRequestRedirect.
+        redirect.setResponseHeadersSize(null);
+        redirect.setEncodedBodySize(null);
+        previous.response = redirect;
         emit('response', previous.response);
         previous.markFinished();
         emit('requestFinished', previous);
@@ -221,6 +263,10 @@ class WkNetworkManager extends EventEmitter {
     if (req == null) return;
     if (requestId != null) _responsePayloads[requestId] = params;
     final res = WkResponse(session, params, req);
+    // wkInterceptableRequest.ts#createResponse.
+    res.fromServiceWorker =
+        (params['response'] as Map<String, dynamic>?)?['source'] ==
+            'service-worker';
     req.timing = _timingFrom(
         (params['response'] as Map<String, dynamic>?)?['timing'], params);
     req.response = res;
@@ -267,15 +313,20 @@ class WkNetworkManager extends EventEmitter {
     if (req == null) return;
 
     final metrics = params['metrics'];
+    final finished = req.response;
+    if (finished is WkResponse) {
+      // wkPage.ts#_onLoadingFinished.
+      finished.setEncodedBodySize(metrics is Map
+          ? (metrics['responseBodyBytesReceived'] as num?)?.toInt()
+          : null);
+      finished.setResponseHeadersSize(metrics is Map
+          ? (metrics['responseHeaderBytesReceived'] as num?)?.toInt()
+          : null);
+    } else {
+      // No response came with the raw headers: use the provisional ones.
+      req.setRawHeaders(null);
+    }
     if (metrics is Map) {
-      req.sizes = CoreResourceSizes(
-        requestBodySize: req.postDataBuffer?.length ?? 0,
-        responseBodySize:
-            (metrics['responseBodyBytesReceived'] as num?)?.toInt() ?? -1,
-        responseHeadersSize:
-            (metrics['responseHeaderBytesReceived'] as num?)?.toInt() ?? -1,
-        // WebKit reports no transfer size.
-      );
       final response = req.response;
       if (response is WkResponse) {
         response.setHttpVersion(metrics['protocol'] as String?);
@@ -325,6 +376,14 @@ class WkNetworkManager extends EventEmitter {
     final req = requestId != null ? _requests.remove(requestId) : null;
     if (requestId != null) _responsePayloads.remove(requestId);
     if (req == null) return;
+    final response = req.response;
+    if (response is WkResponse) {
+      response.setResponseHeadersSize(null);
+      response.setEncodedBodySize(null);
+    } else {
+      // No response came with the raw headers: use the provisional ones.
+      req.setRawHeaders(null);
+    }
     req.markFinished(params['errorText'] as String? ?? 'Failed');
     emit('requestFailed', req);
   }

@@ -60,7 +60,8 @@ void main() {
     connection.closeSession('page-1');
 
     final error = await _errorOf(() => session.send('Runtime.evaluate'));
-    expect('$error', contains('Session closed'));
+    expect(
+        '$error', contains('Target page, context or browser has been closed'));
     await transport.close();
   });
 }

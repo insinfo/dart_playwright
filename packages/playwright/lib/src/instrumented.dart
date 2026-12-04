@@ -120,7 +120,10 @@ Future<T> withApiName<T>(Future<T> Function() body) {
             : error.message;
         error.message = '$apiName: $inner';
       }
-      rethrow;
+      // channelOwner.ts#_wrapApiCall: the error's stack is the caller's,
+      // the frames that led to the API call, not the engine's event handler
+      // that happened to fail it. The current stack carries the awaiters.
+      Error.throwWithStackTrace(error, StackTrace.current);
     }
   }, zoneValues: {_apiNameKey: apiName});
 }

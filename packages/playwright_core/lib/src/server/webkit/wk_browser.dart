@@ -1,13 +1,28 @@
+import 'dart:convert';
 import 'dart:async';
 import 'dart:io';
 
 import 'package:path/path.dart' as p;
 import 'package:playwright_protocol/playwright_protocol.dart';
+import '../../registry/browsers_json.dart';
 import '../core_browser.dart';
 import '../core_page.dart';
 import '../core_route.dart' show mergeHeaders;
 import 'wk_connection.dart';
 import 'wk_page.dart';
+
+/// wkBrowser.ts#BROWSER_VERSION: the Safari version of the WebKit build in
+/// the registry.
+final String webKitBrowserVersion = () {
+  final browsers = (jsonDecode(browsersJsonString) as Map)['browsers'] as List;
+  final webkit = browsers.cast<Map>().firstWhere((b) => b['name'] == 'webkit');
+  return '${webkit['browserVersion']}';
+}();
+
+/// wkBrowser.ts#DEFAULT_USER_AGENT.
+String get webKitDefaultUserAgent =>
+    'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 '
+    '(KHTML, like Gecko) Version/$webKitBrowserVersion Safari/605.1.15';
 
 class WkBrowser extends EventEmitter implements CoreBrowser {
   @override
@@ -65,10 +80,12 @@ class WkBrowser extends EventEmitter implements CoreBrowser {
     // The session was created eagerly by the connection when the
     // pageProxyCreated message arrived, so no event is lost here.
     final session = connection.pageProxySession(pageProxyId);
+    WkPage? failedPage;
     try {
       await session.waitForTarget(timeout: const Duration(seconds: 30));
 
       final page = WkPage(session, browserContextId: contextId);
+      failedPage = page;
       try {
         await page.initialize();
         // The viewport and the rest of the emulation go in while the target
@@ -94,6 +111,12 @@ class WkBrowser extends EventEmitter implements CoreBrowser {
       final completer = _pageCompleters.remove(pageProxyId);
       if (completer != null && !completer.isCompleted) completer.complete(page);
     } catch (error, stack) {
+      final page = failedPage;
+      if (page != null) {
+        final openerId = params['openerId'] as String?;
+        context.reportFailedPage(page,
+            opener: openerId == null ? null : _pagesByProxy[openerId]);
+      }
       // Mesma razao do Chromium: ninguem aguarda o future de um manipulador de
       // evento, entao uma falha na inicializacao deixaria `newPage()` esperando
       // para sempre em vez de receber o erro.
@@ -242,12 +265,10 @@ class WkBrowser extends EventEmitter implements CoreBrowser {
     _onClosed();
   }
 
+  /// wkBrowser.ts#version: the WebKit protocol has no Browser domain to
+  /// ask, so upstream reports the version of the build it ships with.
   @override
-  Future<String> version() async {
-    // The WebKit inspector protocol has no Browser domain; the closest
-    // equivalent is the user agent of a live page. Report the engine name.
-    return 'WebKit';
-  }
+  Future<String> version() async => webKitBrowserVersion;
 
   @override
   List<CoreBrowserContext> get contexts => List.unmodifiable(_contexts);
@@ -435,11 +456,12 @@ class WkBrowserContext extends EventEmitter
             {'angle': viewport.width > viewport.height ? 90 : 0});
       }
     }
-    if (options.userAgent != null) {
-      await session.sendToTarget('Page.overrideUserAgent', {
-        'value': options.userAgent,
-      });
-    }
+    // wkBrowser.ts: a context without a user agent of its own gets
+    // Safari's, which is what pages sniffing for `Version/` and `Safari/`
+    // expect from WebKit.
+    await session.sendToTarget('Page.overrideUserAgent', {
+      'value': options.userAgent ?? webKitDefaultUserAgent,
+    });
     if (options.timezoneId != null) {
       try {
         await session

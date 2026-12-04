@@ -208,11 +208,7 @@ void main() {
       expect(failedRequest.failure(), isNotNull);
       expect(failedRequest.serviceWorker(), isNull);
       expect(await failedRequest.response(), isNull);
-    },
-        skip: t.isChromium
-            ? false
-            : 'BUG: Response.fromServiceWorker() e sempre false fora do '
-                'Chromium (ff/wk_network_manager nao preenchem o campo)');
+    });
 
     test(
         'should report requests and responses handled by service worker with routing',

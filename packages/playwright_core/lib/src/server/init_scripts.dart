@@ -77,6 +77,36 @@ class CoreBinding {
       CoreInitScript(bindingDeclarationSource(name, noGlobal));
 }
 
+/// Upstream's `builtins` (utils/isomorphic/builtins.ts): the page's timers,
+/// `Date` and friends as they were before any script of the document ran,
+/// so a clock installed later, or a page that replaced them, does not
+/// change what Playwright (and the test pages that ask for them through
+/// `window.builtins`) get.
+final CoreInitScript kBuiltinsInitScript = CoreInitScript(r'''
+  if (globalThis.__playwright_builtins__)
+    return;
+  const g = globalThis;
+  const bind = fn => typeof fn === 'function' ? fn.bind(g) : fn;
+  const builtins = {
+    setTimeout: bind(g.setTimeout),
+    clearTimeout: bind(g.clearTimeout),
+    setInterval: bind(g.setInterval),
+    clearInterval: bind(g.clearInterval),
+    requestAnimationFrame: bind(g.requestAnimationFrame),
+    cancelAnimationFrame: bind(g.cancelAnimationFrame),
+    requestIdleCallback: bind(g.requestIdleCallback),
+    cancelIdleCallback: bind(g.cancelIdleCallback),
+    performance: g.performance,
+    eval: bind(g.eval),
+    Intl: g.Intl,
+    Date: g.Date,
+    Map: g.Map,
+    Set: g.Set,
+  };
+  Object.defineProperty(g, '__playwright_builtins__', { value: builtins, configurable: false, enumerable: false, writable: false });
+  Object.defineProperty(g, 'builtins', { value: builtins, configurable: true, enumerable: false, writable: true });
+''');
+
 /// The controller install script, shared by every page that has a binding.
 final CoreInitScript kBindingsControllerInitScript =
     CoreInitScript(kInjectedBindingsSource);
@@ -129,6 +159,7 @@ mixin CorePageInitScripts on CorePageFrameEvaluation {
       ...pageBindings.values,
     ];
     return <CoreInitScript>[
+      kBuiltinsInitScript,
       if (bindings.isNotEmpty) kBindingsControllerInitScript,
       for (final binding in bindings) binding.initScript,
       ...?context?.contextInitScripts,
@@ -226,11 +257,17 @@ mixin CorePageInitScripts on CorePageFrameEvaluation {
       if (name is! String || seq is! int) return;
 
       final rawArgs = decoded['args'];
-      final args = rawArgs is List ? List<dynamic>.from(rawArgs) : <dynamic>[];
       final binding = bindingFor(name);
       if (binding == null) {
         throw PlaywrightException('Function "$name" is not exposed');
       }
+      // page.ts#PageBinding.dispatch: a page whose Array.prototype.toJSON
+      // is broken sends the arguments as something else.
+      if (rawArgs is! List) {
+        throw PlaywrightException('serializedArgs is not an array. This can '
+            'happen when Array.prototype.toJSON is defined incorrectly');
+      }
+      final args = List<dynamic>.from(rawArgs);
       final result = await binding.callback(
         (
           context: browserContext,
@@ -248,8 +285,9 @@ mixin CorePageInitScripts on CorePageFrameEvaluation {
         'result': result,
       });
       await _deliver(context, encoded);
-    } catch (error) {
+    } catch (error, stack) {
       if (name is! String || seq is! int) return;
+      final message = error is PlaywrightException ? error.message : '$error';
       await _deliver(
           context,
           jsonEncode(<String, dynamic>{
@@ -257,7 +295,9 @@ mixin CorePageInitScripts on CorePageFrameEvaluation {
             'seq': seq,
             'isError': true,
             'errorName': 'Error',
-            'message': '$error',
+            'message': message,
+            // Upstream hands the page the error's own stack, the driver's.
+            'stack': 'Error: $message\n$stack',
           }));
     }
   }
@@ -327,7 +367,16 @@ mixin CoreBrowserContextBindings on EventEmitter {
       await page.installBindingChannel(kBindingChannelName);
     }
     final scripts = page.allInitScripts;
-    if (scripts.isNotEmpty) await page.applyInitScripts(scripts);
+    if (scripts.length == 1 && identical(scripts.single, kBuiltinsInitScript)) {
+      // Only the port's own `builtins`: nothing the caller asked for has to
+      // be in place before the page is handed out, and a popup whose script
+      // is held by a dialog (`window.open('').alert(...)`) answers the
+      // command only once the dialog is gone, so waiting here would keep the
+      // popup from being reported at all.
+      unawaited(page.applyInitScripts(scripts).catchError((Object _) {}));
+    } else if (scripts.isNotEmpty) {
+      await page.applyInitScripts(scripts);
+    }
     for (final entry in contextRoutes) {
       await page.route(entry.pattern!, entry.handler, fromContext: true);
     }

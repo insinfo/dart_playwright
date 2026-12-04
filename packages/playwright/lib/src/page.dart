@@ -9,6 +9,7 @@ import 'package:playwright_core/src/server/core_route.dart' show CoreRoute;
 import 'package:playwright_protocol/playwright_protocol.dart'
     hide WaitForSelectorState;
 import 'binding_source.dart';
+import 'call_log.dart';
 import 'clock.dart';
 import 'coverage.dart';
 import 'browser_context.dart';
@@ -32,6 +33,7 @@ import 'worker.dart';
 import 'package:playwright_isomorphic/playwright_isomorphic.dart'
     show constructURLBasedOnBaseURL, urlMatches, urlMatchesEqual;
 import 'instrumented.dart';
+import 'mime_types.dart';
 import 'navigation.dart';
 import 'timeout_settings.dart';
 import 'web_storage.dart';
@@ -143,9 +145,12 @@ abstract class Page {
   /// It needs an alpha channel, so it is ignored for `jpeg`, and **Firefox
   /// throws**: the Juggler protocol has no background override, and upstream
   /// Playwright has the same limit.
+  ///
+  /// [timeout] bounds the whole capture, the wait for the page's fonts
+  /// included; null is the page's default timeout and zero is none.
   Future<List<int>> screenshot({
     String? path,
-    String type = 'png',
+    String? type,
     int? quality,
     bool fullPage = false,
     ({double x, double y, double width, double height})? clip,
@@ -156,6 +161,7 @@ abstract class Page {
     String caret,
     String? style,
     bool omitBackground,
+    Duration? timeout,
   });
 
   /// Render the page to PDF.
@@ -389,7 +395,9 @@ abstract class Page {
   /// All frames attached to the page, main frame included.
   List<Frame> frames();
 
-  /// The frame with the given [name], or whose URL matches [url].
+  /// The frame with the given [name], or, without a name, whose URL matches
+  /// [url]: a glob (resolved against the context's `baseURL`, like `route`)
+  /// or a [RegExp].
   ///
   /// Returns null when no frame matches.
   Frame? frame({String? name, Pattern? url});
@@ -1074,7 +1082,7 @@ class PageImpl implements Page {
   @override
   Future<List<int>> screenshot({
     String? path,
-    String type = 'png',
+    String? type,
     int? quality,
     bool fullPage = false,
     ({double x, double y, double width, double height})? clip,
@@ -1085,29 +1093,46 @@ class PageImpl implements Page {
     String caret = 'hide',
     String? style,
     bool omitBackground = false,
+    Duration? timeout,
   }) =>
-      _call('Page', 'screenshot', {'type': type, 'fullPage': fullPage},
-          () async {
-        final options = CoreScreenshotOptions(
-          type: type,
-          quality: quality,
-          fullPage: fullPage,
-          clip: clip == null
-              ? null
-              : CoreRect(
-                  x: clip.x, y: clip.y, width: clip.width, height: clip.height),
-          scale: scale,
-          mask: await coreMaskFor(mask),
-          maskColor: maskColor,
-          animations: animations,
-          caret: caret,
-          style: style,
-          omitBackground: omitBackground,
-        );
-        // screenshotter.ts: one screenshot at a time per page.
-        return runScreenshotTask(_corePage,
-            () => _corePage.screenshot(path: path, options: options));
-      });
+      _call(
+          'Page',
+          'screenshot',
+          {'type': type, 'fullPage': fullPage},
+          () => runWithCallLog(() async {
+                final effective = _timeouts.timeout(timeout);
+                final options = CoreScreenshotOptions(
+                  log: Zone.current.bindUnaryCallback<void, String>(logToCall),
+                  type: determineScreenshotType(type: type, path: path),
+                  quality: quality,
+                  fullPage: fullPage,
+                  clip: clip == null
+                      ? null
+                      : CoreRect(
+                          x: clip.x,
+                          y: clip.y,
+                          width: clip.width,
+                          height: clip.height),
+                  scale: scale,
+                  mask: await coreMaskFor(mask),
+                  maskColor: maskColor,
+                  animations: animations,
+                  caret: caret,
+                  style: style,
+                  omitBackground: omitBackground,
+                );
+                // screenshotter.ts: one screenshot at a time per page.
+                final capture = runScreenshotTask(_corePage,
+                    () => _corePage.screenshot(path: path, options: options));
+                if (effective == Duration.zero) return capture;
+                return capture.timeout(effective, onTimeout: () {
+                  capture.ignore();
+                  throw PlaywrightTimeoutException(
+                      'Timeout ${effective.inMilliseconds}ms exceeded.'
+                      '${formatCurrentCallLog()}',
+                      timeout: effective);
+                });
+              }));
 
   @override
   Future<List<int>> pdf({
@@ -1343,12 +1368,15 @@ class PageImpl implements Page {
 
   @override
   Future<void> exposeFunction(String name, ExposedFunction callback) =>
-      _corePage.exposeBinding(name, (source, args) => callback(args),
-          noGlobal: false);
+      withApiName(() => _corePage.exposeBinding(
+          name, (source, args) => callback(args),
+          noGlobal: false));
 
   @override
-  Future<void> exposeBinding(String name, BindingCallback callback) => _corePage
-      .exposeBinding(name, adaptBindingCallback(callback), noGlobal: false);
+  Future<void> exposeBinding(String name, BindingCallback callback) =>
+      withApiName(() => _corePage.exposeBinding(
+          name, adaptBindingCallback(callback),
+          noGlobal: false));
 
   @override
   Coverage get coverage => CoverageImpl(_corePage.coverage);
@@ -1383,20 +1411,17 @@ class PageImpl implements Page {
   List<Frame> frames() =>
       _corePage.frames.map((frame) => FrameImpl(frame, this)).toList();
 
+  /// client/page.ts#frame: by [name] when given, otherwise by [url], a glob
+  /// or a [RegExp] matched the way `route` matches.
   @override
   Frame? frame({String? name, Pattern? url}) {
     for (final frame in _corePage.frames) {
-      if (name != null && frame.name == name) return FrameImpl(frame, this);
-      if (url != null && _matchesUrl(url, frame.url)) {
-        return FrameImpl(frame, this);
-      }
+      final found = name != null
+          ? frame.name == name
+          : url != null && _urlMatches(url, frame.url);
+      if (found) return FrameImpl(frame, this);
     }
     return null;
-  }
-
-  static bool _matchesUrl(Pattern pattern, String value) {
-    if (pattern is RegExp) return pattern.hasMatch(value);
-    return value == pattern.toString();
   }
 
   @override
@@ -1687,22 +1712,37 @@ class PageImpl implements Page {
           String? reducedMotion,
           String? forcedColors,
           String? contrast}) =>
-      _call(
-          'Page',
-          'emulateMedia',
-          {
-            if (media != null) 'media': media,
-            if (colorScheme != null) 'colorScheme': colorScheme,
-            if (reducedMotion != null) 'reducedMotion': reducedMotion,
-            if (forcedColors != null) 'forcedColors': forcedColors,
-            if (contrast != null) 'contrast': contrast,
-          },
-          () => _corePage.emulateMedia(
-              media: media,
-              colorScheme: colorScheme,
-              reducedMotion: reducedMotion,
-              forcedColors: forcedColors,
-              contrast: contrast));
+      _call('Page', 'emulateMedia', {
+        if (media != null) 'media': media,
+        if (colorScheme != null) 'colorScheme': colorScheme,
+        if (reducedMotion != null) 'reducedMotion': reducedMotion,
+        if (forcedColors != null) 'forcedColors': forcedColors,
+        if (contrast != null) 'contrast': contrast,
+      }, () async {
+        // The protocol validator's enums (protocol.yml, Page.emulateMedia).
+        void check(String name, String? value, List<String> allowed) {
+          if (value != null && !allowed.contains(value)) {
+            throw PlaywrightException(
+                '$name: expected one of (${allowed.join('|')})');
+          }
+        }
+
+        check('media', media, const ['screen', 'print', 'no-override']);
+        check('colorScheme', colorScheme,
+            const ['dark', 'light', 'no-preference', 'no-override']);
+        check('reducedMotion', reducedMotion,
+            const ['reduce', 'no-preference', 'no-override']);
+        check('forcedColors', forcedColors,
+            const ['active', 'none', 'no-override']);
+        check('contrast', contrast,
+            const ['no-preference', 'more', 'no-override']);
+        return _corePage.emulateMedia(
+            media: media,
+            colorScheme: colorScheme,
+            reducedMotion: reducedMotion,
+            forcedColors: forcedColors,
+            contrast: contrast);
+      });
 
   @override
   ViewportSize? viewportSize() {
@@ -1892,8 +1932,9 @@ class PageImpl implements Page {
       _corePage.stream('frameAttached').map((frame) => FrameImpl(frame, this));
 
   @override
-  Stream<Frame> get onFrameNavigated =>
-      _corePage.stream('frameNavigated').map((frame) => FrameImpl(frame, this));
+  Stream<Frame> get onFrameNavigated => _corePage
+      .stream('publicFrameNavigated')
+      .map((frame) => FrameImpl(frame as CoreFrame, this));
 
   @override
   Stream<Frame> get onFrameDetached =>
@@ -2027,13 +2068,17 @@ class PageImpl implements Page {
   @override
   Stream<FileChooser> get onFileChooser {
     _corePage.setInterceptFileChooser(true).catchError((Object _) {});
-    return _corePage
-        .stream<CoreFileChooser>('filechooser')
-        .map((chooser) => FileChooserImpl(this, chooser, (paths) async {
-              final frame = _corePage.mainFrame;
-              await _corePage.setInputFilePaths(frame, chooser.element, paths);
-            }));
+    return _corePage.stream<CoreFileChooser>('filechooser').map((chooser) =>
+        _fileChoosers[chooser] ??=
+            FileChooserImpl(this, chooser, (paths) async {
+          final frame = _corePage.mainFrame;
+          await _corePage.setInputFilePaths(frame, chooser.element, paths);
+        }));
   }
+
+  /// One public file chooser per engine one, whoever listens: upstream's
+  /// waiters all get the same object.
+  final _fileChoosers = Expando<FileChooserImpl>('FileChooser');
 
   @override
   Stream<Download> get onDownload =>
@@ -2043,7 +2088,7 @@ class PageImpl implements Page {
   Future<Download> waitForDownload({Duration? timeout}) => waitForStreamEvent(
         'download',
         onDownload,
-        timeout: timeout,
+        timeout: _timeouts.timeout(timeout),
         abortOn: _pageAborts,
       );
 
@@ -2052,7 +2097,7 @@ class PageImpl implements Page {
       waitForStreamEvent(
         'filechooser',
         onFileChooser,
-        timeout: timeout,
+        timeout: _timeouts.timeout(timeout),
         abortOn: _pageAborts,
       );
 
@@ -2081,7 +2126,7 @@ class PageImpl implements Page {
         'websocket',
         onWebSocket,
         predicate: predicate,
-        timeout: timeout,
+        timeout: _timeouts.timeout(timeout),
         abortOn: _pageAborts,
       );
 
@@ -2101,7 +2146,7 @@ class PageImpl implements Page {
         'worker',
         onWorker,
         predicate: predicate,
-        timeout: timeout,
+        timeout: _timeouts.timeout(timeout),
         abortOn: _pageAborts,
       );
 
@@ -2109,7 +2154,7 @@ class PageImpl implements Page {
   Future<Page> waitForPopup({Duration? timeout}) => waitForStreamEvent(
         'popup',
         onPopup,
-        timeout: timeout,
+        timeout: _timeouts.timeout(timeout),
         abortOn: _pageAborts,
       );
 
@@ -2120,7 +2165,7 @@ class PageImpl implements Page {
         'console',
         onConsole,
         predicate: predicate,
-        timeout: timeout,
+        timeout: _timeouts.timeout(timeout),
         abortOn: _pageAborts,
       );
 
@@ -2131,7 +2176,7 @@ class PageImpl implements Page {
         'dialog',
         onDialog,
         predicate: predicate,
-        timeout: timeout,
+        timeout: _timeouts.timeout(timeout),
         abortOn: _pageAborts,
       );
 
@@ -2172,6 +2217,8 @@ class PageImpl implements Page {
       'pageerror' => onPageError,
       'websocket' => onWebSocket,
       'worker' => onWorker,
+      'dialog' => onDialog,
+      'filechooser' => onFileChooser,
       _ => null,
     };
     if (network != null) {
@@ -2241,6 +2288,13 @@ final Expando<_LocatorHandlers> _locatorHandlers =
 _LocatorHandlers _locatorHandlersOf(CorePage page) =>
     _locatorHandlers[page] ??= _LocatorHandlers();
 
+/// The locator handlers checkpoint of [page], for package:playwright_test:
+/// upstream's `expect` (frames.ts#_expectImpl) and `toHaveScreenshot`
+/// (page.ts#expectScreenshot) run it before each check, as an action does.
+Future<void> performLocatorHandlersCheckpoint(Page page) async {
+  if (page is PageImpl) await runLocatorHandlersCheckpoint(page._corePage);
+}
+
 /// Upstream's `page._performLocatorHandlersCheckpoint`, run before each
 /// attempt of an actionability-checked action.
 ///
@@ -2267,11 +2321,20 @@ Future<void> runLocatorHandlersCheckpoint(CorePage page) async {
         entry.times = times - 1;
         if (entry.times == 0) state.handlers.remove(entry);
       }
+      // page.ts#_performLocatorHandlersCheckpoint logs the interception in
+      // these words.
+      logToCall('  found ${entry.locator}, intercepting action to run the '
+          'handler');
       await entry.handler(entry.locator);
       if (!entry.noWaitAfter) {
+        logToCall('  locator handler has finished, waiting for '
+            '${entry.locator} to be hidden');
         await entry.locator
             .waitFor(state: WaitForSelectorState.hidden, strict: false);
+      } else {
+        logToCall('  locator handler has finished');
       }
+      logToCall('  interception handler has finished, continuing');
     } finally {
       state.running--;
     }

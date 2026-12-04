@@ -871,9 +871,16 @@ function viewportSize(doc) {
 const scrollAttempts = new WeakMap();
 const kScrollAlignments = [null, 'end', 'center', 'start'];
 
+// An element with `display: contents` has no box of its own either: its
+// children's boxes stand for it, as the engines' protocol scroll and quads do.
+function isDisplayContents(node) {
+  return node.nodeType === 1 && node.getClientRects().length === 0 &&
+      node.ownerDocument.defaultView.getComputedStyle(node).display === 'contents';
+}
+
 // A text node has no boxes of its own API; a range over it does.
 function nodeRects(node) {
-  if (node.nodeType === 1)
+  if (node.nodeType === 1 && !isDisplayContents(node))
     return Array.from(node.getClientRects());
   const range = (node.ownerDocument || document).createRange();
   range.selectNodeContents(node);
@@ -881,11 +888,41 @@ function nodeRects(node) {
 }
 
 function nodeBox(node) {
-  if (node.nodeType === 1)
+  if (node.nodeType === 1 && !isDisplayContents(node))
     return node.getBoundingClientRect();
   const range = (node.ownerDocument || document).createRange();
   range.selectNodeContents(node);
   return range.getBoundingClientRect();
+}
+
+// Centres `node` in the window by scrolling the window alone, to a whole
+// pixel, when no scrolling ancestor sits in between. The native centring can
+// land between pixels, and Firefox then scrolls twice (to the rounded
+// position and back by one), where the engines' protocol scroll jumps once.
+// A frame's own scrollIntoView also scrolls the windows above it, so only the
+// top window takes this path.
+function centerInWindow(node, element) {
+  const doc = element.ownerDocument;
+  if (!doc.defaultView || doc.defaultView.parent !== doc.defaultView)
+    return false;
+  for (let a = element.parentElement; a; a = a.parentElement) {
+    if (a === doc.body || a === doc.documentElement)
+      break;
+    if (a.scrollHeight <= a.clientHeight && a.scrollWidth <= a.clientWidth)
+      continue;
+    const style = doc.defaultView.getComputedStyle(a);
+    if (/(auto|scroll|overlay|hidden)/.test(style.overflow + style.overflowX + style.overflowY))
+      return false;
+  }
+  const win = doc.defaultView;
+  const r = nodeBox(node);
+  const viewport = viewportSize(doc);
+  win.scrollTo({
+    left: Math.round(win.scrollX + r.left + r.width / 2 - viewport.width / 2),
+    top: Math.round(win.scrollY + r.top + r.height / 2 - viewport.height / 2),
+    behavior: 'instant',
+  });
+  return true;
 }
 
 function scrollPointIntoView(node, offset) {
@@ -893,20 +930,25 @@ function scrollPointIntoView(node, offset) {
   // A text node cannot scroll itself into view, and its parent can be much
   // larger than it (a long paragraph with the text at its end): the point to
   // bring into view is the text's own centre.
-  if (!offset && node.nodeType !== 1) {
+  if (!offset && (node.nodeType !== 1 || isDisplayContents(node))) {
     const box = nodeBox(node);
     offset = { x: box.width / 2, y: box.height / 2 };
   }
   const alignment = kScrollAlignments[(scrollAttempts.get(element) || 0) % kScrollAlignments.length];
-  if (alignment) {
+  if (alignment === 'center') {
+    if (!centerInWindow(node, element))
+      element.scrollIntoView({ block: alignment, inline: alignment, behavior: 'instant' });
+  } else if (alignment) {
     element.scrollIntoView({ block: alignment, inline: alignment, behavior: 'instant' });
   } else {
     // Only when needed, as DOM.scrollIntoViewIfNeeded: an element already in
     // view stays where it is.
     const r = nodeBox(node);
     const viewport = viewportSize(element.ownerDocument);
-    if (r.top < 0 || r.left < 0 || r.bottom > viewport.height || r.right > viewport.width)
-      element.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+    if (r.top < 0 || r.left < 0 || r.bottom > viewport.height || r.right > viewport.width) {
+      if (!centerInWindow(node, element))
+        element.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+    }
   }
   if (!offset)
     return;
@@ -1806,7 +1848,14 @@ window.__pwDart = {
       const error = new Error('strict mode violation: ' + describeSelector(parts) +
           ' resolved to ' + elements.length + ' elements');
       // The Dart side rebuilds the message with the locator spelling.
-      error.__pwStrict = { count: elements.length, previews: elements.slice(0, 10).map(previewNode) };
+      // injectedScript.ts#_generateSelectors: each match also gets the
+      // selector that names it alone, printed as `aka <locator>`.
+      const shown = elements.slice(0, 10);
+      error.__pwStrict = {
+        count: elements.length,
+        previews: shown.map(previewNode),
+        selectors: shown.map(e => { try { return generateSelectorSimple(e); } catch (_) { return null; } }),
+      };
       throw error;
     }
     return elements[0];

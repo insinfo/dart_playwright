@@ -23,6 +23,7 @@ import 'screenshot_queue.dart';
 import 'test_id.dart';
 import 'frame_locator.dart';
 import 'js_handle.dart';
+import 'mime_types.dart';
 import 'page.dart';
 import 'timeout_settings.dart';
 
@@ -224,6 +225,12 @@ void _checkInnerFrame(Object factory, Locator? inner, String option) {
 /// upstream.
 List<Map<String, dynamic>> nestedPartsFor(
     List<Map<String, dynamic>> outer, List<Map<String, dynamic>> inner) {
+  // The "any-frame" token applies to the whole selector, so it is not part of
+  // the prefix [inner] may share: an [inner] that repeats it keeps it, and is
+  // rejected when the locator is resolved.
+  if (outer.isNotEmpty && outer.first['engine'] == 'anyFrame') {
+    outer = outer.sublist(1);
+  }
   final lastFrame = inner.lastIndexWhere((p) => p['engine'] == 'frame');
   if (lastFrame == -1 || outer.length < lastFrame + 1) return inner;
   String key(Map<String, dynamic> part) =>
@@ -423,7 +430,7 @@ abstract class Locator with LocatorFactory {
   /// [Page.screenshot].
   Future<List<int>> screenshot({
     String? path,
-    String type = 'png',
+    String? type,
     int? quality,
     String scale = 'device',
     Duration? timeout,
@@ -804,9 +811,12 @@ class LocatorImpl extends Locator {
 
     visit(_selector.parts, false);
     final parts = _selector.parts;
-    // splitSelectorByFrame's rules, with upstream's messages.
+    // splitSelectorByFrame's rules, with upstream's messages. The scope of an
+    // element handle query is the leading `internal:handle` part here, an
+    // argument upstream, so "any-frame" may come right after it.
+    final anyFrameIndex = _anyFrameIndex;
     for (var i = 0; i < parts.length; i++) {
-      if (parts[i]['engine'] == 'anyFrame' && i != 0) {
+      if (parts[i]['engine'] == 'anyFrame' && i != anyFrameIndex) {
         throw InvalidSelectorError(
             '"any-frame" is only allowed as the first selector token, while '
             'parsing selector $description');
@@ -819,6 +829,10 @@ class LocatorImpl extends Locator {
             'Selector cannot start with entering frame, select the iframe '
             'first');
       }
+    }
+    if (anyFrameIndex != -1 && parts.length == anyFrameIndex + 1) {
+      throw InvalidSelectorError('Selector cannot be empty after '
+          'frameLocator(), while parsing selector $description');
     }
     if (parts.isNotEmpty && parts.last['engine'] == 'frame') {
       throw InvalidSelectorError('Selector cannot end with entering frame, '
@@ -853,16 +867,33 @@ class LocatorImpl extends Locator {
     return _resolveFramesFrom(_frame.coreFrame, _selector.parts, strict);
   }
 
-  /// Whether the selector starts with `internal:control=any-frame`.
-  bool get _isAnyFrame =>
-      _selector.parts.isNotEmpty &&
-      _selector.parts.first['engine'] == 'anyFrame';
+  /// Whether the selector starts with `internal:control=any-frame`, possibly
+  /// after the `internal:handle` scope of an element handle query.
+  bool get _isAnyFrame => _anyFrameIndex != -1;
+
+  /// Where the leading `internal:control=any-frame` is: 0, 1 after an
+  /// `internal:handle` scope, or -1 without one.
+  int get _anyFrameIndex {
+    final parts = _selector.parts;
+    if (parts.isNotEmpty && parts[0]['engine'] == 'anyFrame') return 0;
+    if (parts.length > 1 &&
+        parts[0]['engine'] == 'handle' &&
+        parts[1]['engine'] == 'anyFrame') {
+      return 1;
+    }
+    return -1;
+  }
 
   /// Upstream's `any-frame`: the rest of the selector is resolved starting in
   /// every frame of the subtree, and each frame where it matches is kept.
   Future<List<({CoreFrame frame, List<Map<String, dynamic>> parts})>>
       _resolveAnyFrame(bool strict) async {
-    final rest = _selector.parts.sublist(1);
+    final anyFrameIndex = _anyFrameIndex;
+    final rest = _selector.parts.sublist(anyFrameIndex + 1);
+    // The handle scope, as upstream's `scope`: it applies in this frame only,
+    // and restricts the other frames to the ones inside it.
+    final scope = anyFrameIndex == 1 ? _selector.parts[0] : null;
+    final self = _frame.coreFrame;
     final candidates = <CoreFrame>[];
     void collect(CoreFrame frame) {
       candidates.add(frame);
@@ -871,13 +902,33 @@ class LocatorImpl extends Locator {
       }
     }
 
-    collect(_frame.coreFrame);
+    if (scope == null) {
+      collect(self);
+    } else {
+      candidates.add(self);
+      // Upstream's _anyFrameCandidates: the frames of the iframes inside the
+      // scope, with their subtrees. A failure leaves only this frame.
+      try {
+        final frameParts = [scope, Selectors.css('frame,iframe')];
+        final count = _unwrapGuard(
+            await self.evaluateInjected('() => window.__pwDart.guard('
+                '() => window.__pwDart.count(${jsonEncode(frameParts)}))'));
+        for (var i = 0; i < (count as num); i++) {
+          final handle = await self.evaluateHandleInjected(
+              '() => ${_resolverJs([...frameParts, Selectors.nth(i)], false)}');
+          final child = await self.page.contentFrame(handle);
+          await handle.dispose().catchError((_) {});
+          if (child != null) collect(child);
+        }
+      } catch (_) {}
+    }
     final result = <({CoreFrame frame, List<Map<String, dynamic>> parts})>[];
     final seen = <CoreFrame>{};
     for (final start in candidates) {
       final ({CoreFrame frame, List<Map<String, dynamic>> parts}) resolved;
       try {
-        resolved = await _resolveFramesFrom(start, rest, strict);
+        resolved = await _resolveFramesFrom(start,
+            scope != null && start == self ? [scope, ...rest] : rest, strict);
       } on _NotResolved {
         continue;
       } on ElementError {
@@ -1161,11 +1212,16 @@ class LocatorImpl extends Locator {
           'strict mode violation: ${_selector.description}');
     }
     final previews = (map['previews'] as List? ?? const []);
+    final selectors = (map['selectors'] as List? ?? const []);
     final buffer = StringBuffer('strict mode violation: '
         '${_describeParts(parts ?? _selector.parts)} resolved to $count '
         'elements:');
     for (var i = 0; i < previews.length; i++) {
+      final selector = i < selectors.length ? selectors[i] : null;
       buffer.write('\n    ${i + 1}) ${previews[i]}');
+      if (selector is String) {
+        buffer.write(' aka ${asLocator(Languages.javascript, selector)}');
+      }
     }
     if (count is num && count > previews.length) {
       buffer.write('\n    ...');
@@ -1238,15 +1294,20 @@ class LocatorImpl extends Locator {
         ? 'visible, enabled and stable'
         : 'visible and stable';
     void logAttempt() {
-      logToCall(counter.count++ == 0
-          ? 'attempting $action action$suffix'
-          : 'retrying $action action$suffix');
+      if (counter.announced) {
+        counter.announced = false;
+      } else {
+        logToCall(counter.count++ == 0
+            ? 'attempting $action action$suffix'
+            : 'retrying $action action$suffix');
+      }
       if (!force) logToCall('  waiting for element to be $waitingFor');
     }
 
     return _poll(timeout ?? _defaultTimeout,
         noAutoWaiting: noAutoWaiting,
         reportedTimeout: reportedTimeout, () async {
+      if (action != null) await counter.backoff(action, suffix);
       if (!force && preChecks && !noAutoWaiting) await _actionPreChecks();
       final resolved = await _resolveFrames(strict);
       var parts = resolved.parts;
@@ -1278,6 +1339,16 @@ class LocatorImpl extends Locator {
       ''');
       try {
         _unwrap(result, parts, action == null ? null : logAttempt);
+      } on _NotResolved catch (error) {
+        // Upstream retries these with its backoff; waiting for the element to
+        // be visible, enabled or stable happens within an attempt.
+        final reason = '${error.reason}';
+        if (action != null &&
+            (reason.endsWith(' intercepts pointer events') ||
+                reason == 'element is outside of the viewport')) {
+          counter.pendingBackoff = true;
+        }
+        rethrow;
       } on ElementNotAttachedError {
         if (beforeStable == null) rethrow;
         throw _NotResolved('element was detached from the DOM, retrying',
@@ -1339,7 +1410,6 @@ class LocatorImpl extends Locator {
     final deadline = DateTime.now().add(total);
     final attempts = _Attempts();
     final noAutoWaiting = currentActionTestHooks?.noAutoWaiting ?? false;
-    var retries = 0;
     while (true) {
       final left = deadline.difference(DateTime.now());
       final target = await _waitForActionable(
@@ -1388,14 +1458,9 @@ class LocatorImpl extends Locator {
             '${formatCurrentCallLog()}',
             timeout: total);
       }
-      // dom.ts#_retryAction waits a little longer after each miss.
-      const waits = [0, 20, 100, 100, 500];
-      final wait = waits[retries < waits.length ? retries : waits.length - 1];
-      retries++;
-      if (wait > 0) {
-        logToCall('  waiting ${wait}ms');
-        await Future<void>.delayed(Duration(milliseconds: wait));
-      }
+      // dom.ts#_retryAction waits a little longer after each miss; the next
+      // attempt logs it.
+      attempts.pendingBackoff = true;
     }
   }
 
@@ -1712,7 +1777,7 @@ class LocatorImpl extends Locator {
   @override
   Future<List<int>> screenshot({
     String? path,
-    String type = 'png',
+    String? type,
     int? quality,
     String scale = 'device',
     Duration? timeout,
@@ -1727,7 +1792,7 @@ class LocatorImpl extends Locator {
       _call('screenshot', {'selector': _selector.description, 'type': type},
           () async {
         final options = CoreScreenshotOptions(
-          type: type,
+          type: determineScreenshotType(type: type, path: path),
           quality: quality,
           scale: scale,
           mask: await coreMaskFor(mask),
@@ -2053,26 +2118,69 @@ class LocatorImpl extends Locator {
           {Duration? timeout, bool strict = true}) =>
       _call('scrollIntoViewIfNeeded', {'selector': _selector.description},
           () async {
-        await _run(
-            "el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });",
-            states: const ['stable'],
-            timeout: timeout,
-            strict: strict);
+        // dom.ts#_waitAndScrollIntoViewIfNeeded: the element is waited to be
+        // stable, then the engine scrolls it (also a display: contents one,
+        // through its children). A node with no layout box (display: none)
+        // is retried as any action, with upstream's backoff.
+        var attempt = 0;
+        await _poll(timeout ?? _defaultTimeout, () async {
+          if (attempt == 0) {
+            logToCall('attempting scroll into view action');
+          } else {
+            logToCall('retrying scroll into view action');
+            const waits = [0, 20, 100, 100, 500];
+            final wait = waits[
+                attempt - 1 < waits.length ? attempt - 1 : waits.length - 1];
+            if (wait > 0) {
+              logToCall('  waiting ${wait}ms');
+              await Future<void>.delayed(Duration(milliseconds: wait));
+            }
+          }
+          attempt++;
+          logToCall('  waiting for element to be stable');
+          final resolved = await _resolveFrames(strict);
+          final parts = resolved.parts;
+          // The stable check compares the box with the previous animation
+          // frame's, so it is asked again until it can answer.
+          while (true) {
+            final result = await resolved.frame.evaluateInjected('''
+              () => window.__pwDart.run(${jsonEncode(parts)}, $strict,
+                  ['stable'], (el) => null)
+            ''');
+            try {
+              _unwrap(result, parts);
+              break;
+            } on _NotResolved catch (error) {
+              if ('${error.reason}' != 'element is not stable') rethrow;
+            }
+            await Future<void>.delayed(const Duration(milliseconds: 16));
+          }
+          final handle = await resolved.frame
+              .evaluateHandleInjected('() => ${_resolverJs(parts, strict)}');
+          final String outcome;
+          try {
+            outcome =
+                await resolved.frame.page.scrollRectIntoViewIfNeeded(handle);
+          } finally {
+            await handle.dispose().catchError((Object _) {});
+          }
+          if (outcome == 'error:notvisible') {
+            throw _NotResolved('element is not visible');
+          }
+          if (outcome == 'error:notconnected') {
+            if (_isHandleOnly) throw ElementNotAttachedError();
+            throw _NotResolved('element is not attached to the DOM');
+          }
+        });
       });
 
   @override
   Future<void> selectText({Duration? timeout, bool strict = true}) =>
       _call('selectText', {'selector': _selector.description}, () async {
+        // injectedScript.ts#selectText: a <label> selects its control.
         await _run('''
-        if (typeof el.select === 'function') {
-          el.select();
-        } else {
-          const range = el.ownerDocument.createRange();
-          range.selectNodeContents(el);
-          const selection = el.ownerDocument.defaultView.getSelection();
-          selection.removeAllRanges();
-          selection.addRange(range);
-        }
+        if (window.__pwDart.selectText(el) === 'error:notconnected')
+          throw new Error('Element is not attached to the DOM');
       ''', states: const ['visible'], timeout: timeout, strict: strict);
       });
 
@@ -2156,14 +2264,20 @@ class LocatorImpl extends Locator {
       () => _poll(_defaultTimeout, () async {
             if (_isAnyFrame) {
               _checkFrameParts();
-              var total = 0;
-              for (final match in await _resolveAnyFrame(false)) {
-                final result = await match.frame.evaluateInjected(
-                    '() => window.__pwDart.guard('
-                    '() => window.__pwDart.count(${jsonEncode(match.parts)}))');
-                total += (_unwrapGuard(result) as num).toInt();
+              // Upstream's queryCount: only the frames with matches answer,
+              // and more than one of them is an error, not a sum.
+              final matches = await _resolveAnyFrame(false);
+              if (matches.isEmpty) return 0;
+              if (matches.length > 1) {
+                throw ElementError(
+                    'frameLocator() matched elements in multiple frames, '
+                    'while querying "$this"');
               }
-              return total;
+              final match = matches.single;
+              final result = await match.frame.evaluateInjected(
+                  '() => window.__pwDart.guard('
+                  '() => window.__pwDart.count(${jsonEncode(match.parts)}))');
+              return (_unwrapGuard(result) as num).toInt();
             }
             final ({
               CoreFrame frame,
@@ -2299,13 +2413,19 @@ class LocatorImpl extends Locator {
 
   // ------------------------------------------------------------ evaluation
 
+  /// locator.ts#evaluate: the element is resolved as a handle and the
+  /// function runs on it, so a promise is awaited and the value comes back
+  /// through the evaluation serializer, as [ElementHandle.evaluate]'s.
   @override
   Future<dynamic> evaluate(String expression,
-          {Object? arg, Duration? timeout, bool strict = true}) =>
-      withArgument(
-          arg,
-          (argJs) => _run('return ($expression)(el, $argJs);',
-              timeout: timeout, strict: strict));
+      {Object? arg, Duration? timeout, bool strict = true}) async {
+    final handle = await elementHandle(timeout: timeout, strict: strict);
+    try {
+      return await handle.evaluate(expression, arg: arg);
+    } finally {
+      await handle.dispose().catchError((Object _) {});
+    }
+  }
 
   @override
   Future<dynamic> evaluateAll(String expression, {Object? arg}) =>
@@ -2319,11 +2439,18 @@ class LocatorImpl extends Locator {
           return _unwrapGuard(await _frame.coreFrame.evaluateInjected(
               '() => window.__pwDart.guard(() => ($expression)([], $argJs))'));
         }
-        final result = await resolved.frame
-            .evaluateInjected('() => window.__pwDart.guard(() => ($expression)('
-                'window.__pwDart.queryAll(${jsonEncode(resolved.parts)}), '
-                '$argJs))');
-        return _unwrapGuard(result);
+        // frames.ts#evalOnSelectorAll: the elements, as one array handle,
+        // then the function on it, so a promise is awaited and the value
+        // goes through the evaluation serializer.
+        final elements = await resolved.frame.evaluateHandleInjected(
+            '() => window.__pwDart.queryAll(${jsonEncode(resolved.parts)})');
+        final array = FrameImpl(resolved.frame, _frame.page() as PageImpl)
+            .wrapHandle(elements);
+        try {
+          return await array.evaluate(expression, arg: arg);
+        } finally {
+          await array.dispose().catchError((Object _) {});
+        }
       });
 
   @override
@@ -2344,7 +2471,11 @@ class LocatorImpl extends Locator {
         states: const [], timeout: timeout, strict: strict);
     final handle =
         await target.frame.evaluateHandleInjected('() => ${target.resolver}');
-    final wrapped = _wrapHandle(handle);
+    // The element lives in the frame the selector led to, not necessarily
+    // this locator's.
+    final wrapped = identical(target.frame, _frame.coreFrame)
+        ? _wrapHandle(handle)
+        : FrameImpl(target.frame, _frame.page() as PageImpl).wrapHandle(handle);
     if (wrapped is! ElementHandle) {
       throw StateError(
           '${_selector.description} did not resolve to an element');
@@ -2475,8 +2606,35 @@ class LocatorImpl extends Locator {
 /// attempt has one.
 /// How many times an action has been attempted, shared by the waits of one
 /// pointer action so that the call log says `retrying` after a miss.
+/// The attempts of one action, across the calls that make them.
+///
+/// [backoffs] counts the retries that wait upstream's backoff (dom.ts
+/// `_retryAction`: 0, 20, 100, 100, then 500ms), the ones after the element
+/// was hit-tested away or left the viewport; [pendingBackoff] says the next
+/// attempt is one, and [announced] that its `retrying` line is already out.
 class _Attempts {
   int count = 0;
+  int backoffs = 0;
+  bool pendingBackoff = false;
+  bool announced = false;
+
+  static const _waits = [0, 20, 100, 100, 500];
+
+  /// Logs `retrying <action> action` and waits the backoff, when due.
+  Future<void> backoff(String action, String suffix) async {
+    if (!pendingBackoff) return;
+    pendingBackoff = false;
+    final wait =
+        _waits[backoffs < _waits.length ? backoffs : _waits.length - 1];
+    backoffs++;
+    logToCall('retrying $action action$suffix');
+    count++;
+    announced = true;
+    if (wait > 0) {
+      logToCall('  waiting ${wait}ms');
+      await Future<void>.delayed(Duration(milliseconds: wait));
+    }
+  }
 }
 
 class _NotResolved implements Exception {

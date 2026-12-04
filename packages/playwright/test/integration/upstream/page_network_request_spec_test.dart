@@ -89,12 +89,6 @@ void main() {
         ? 'upstream it.fail: Curl does not show accept-encoding and '
             'accept-language'
         : null;
-    // Chromium e WebKit nao preenchem `CoreRequest.rawHeaders`, entao
-    // `allHeaders()`/`headersArray()` devolvem os cabecalhos provisorios.
-    final rawHeadersBug = t.isChromium || t.isWebKit
-        ? 'BUG: allHeaders()/headersArray() do pedido sem os cabecalhos crus '
-            '(Connection, Host, Accept-Encoding, Cookie...)'
-        : null;
 
     test('should work for main frame navigation request', () async {
       final requests = <Request>[];
@@ -175,7 +169,7 @@ void main() {
       final response = await page().goto('${t.server.PREFIX}/empty.html');
       final headers = await response!.request().allHeaders();
       expect(headers, _adjustServerHeaders(_nodeHeaders(serverRequest!), t));
-    }, skip: rawHeadersBug ?? curlFail);
+    }, skip: curlFail);
 
     test('should not return allHeaders() until they are available', () async {
       Future<Map<String, String>>? requestHeadersPromise;
@@ -206,7 +200,7 @@ void main() {
 
       final responseHeaders = await responseHeadersPromise!;
       expect(responseHeaders['foo'], 'bar');
-    }, skip: rawHeadersBug ?? curlFail);
+    }, skip: curlFail);
 
     test('should get the same headers as the server CORS', () async {
       await page().goto('${t.server.PREFIX}/empty.html');
@@ -227,7 +221,7 @@ void main() {
       final response = await responsePromise;
       final headers = await response.request().allHeaders();
       expect(headers, _adjustServerHeaders(_nodeHeaders(serverRequest!), t));
-    }, skip: rawHeadersBug ?? curlFail);
+    }, skip: curlFail);
 
     test('should not get preflight CORS requests when intercepting', () async {
       await page().goto('${t.server.PREFIX}/empty.html');
@@ -390,7 +384,7 @@ void main() {
       await page().click('input[type=submit]');
       expect(request, isNotNull);
       expect(request!.postDataJSON(), {'foo': 'bar', 'baz': '123'});
-    }, skip: 'BUG: click nao espera a navegacao que inicia');
+    });
 
     // https://github.com/microsoft/playwright/issues/29872
     test(
@@ -537,7 +531,7 @@ void main() {
       expect(await request.headerValue('header-a'),
           'value-a, value-a-1, value-a-2');
       expect(await request.headerValue('not-there'), null);
-    }, skip: rawHeadersBug);
+    });
 
     test('should report raw response headers in redirects', () async {
       // O `server.setExtraHeaders` + `setRedirect` do upstream.
@@ -594,7 +588,7 @@ void main() {
       final response = await page().goto(t.server.EMPTY_PAGE);
       final cookie = (await response!.request().allHeaders())['cookie'];
       expect(cookie, 'myCookie=myValue; myOtherCookie=myOtherValue');
-    }, skip: rawHeadersBug);
+    });
 
     test('should not allow to access frame on popup main request', () async {
       await page().setContent(
@@ -619,13 +613,7 @@ void main() {
       await response!.finished();
       await popupPromise;
       await clicked;
-    },
-        skip: switch (t.browserName) {
-          'chromium' => 'BUG: o click no link target=_blank nao termina',
-          'firefox' =>
-            'BUG: o contexto nao emite request para o pedido principal do popup',
-          _ => 'BUG: request.frame() do pedido principal do popup nao lanca',
-        });
+    });
 
     // https://github.com/microsoft/playwright/issues/28779
     // https://github.com/microsoft/playwright/issues/29441

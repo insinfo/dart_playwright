@@ -3,7 +3,8 @@ import 'cr_js_handle.dart';
 
 /// Represents a DOM element in the page.
 class CrElementHandle extends CrJSHandle implements CoreElementHandle {
-  CrElementHandle(dynamic context, String objectId) : super(context, objectId);
+  CrElementHandle(dynamic context, String objectId)
+      : super(context, objectId, preview: 'JSHandle@node');
 
   /// Get the text content of this element.
   Future<String> textContent() async {

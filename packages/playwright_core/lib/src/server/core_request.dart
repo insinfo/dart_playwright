@@ -2,6 +2,11 @@ import 'dart:async';
 
 import 'core_page.dart' show CorePage, CoreFrame, CoreWorker;
 import 'core_response.dart';
+import 'core_web_socket.dart' show headersObjectToArray;
+
+/// One header as it appeared on the wire: upstream's `HeadersArray` entry.
+/// A header sent more than once is several entries.
+typedef CoreHeader = ({String name, String value});
 
 /// The resource types upstream documents for `Request.resourceType()`.
 ///
@@ -54,11 +59,10 @@ class CoreResourceTiming {
   });
 }
 
-/// Byte counts for one request/response pair.
+/// Byte counts for one request/response pair, upstream's `ResourceSizes`.
 ///
-/// A field is `-1` when the engine does not report it: Firefox has no header
-/// sizes at all and WebKit has no transfer size, and saying `-1` is more
-/// honest than saying `0`.
+/// What an engine does not measure is computed from the headers, as
+/// network.ts#Response.internalSizes does; see [CoreResponseState.sizes].
 class CoreResourceSizes {
   final int requestBodySize;
   final int requestHeadersSize;
@@ -110,10 +114,21 @@ abstract class CoreRequest {
   /// engine can tell.
   Map<String, String> get headers;
 
-  /// The headers actually sent, or null when the engine does not report them
-  /// separately (Firefox never does), in which case [headers] is the best
-  /// answer available.
-  Map<String, String>? get rawHeaders;
+  /// [headers] as upstream's provisional `HeadersArray`, a repeated header
+  /// being several entries.
+  List<CoreHeader> get headersArray;
+
+  /// The headers actually sent, once known: what the engine reported went on
+  /// the wire, or [headersArray] when it reports nothing better (Firefox
+  /// never does). Null while that is still to be told.
+  List<CoreHeader>? get rawHeaders;
+
+  /// [rawHeaders], waiting for the engine to tell them: upstream's
+  /// `internalRawRequestHeaders`.
+  Future<List<CoreHeader>> waitForRawHeaders();
+
+  /// The size of the request body in bytes.
+  int get bodySize;
 
   /// Request body for POST-like requests, when the protocol reports it.
   String? get postData;
@@ -154,9 +169,6 @@ abstract class CoreRequest {
   /// Network timings, available once the response headers arrived.
   CoreResourceTiming get timing;
 
-  /// Byte counts, available once the request finished.
-  CoreResourceSizes get sizes;
-
   /// Completes when the request finished, successfully or not, yielding the
   /// failure text on failure and null on success.
   Future<String?> finished();
@@ -180,8 +192,43 @@ mixin CoreRequestState {
   CoreResponse? response;
   CoreRequest? redirectedFrom;
   CoreRequest? redirectedTo;
-  Map<String, String>? rawHeaders;
   CoreResourceTiming _timing = const CoreResourceTiming();
+
+  final Completer<List<CoreHeader>> _rawHeaders = Completer<List<CoreHeader>>();
+  List<CoreHeader>? _rawHeadersValue;
+
+  /// The provisional headers as an array; an engine whose protocol already
+  /// reports one overrides this.
+  List<CoreHeader> get headersArray =>
+      headersObjectToArray((this as CoreRequest).headers);
+
+  List<CoreHeader>? get rawHeaders => _rawHeadersValue;
+
+  /// network.ts#Request.setRawRequestHeaders: records the headers that went
+  /// on the wire, or, given null, says the provisional ones are all there is.
+  /// The first call wins.
+  void setRawHeaders(List<CoreHeader>? headers) {
+    if (_rawHeaders.isCompleted) return;
+    final value = headers ?? headersArray;
+    _rawHeadersValue = value;
+    _rawHeaders.complete(value);
+  }
+
+  Future<List<CoreHeader>> waitForRawHeaders() => _rawHeaders.future;
+
+  /// network.ts#Request.bodySize.
+  int get bodySize => (this as CoreRequest).postDataBuffer?.length ?? 0;
+
+  /// network.ts#Request._requestHeadersSize: the size of the request line
+  /// and the headers that went out (or the ones a `fallback` set).
+  Future<int> requestHeadersSize() async {
+    final request = this as CoreRequest;
+    final override = overrideHeaders;
+    final headers = override != null
+        ? headersObjectToArray(override)
+        : await waitForRawHeaders();
+    return computeRequestHeadersSize(headers, request.url, request.method);
+  }
 
   /// The page whose network manager reported this request. Set when the page
   /// forwards the event (see `forwardNetworkEvents`) and by the route chain,
@@ -261,7 +308,6 @@ mixin CoreRequestState {
         );
 
   set timing(CoreResourceTiming value) => _timing = value;
-  CoreResourceSizes sizes = const CoreResourceSizes();
 
   /// Completes when the request finished, successfully or not.
   Future<String?> finished() => _finished.future;
@@ -278,7 +324,15 @@ mixin CoreRequestState {
     if (current is CoreResponseState) {
       (current as CoreResponseState).setHttpVersion(null);
     }
-    if (!_finished.isCompleted) _finished.complete(failureText);
+    // Every engine calls this just before it emits `requestFinished` or
+    // `requestFailed`. Upstream's client emits the event and only then
+    // resolves `response.finished()` (browserContext.ts#_onRequestFinished).
+    // Here the events reach the public streams in a microtask, so the
+    // completion waits one microtask too, which keeps it behind them: whoever
+    // awaits `finished()` has already seen the event.
+    scheduleMicrotask(() {
+      if (!_finished.isCompleted) _finished.complete(failureText);
+    });
   }
 
   /// Links this request to the one it redirected from, in both directions.
@@ -367,5 +421,40 @@ class BasicCoreRequest with CoreRequestState implements CoreRequest {
     this.isNavigationRequest = false,
     this.frame,
     this.documentId,
-  }) : headers = headers ?? const <String, String>{};
+  }) : headers = headers ?? const <String, String>{} {
+    setRawHeaders(null);
+  }
+}
+
+int _headersSize(List<CoreHeader> headers) {
+  var result = 0;
+  for (final header in headers) {
+    result += header.name.length + header.value.length + 4; // ': ' + '\r\n'
+  }
+  return result;
+}
+
+/// network.ts#requestHeadersSize: `GET /path HTTP/1.1\r\n` plus the headers.
+int computeRequestHeadersSize(
+    List<CoreHeader> headers, String url, String method) {
+  var result = 4; // 2 spaces + 2 line breaks
+  result += method.length;
+  // `new URL(url).pathname`, which is `/` for a URL without a path.
+  final path = Uri.tryParse(url)?.path ?? '';
+  result += path.isEmpty ? 1 : path.length;
+  result += 8; // the http version
+  result += _headersSize(headers);
+  return result;
+}
+
+/// network.ts#responseHeadersSize: `HTTP/1.1 200 OK\r\n`, the headers and
+/// the blank line.
+int computeResponseHeadersSize(List<CoreHeader> headers, String statusText) {
+  var result = 4; // 2 spaces + 2 line breaks
+  result += 8; // the http version
+  result += 3; // the status code
+  result += statusText.length;
+  result += _headersSize(headers);
+  result += 2; // '\r\n'
+  return result;
 }

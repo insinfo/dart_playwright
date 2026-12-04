@@ -15,15 +15,14 @@
 /// `http://example.com:80/x` match a request whose URL reads
 /// `http://example.com/x`.
 ///
-/// Two deliberate differences from upstream, both forced by `dart:core`'s
-/// [Uri] where upstream leans on the browser's `URL`:
+/// Where upstream leans on the browser's `URL`, this leans on `dart:core`'s
+/// [Uri], plus what [Uri] does not do itself: `new URL('http://münchen.de/')`
+/// yields `http://xn--mnchen-3ya.de/`, while [Uri] percent-encodes the host
+/// (`http://m%C3%BCnchen.de/`), so an IDN host is turned into its punycode
+/// (`xn--`) form here, the way the browser reports the request URL.
 ///
-/// * **No punycode.** `new URL('http://münchen.de/')` yields
-///   `http://xn--mnchen-3ya.de/`, so upstream's glob matches a request URL
-///   that the engine already reported in its ASCII form. [Uri] percent-encodes
-///   the host instead (`http://m%C3%BCnchen.de/`), so an IDN host written in
-///   Unicode in the glob does not match. Write the host in its `xn--` form, or
-///   use a [RegExp]. There is a test that pins this divergence down.
+/// One deliberate difference from upstream:
+///
 /// * **`URLPattern` is not a match type.** Upstream additionally accepts a
 ///   `URLPattern` object, which is a browser/Node 24 global with no `dart:core`
 ///   equivalent. A [RegExp] or a predicate covers the same ground here.
@@ -310,6 +309,7 @@ Uri? _parseURL(String url) {
 /// special-scheme URL always carries at least a `/` path, so
 /// `http://example.com` serializes as `http://example.com/`.
 String _serialize(Uri url) {
+  url = _asciiHost(url);
   if (_specialSchemes.contains(url.scheme) &&
       url.path.isEmpty &&
       url.hasAuthority) {
@@ -318,10 +318,93 @@ String _serialize(Uri url) {
   return url.toString();
 }
 
+/// [url] with its host the way `new URL()` serializes a special-scheme host:
+/// lower-cased, and each non-ASCII label in punycode (`domainToASCII`).
+/// [Uri] keeps such a host percent-encoded instead.
+Uri _asciiHost(Uri url) {
+  if (!_specialSchemes.contains(url.scheme) || !url.host.contains('%')) {
+    return url;
+  }
+  final String host;
+  try {
+    host = Uri.decodeComponent(url.host);
+  } catch (_) {
+    return url;
+  }
+  final labels = host.toLowerCase().split('.');
+  final ascii = [
+    for (final label in labels)
+      label.codeUnits.every((c) => c < 0x80)
+          ? label
+          : 'xn--${_punycodeEncode(label)}',
+  ].join('.');
+  return url.replace(host: ascii);
+}
+
+/// RFC 3492 punycode encoding of one label (without the `xn--` prefix).
+String _punycodeEncode(String label) {
+  const base = 36, tMin = 1, tMax = 26, skew = 38, damp = 700;
+  const initialBias = 72, initialN = 128;
+  final input = label.runes.toList();
+  final output = StringBuffer();
+  for (final c in input) {
+    if (c < 0x80) output.writeCharCode(c);
+  }
+  final basicLength = output.length;
+  var handled = basicLength;
+  if (basicLength > 0) output.write('-');
+
+  int digit(int d) => d < 26 ? 0x61 + d : 0x30 + d - 26;
+  int adapt(int delta, int numPoints, bool firstTime) {
+    delta = firstTime ? delta ~/ damp : delta >> 1;
+    delta += delta ~/ numPoints;
+    var k = 0;
+    while (delta > ((base - tMin) * tMax) >> 1) {
+      delta ~/= base - tMin;
+      k += base;
+    }
+    return k + (base - tMin + 1) * delta ~/ (delta + skew);
+  }
+
+  var n = initialN, delta = 0, bias = initialBias;
+  while (handled < input.length) {
+    var m = 0x7fffffff;
+    for (final c in input) {
+      if (c >= n && c < m) m = c;
+    }
+    delta += (m - n) * (handled + 1);
+    n = m;
+    for (final c in input) {
+      if (c < n) delta++;
+      if (c == n) {
+        var q = delta;
+        for (var k = base;; k += base) {
+          final t = k <= bias
+              ? tMin
+              : k >= bias + tMax
+                  ? tMax
+                  : k - bias;
+          if (q < t) break;
+          output.writeCharCode(digit(t + (q - t) % (base - t)));
+          q = (q - t) ~/ (base - t);
+        }
+        output.writeCharCode(digit(q));
+        bias = adapt(delta, handled + 1, handled == basicLength);
+        delta = 0;
+        handled++;
+      }
+    }
+    delta++;
+    n++;
+  }
+  return output.toString();
+}
+
 /// JavaScript's `URL.origin`, which is the literal string `'null'` for a
 /// scheme the standard does not give an origin to.
 String _origin(Uri url) {
   if (!_schemesWithOrigin.contains(url.scheme)) return 'null';
+  url = _asciiHost(url);
   final port = url.hasPort ? ':${url.port}' : '';
   return '${url.scheme}://${url.host}$port';
 }

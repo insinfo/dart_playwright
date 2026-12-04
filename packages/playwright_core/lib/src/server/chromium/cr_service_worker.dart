@@ -53,10 +53,15 @@ class CrServiceWorker extends CoreWorker {
       final description = event['context'] as Map<String, dynamic>? ?? const {};
       createExecutionContext(
           CrExecutionContext(session, (description['id'] as num?)?.toInt()));
-      // The worker was never paused (see CrBrowser._initialize), so its
-      // script has already run by the time the context is announced.
-      workerScriptLoaded();
+      if (context.browser.majorVersion < 143) workerScriptLoaded();
     });
+    // crServiceWorker.ts: the context can be announced before the script
+    // ran — a page's auto-attach holds a worker it controls paused until it
+    // lets go — and from Chromium 143 on this event says when it did.
+    if (context.browser.majorVersion >= 143) {
+      session.on('Inspector.workerScriptLoaded',
+          ([dynamic _]) => workerScriptLoaded());
+    }
     session.on('Inspector.targetCrashed', ([dynamic _]) {
       destroyExecutionContext();
     });
@@ -71,7 +76,7 @@ class CrServiceWorker extends CoreWorker {
           : null;
       final message = CoreConsoleMessage(
         type: normalizeConsoleType(event['type'] as String?),
-        text: describeConsoleArgs(event['args']),
+        text: describeConsoleArgs(event['args'], RemoteObjectDialect.chromium),
         location: CoreSourceLocation(
           url: top?['url'] as String? ?? '',
           lineNumber: (top?['lineNumber'] as num?)?.toInt() ?? 0,

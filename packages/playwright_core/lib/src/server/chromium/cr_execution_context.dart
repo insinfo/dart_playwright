@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:playwright_protocol/playwright_protocol.dart';
+import '../remote_object_preview.dart';
 import '../core_js_handle.dart';
 import '../core_page.dart';
 import 'cr_js_handle.dart';
@@ -66,17 +67,22 @@ class CrExecutionContext implements CoreExecutionContext {
           'JavaScript evaluation failed: ${result['exceptionDetails']}');
     }
 
-    final objectId = result['result']['objectId'] as String?;
+    return createHandle(result['result'] as Map<String, dynamic>);
+  }
+
+  /// crExecutionContext.ts#createHandle.
+  CoreJSHandle createHandle(Map<String, dynamic> remoteObject) {
+    final objectId = remoteObject['objectId'] as String?;
     if (objectId == null) {
       throw PlaywrightException(
-          'Expected a handle, got ${result['result']['type']}');
+          'Expected a handle, got ${remoteObject['type']}');
     }
-    final subtype = result['result']['subtype'] as String?;
-
-    if (subtype == 'node') {
+    if (remoteObject['subtype'] == 'node') {
       return CrElementHandle(this, objectId);
     }
-    return CrJSHandle(this, objectId);
+    return CrJSHandle(this, objectId,
+        preview:
+            remoteObjectPreview(remoteObject, RemoteObjectDialect.chromium));
   }
 
   /// Legacy alias kept for the engine-level `evaluate` entry points.

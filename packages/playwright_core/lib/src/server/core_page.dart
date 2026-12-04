@@ -17,6 +17,7 @@ import 'dialog.dart';
 import 'trace/trace_utils.dart';
 import 'keyboard.dart';
 import 'core_js_handle.dart';
+import 'remote_object_preview.dart' show jsString;
 import 'core_request.dart';
 import 'core_response.dart';
 import 'core_route.dart';
@@ -26,6 +27,8 @@ import 'injected/injected_script_source.dart';
 import 'init_scripts.dart';
 import 'core_web_socket.dart';
 import 'core_worker.dart';
+export 'remote_object_preview.dart'
+    show describeConsoleArgs, RemoteObjectDialect;
 export 'core_web_socket.dart'
     show
         CorePageWebSockets,
@@ -267,6 +270,11 @@ abstract class CorePage extends EventEmitter {
   /// `scrollIntoView`, it also scrolls ancestor frames in another origin.
   /// Best effort; a node with no layout box is left alone.
   Future<void> scrollIntoViewIfNeeded(CoreJSHandle handle);
+
+  /// Upstream's `scrollRectIntoViewIfNeeded`, with its outcome: `done`,
+  /// `error:notvisible` for a node with no layout box (display: none) or
+  /// `error:notconnected` for a node no longer in its document.
+  Future<String> scrollRectIntoViewIfNeeded(CoreJSHandle handle);
 
   /// The engine id of the frame whose document the node behind [handle]
   /// belongs to (upstream's `getOwnerFrame`). It may be a frame of another
@@ -819,30 +827,40 @@ mixin CorePageScreenshot {
   /// beyond it).
   Future<({CoreRect rect, bool fitsViewport})> screenshotRectFor(
       CoreScreenshotOptions options) async {
-    final metrics = await evaluate('''
-      () => ({
-        scrollX: window.scrollX,
-        scrollY: window.scrollY,
-        viewportWidth: window.innerWidth,
-        viewportHeight: window.innerHeight,
-        documentWidth: Math.max(
-            document.body ? document.body.scrollWidth : 0,
-            document.documentElement.scrollWidth,
-            document.body ? document.body.offsetWidth : 0,
-            document.documentElement.offsetWidth,
-            document.body ? document.body.clientWidth : 0,
-            document.documentElement.clientWidth),
-        documentHeight: Math.max(
-            document.body ? document.body.scrollHeight : 0,
-            document.documentElement.scrollHeight,
-            document.body ? document.body.offsetHeight : 0,
-            document.documentElement.offsetHeight,
-            document.body ? document.body.clientHeight : 0,
-            document.documentElement.clientHeight),
-      })
-    ''') as Map;
+    // One string rather than an object: upstream reads these in the utility
+    // world, out of the page's reach, while here they come from the main
+    // one, where Juggler serializes an object result with the page's own
+    // `Array` (a page that deleted it fails every Firefox evaluation that
+    // returns one). A string is returned as is on every engine.
+    final raw = await _evaluateAcrossNavigations('''
+      () => {
+        const body = document.body;
+        const root = document.documentElement;
+        const max = (a, b) => (a > b ? a : b);
+        const documentWidth = max(max(max(body ? body.scrollWidth : 0,
+            root.scrollWidth), max(body ? body.offsetWidth : 0,
+            root.offsetWidth)), max(body ? body.clientWidth : 0,
+            root.clientWidth));
+        const documentHeight = max(max(max(body ? body.scrollHeight : 0,
+            root.scrollHeight), max(body ? body.offsetHeight : 0,
+            root.offsetHeight)), max(body ? body.clientHeight : 0,
+            root.clientHeight));
+        return window.scrollX + ' ' + window.scrollY + ' ' +
+            window.innerWidth + ' ' + window.innerHeight + ' ' +
+            documentWidth + ' ' + documentHeight;
+      }
+    ''') as String;
+    final values = raw.split(' ').map(double.parse).toList();
+    final metrics = <String, double>{
+      'scrollX': values[0],
+      'scrollY': values[1],
+      'viewportWidth': values[2],
+      'viewportHeight': values[3],
+      'documentWidth': values[4],
+      'documentHeight': values[5],
+    };
 
-    double number(String key) => (metrics[key] as num).toDouble();
+    double number(String key) => metrics[key]!;
     final viewportWidth = number('viewportWidth');
     final viewportHeight = number('viewportHeight');
 
@@ -879,6 +897,23 @@ mixin CorePageScreenshot {
                 height: clip.height),
             viewport);
     return (rect: rect.enclosingIntRect, fitsViewport: true);
+  }
+
+  /// screenshotter.ts reads the page's sizes with
+  /// `waitForFunctionValueInUtility`, which starts over in the next document
+  /// when a navigation takes the current one away: a screenshot taken while
+  /// the page navigates captures whatever document is there.
+  Future<dynamic> _evaluateAcrossNavigations(String expression) async {
+    for (var attempt = 0;; attempt++) {
+      try {
+        return await evaluateInjected(frames.first, expression);
+      } catch (error) {
+        if (!isExecutionContextGone(error) || attempt >= 100) {
+          rethrow;
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+    }
   }
 
   static CoreRect _intersect(CoreRect rect, CoreRect bounds) {
@@ -932,12 +967,11 @@ mixin CorePageScreenshot {
           ${options.disableAnimations},
           $sync)
     ''');
-    // Upstream waits for `document.fonts.ready` in the frame that owns the
-    // capture; a page that never settles its fonts would otherwise hang, so
-    // the wait is bounded here and a timeout is not an error.
-    await evaluate('() => document.fonts.ready')
-        .timeout(const Duration(seconds: 5))
-        .catchError((Object _) => null);
+    // screenshotter.ts: the fonts of the frame that owns the capture,
+    // bounded by the call's own timeout (the caller's), not by one of ours.
+    options.log?.call('waiting for fonts to load...');
+    await evaluate('() => document.fonts.ready').catchError((Object _) => null);
+    options.log?.call('fonts loaded');
   }
 
   /// Undoes [preparePageForScreenshot]. Never throws: the page may be gone.
@@ -1279,7 +1313,11 @@ CorePageError pageErrorFromCdpExceptionDetails(Map<String, dynamic> details) {
   String messageWithStack;
   if (exception != null) {
     messageWithStack =
-        exception['description'] as String? ?? '${exception['value']}';
+        // `String(exception.value)`: `throw undefined` reads `undefined`.
+        exception['description'] as String? ??
+            (exception['type'] == 'undefined'
+                ? 'undefined'
+                : jsString(exception['value']));
   } else {
     messageWithStack = details['text'] as String? ?? '';
   }
@@ -1306,37 +1344,6 @@ CorePageError pageErrorFromCdpExceptionDetails(Map<String, dynamic> details) {
   return CorePageError(name: name, message: split.message, stack: stack);
 }
 
-/// Renders one `Runtime.RemoteObject` (CDP, WebKit) or Juggler remote object
-/// the way devtools would show it in the console.
-///
-/// Primitives print as their value; everything else falls back to the
-/// engine-provided description (`Object`, `Array(3)`, a function's source).
-/// Upstream instead builds a JSHandle per argument and calls `preview()` on
-/// it; that needs the whole handle machinery for what is, in practice, the
-/// same string for every value a test asserts on.
-String describeRemoteObject(dynamic remoteObject) {
-  if (remoteObject is! Map) return '${remoteObject ?? ''}';
-  final unserializable = remoteObject['unserializableValue'];
-  if (unserializable != null) return '$unserializable';
-  if (remoteObject.containsKey('value') && remoteObject['objectId'] == null) {
-    final value = remoteObject['value'];
-    if (value is String) return value;
-    return jsonEncode(value);
-  }
-  final description = remoteObject['description'];
-  if (description != null) return '$description';
-  if (remoteObject['subtype'] == 'null') return 'null';
-  final type = remoteObject['type'];
-  if (type == 'undefined') return 'undefined';
-  return '${type ?? ''}';
-}
-
-/// Joins console call arguments with a space, as the devtools console does.
-String describeConsoleArgs(dynamic args) {
-  if (args is! List) return '';
-  return args.map(describeRemoteObject).join(' ');
-}
-
 /// Re-emits the engine network manager's events on the page, where the
 /// public API streams (onRequest/onResponse/...) listen.
 void forwardNetworkEvents(EventEmitter networkManager, EventEmitter page) {
@@ -1358,6 +1365,13 @@ void forwardNetworkEvents(EventEmitter networkManager, EventEmitter page) {
         request.resolveFrame();
       }
       page.emit(event, payload);
+      // frames.ts#requestStarted emits on the context whether or not the
+      // page was reported: a popup's first request reaches the context's
+      // listeners before its `page` event. Once registered, the context
+      // hears the page's own events (see registerPage).
+      if (page is CorePage && !BrowserContextStorage.isRegisteredPage(page)) {
+        page.browserContext?.emit(event, payload);
+      }
     });
   }
 }
@@ -1587,6 +1601,9 @@ mixin CorePageInputHelpers {
 
   /// See [CorePage.scrollIntoViewIfNeeded].
   Future<void> scrollIntoViewIfNeeded(CoreJSHandle handle);
+
+  /// See [CorePage.scrollRectIntoViewIfNeeded].
+  Future<String> scrollRectIntoViewIfNeeded(CoreJSHandle handle);
 
   /// See [CorePage.getBoundingBox]. Firefox and WebKit answer it from the
   /// content quads, as upstream; Chromium overrides it with the box model.
@@ -1982,4 +1999,17 @@ mixin CorePageInputHelpers {
       await Future.delayed(const Duration(milliseconds: 50));
     }
   }
+}
+
+/// The outcome upstream's `scrollRectIntoViewIfNeeded` gives a protocol
+/// error: the two messages every engine uses for a node it cannot scroll to.
+String scrollOutcomeOf(Object error) {
+  final message = '$error';
+  if (message.contains('Node does not have a layout object')) {
+    return 'error:notvisible';
+  }
+  if (message.contains('Node is detached from document')) {
+    return 'error:notconnected';
+  }
+  throw error;
 }

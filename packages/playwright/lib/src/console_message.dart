@@ -47,7 +47,14 @@ abstract class ConsoleMessage {
 class ConsoleMessageImpl implements ConsoleMessage {
   final core.CoreConsoleMessage _message;
 
-  ConsoleMessageImpl(this._message);
+  /// One public message per engine message: the page, its context and the
+  /// worker all hand out the same object, as upstream's.
+  factory ConsoleMessageImpl(core.CoreConsoleMessage message) =>
+      _instances[message] ??= ConsoleMessageImpl._(message);
+
+  ConsoleMessageImpl._(this._message);
+
+  static final _instances = Expando<ConsoleMessageImpl>('ConsoleMessage');
 
   @override
   String type() => _message.type;
@@ -77,6 +84,7 @@ class ConsoleMessageImpl implements ConsoleMessage {
   @override
   double timestamp() => _message.timestamp;
 
+  /// The message's text, as upstream's console message inspects.
   @override
-  String toString() => _message.toString();
+  String toString() => text();
 }

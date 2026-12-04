@@ -287,6 +287,9 @@ class PageSpecsServer {
     if (!file.existsSync()) {
       response.statusCode = 404;
       response.headers.contentType = ContentType.text;
+      // O 404 do servidor Node do upstream nao manda `nosniff`; com ele o
+      // Chromium recusa um stylesheet text/plain (net::ERR_ABORTED).
+      response.headers.removeAll('x-content-type-options');
       response.write('File not found: ${file.path}');
       await response.close();
       return;

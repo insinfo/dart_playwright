@@ -40,7 +40,11 @@ const _internalCauseToResourceType = <String, String>{
 /// A network request reported by Juggler.
 class FfRequest with CoreRequestState implements CoreRequest {
   final Map<String, dynamic> params;
-  FfRequest(this.params);
+  FfRequest(this.params) {
+    // ffNetworkManager.ts: "raw" headers are the same as "provisional"
+    // headers in Firefox.
+    setRawHeaders(null);
+  }
 
   /// network.ts#Request: the fragment never reaches the server, and Juggler
   /// is the one engine that keeps it in the URL.
@@ -59,6 +63,9 @@ class FfRequest with CoreRequestState implements CoreRequest {
         '${entry['name']}': '${entry['value']}',
     };
   }
+
+  @override
+  List<CoreHeader> get headersArray => _headersArray(params['headers']);
 
   @override
   String? get postData {
@@ -108,7 +115,12 @@ class FfResponse with CoreResponseState implements CoreResponse {
   final dynamic session;
   final Map<String, dynamic> params;
   final FfRequest _request;
-  FfResponse(this.session, this.params, this._request);
+  FfResponse(this.session, this.params, this._request) {
+    // ffNetworkManager.ts#_onResponseReceived: "raw" headers are the
+    // provisional ones in Firefox, and their size is computed from them.
+    setRawHeaders(null);
+    setResponseHeadersSize(null);
+  }
 
   @override
   CoreRequest get request => _request;
@@ -145,6 +157,16 @@ class FfResponse with CoreResponseState implements CoreResponse {
         '${entry['name']}': '${entry['value']}',
     };
   }
+
+  /// ffNetworkManager.ts#parseMultivalueHeaders: Juggler joins a repeated
+  /// header with a comma (a newline for `set-cookie`), which splits it again.
+  @override
+  List<CoreHeader> get headersArray => [
+        for (final header in _headersArray(params['headers']))
+          for (final token in header.value
+              .split(header.name.toLowerCase() == 'set-cookie' ? '\n' : ','))
+            (name: header.name, value: token.trim()),
+      ];
 }
 
 /// Juggler already reports headers as a `{name, value}` list, so there is
@@ -231,6 +253,8 @@ class FfNetworkManager extends EventEmitter {
       return;
     }
     final res = FfResponse(session, params, req);
+    // ffNetworkManager.ts#_onResponseReceived: Juggler flags it directly.
+    res.fromServiceWorker = params['fromServiceWorker'] == true;
 
     final ip = params['remoteIPAddress'];
     final port = params['remotePort'];
@@ -294,12 +318,11 @@ class FfNetworkManager extends EventEmitter {
       return;
     }
     if (requestId != null) _retire(requestId);
-    req.sizes = CoreResourceSizes(
-      requestBodySize: req.postDataBuffer?.length ?? 0,
-      responseBodySize: (params['encodedBodySize'] as num?)?.toInt() ?? -1,
-      transferSize: (params['transferSize'] as num?)?.toInt() ?? -1,
-      // Firefox reports no header sizes at all.
-    );
+    final response = req.response;
+    if (response is FfResponse) {
+      response.setTransferSize((params['transferSize'] as num?)?.toInt());
+      response.setEncodedBodySize((params['encodedBodySize'] as num?)?.toInt());
+    }
     req.markFinished();
     emit('requestFinished', req);
   }
@@ -309,6 +332,11 @@ class FfNetworkManager extends EventEmitter {
     final req = requestId != null ? _requests[requestId] : null;
     if (requestId != null) _retire(requestId);
     if (req == null) return;
+    final response = req.response;
+    if (response is FfResponse) {
+      response.setTransferSize(null);
+      response.setEncodedBodySize(null);
+    }
     req.markFinished(params['errorCode'] as String? ?? 'NS_ERROR_FAILURE');
     emit('requestFailed', req);
   }

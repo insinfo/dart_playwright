@@ -45,8 +45,9 @@ Future<String> _generateFrameSelectorInParent(Frame parent, Frame frame) async {
   try {
     final frameElement = await frame.frameElement();
     if (frameElement != null) {
-      final selector = await frameElement.evaluate(
-          '(element) => window.__pwDart.generateSelectorSimple(element)');
+      final selector = await frameElement
+          .evaluate('(element) => window.__pwDart.generateSelectorSimple('
+              'element, { omitInternalEngines: true })');
       if (selector is String && selector.isNotEmpty) return selector;
     }
   } catch (_) {

@@ -1,5 +1,43 @@
 # Changelog
 
+## 0.1.6
+
+- `CorePage.scrollRectIntoViewIfNeeded` reports upstream's outcome (`done`,
+  `error:notvisible`, `error:notconnected`); `scrollOutcomeOf` maps the
+  engines' protocol errors to it.
+- Remote objects are rendered per engine as upstream's `renderPreview`
+  (`remote_object_preview.dart`): JSHandle previews, console text, sparse
+  arrays. `CoreJSHandle.preview` and `getPropertyHandle`.
+- A page that failed to initialize is still reported, with a dummy main frame,
+  and then closed (`reportFailedPage`); a session that closed throws
+  `TargetClosedException('Target page, context or browser has been closed')`.
+- `publicFrameNavigated` covers same-document navigations; `frameNavigated`
+  stays new-document only. A frame's children are removed before it commits.
+- Every page carries upstream's `builtins` (the timers and `Date` as they were
+  before any script ran) as `window.builtins` and `__playwright_builtins__`.
+- Chromium: new targets start paused and are resumed after their setup, so a
+  worker's or a popup's first requests carry the extra headers and are not
+  lost; requests of a page not yet reported go to its context; worker requests
+  belong to the frame that owns the worker; the raw request and response
+  headers come from the `ExtraInfo` events; an evicted response body is
+  fetched again, as upstream's `createResponseBodyCallback`; the cache is
+  disabled while requests are intercepted; `BlockOriginHeaderModificationOnRedirect`
+  is disabled as upstream does.
+- Firefox: workers are dropped when their frame commits a navigation; the
+  page knows its context from the start; raw headers, sizes and
+  `fromServiceWorker` come from Juggler; the cache is disabled while
+  intercepting.
+- WebKit: workers are dropped when the main frame navigates; raw headers
+  (with `host`), sizes and `fromServiceWorker`; `Console.messageRepeatCountUpdated`
+  repeats the last message; protocol errors are `ProtocolException`; the
+  default user agent and `version()` follow the bundled WebKit.
+- `CoreRequest`/`CoreResponse` keep the headers as a list (`CoreHeader`) and
+  report raw headers and sizes asynchronously, as upstream's `RawHeaders` and
+  `_sizes`; the HAR tracer reads them.
+- Screenshots: upstream's `validate()` messages, the call log of the font
+  wait, metrics read across navigations and returned as a string (Firefox
+  with `window.Array` deleted).
+
 ## 0.1.5
 
 - A route carries the request the network manager reported (Chromium matches

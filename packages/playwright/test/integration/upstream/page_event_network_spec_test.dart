@@ -133,13 +133,7 @@ void main() {
       expect(redirectedFrom.url(), contains('/foo.html'));
       expect(redirectedFrom.redirectedFrom(), isNull);
       expect(redirectedFrom.redirectedTo(), response.request());
-    },
-        skip: t.isWebKit
-            ? 'BUG: response.finished() completa antes de o onRequestFinished '
-                'entregar o evento (o upstream emite o evento e so depois '
-                'resolve o finished); no WebKit o loadingFinished do documento '
-                'chega depois do goto'
-            : false);
+    });
 
     test('should resolve responses after a navigation', () async {
       final responseFromServerCompleter = Completer<HttpResponse>();

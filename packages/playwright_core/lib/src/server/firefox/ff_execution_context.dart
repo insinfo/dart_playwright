@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:playwright_protocol/playwright_protocol.dart';
+import '../remote_object_preview.dart';
 import '../core_element_handle.dart';
 import '../core_js_handle.dart';
 import '../core_page.dart';
@@ -59,7 +60,9 @@ class FfExecutionContext implements CoreExecutionContext {
     if (remoteObject['subtype'] == 'node') {
       return FfElementHandle(this, objectId);
     }
-    return FfJSHandle(this, objectId);
+    return FfJSHandle(this, objectId,
+        preview:
+            remoteObjectPreview(remoteObject, RemoteObjectDialect.firefox));
   }
 
   Future<dynamic> callFunction(
@@ -86,8 +89,10 @@ class FfExecutionContext implements CoreExecutionContext {
 class FfJSHandle implements CoreJSHandle {
   final FfExecutionContext context;
   final String objectId;
+  @override
+  final String? preview;
 
-  FfJSHandle(this.context, this.objectId);
+  FfJSHandle(this.context, this.objectId, {this.preview});
 
   @override
   Future<dynamic> evaluate(String expression) {
@@ -111,6 +116,22 @@ class FfJSHandle implements CoreJSHandle {
   }
 
   @override
+  Future<CoreJSHandle?> getPropertyHandle(String name) async {
+    final result = await context.session.send('Runtime.getObjectProperties', {
+      'executionContextId': context.executionContextId,
+      'objectId': objectId,
+    });
+    for (final property in result['properties'] as List? ?? const []) {
+      final map = property as Map<String, dynamic>;
+      if (map['name'] != name) continue;
+      final value = map['value'];
+      if (value is! Map || value['objectId'] == null) return null;
+      return context.createHandle(value.cast<String, dynamic>());
+    }
+    return null;
+  }
+
+  @override
   Future<void> dispose() async {
     await context.session.send('Runtime.disposeObject', {
       'executionContextId': context.executionContextId,
@@ -121,7 +142,8 @@ class FfJSHandle implements CoreJSHandle {
 
 /// A DOM element living in a Firefox execution context.
 class FfElementHandle extends FfJSHandle implements CoreElementHandle {
-  FfElementHandle(super.context, super.objectId);
+  FfElementHandle(super.context, super.objectId)
+      : super(preview: 'JSHandle@node');
 
   @override
   Future<String> textContent() async {

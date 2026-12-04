@@ -197,9 +197,20 @@ class CoreFrame {
           waitUntil: waitUntil, timeout: timeout, referer: referer);
 
   /// The frame's document title.
+  ///
+  /// frames.ts#_title: never fails. While a navigation takes the document
+  /// away, the title is `Loading <url>` of the document on its way, or empty.
   Future<String> title() async {
-    final result = await evaluate('document.title');
-    return result?.toString() ?? '';
+    try {
+      final result = await evaluate('document.title');
+      return result?.toString() ?? '';
+    } catch (_) {
+      // A closed page still fails, as the call's progress does upstream.
+      if (page.isClosed) rethrow;
+      final url = _pendingDocument?.request?.url;
+      if (url != null) return 'Loading $url';
+      return '';
+    }
   }
 
   /// The frame's full HTML.
@@ -718,7 +729,13 @@ class CoreFrameManager {
       if (request is! CoreRequest) return;
       final frame = _frameOf(request);
       frame?.inflightRequestFinished(request);
-      if (request.isNavigationRequest) frame?.onRequestFailed(request);
+      // Upstream's client hears `requestfailed` before the `goto` that the
+      // failure aborts rejects: the event goes out at once, the reply only
+      // after the server's await chain. The public streams deliver in a
+      // microtask, so the navigation fails one microtask later, behind them.
+      if (request.isNavigationRequest && frame != null) {
+        scheduleMicrotask(() => frame.onRequestFailed(request));
+      }
     });
     page.on('crash', ([dynamic _]) => _disconnect(crashed: true));
     page.on('close', ([dynamic _]) => _disconnect(crashed: false));
@@ -872,6 +889,12 @@ class CoreFrameManager {
     page.emit('frameAttached', frame);
   }
 
+  /// frames.ts#createDummyMainFrameIfNeeded: a page reported without ever
+  /// having attached its main frame still needs one.
+  void createDummyMainFrameIfNeeded() {
+    if (mainFrame == null) frameAttached('<dummy>', null);
+  }
+
   /// frames.ts#frameAttached for a main frame that already exists: a WebKit
   /// cross-process navigation commits a main frame with an id of its own,
   /// and the frame object stays, under the new id.
@@ -901,12 +924,23 @@ class CoreFrameManager {
         _mainFrameCompleter.complete(frame);
       }
     }
+    // frames.ts#frameCommittedNewDocumentNavigation: the old document's
+    // frames went with it. Chromium does not report them detached.
+    removeChildFrames(frame);
     frame.onNavigated(url, name, loaderId);
     page.emit('frameNavigated', frame);
+    page.emit('publicFrameNavigated', frame);
   }
 
+  /// frames.ts#frameCommittedSameDocumentNavigation. The client reports it
+  /// as `framenavigated` too, so it goes out as `publicFrameNavigated` (the
+  /// public event, both kinds) but not as `frameNavigated`, whose listeners
+  /// take it as a new document.
   void frameNavigatedWithinDocument(String frameId, String url) {
-    _frames[frameId]?.onNavigatedWithinDocument(url);
+    final frame = _frames[frameId];
+    if (frame == null) return;
+    frame.onNavigatedWithinDocument(url);
+    page.emit('publicFrameNavigated', frame);
   }
 
   /// Detaches [frame]'s subtree but keeps [frame], as upstream's

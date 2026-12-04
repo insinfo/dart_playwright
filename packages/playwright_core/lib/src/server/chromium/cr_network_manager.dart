@@ -5,6 +5,7 @@ import '../core_browser.dart' show CoreHttpCredentials;
 import '../core_request.dart';
 import '../core_response.dart';
 import '../core_route.dart' show applyHeadersOverrides, httpStatusText;
+import '../core_web_socket.dart' show headersObjectToArray;
 import 'cr_route.dart';
 
 /// Answers a `Fetch.authRequired`, port of `crNetworkManager._onAuthRequired`.
@@ -53,7 +54,9 @@ class CrRequest with CoreRequestState implements CoreRequest {
   /// forgets the overrides at a redirect, so they are applied again here.
   final Map<String, String>? headersOverride;
 
-  /// The route of this request, while it is the one a handler may act on.
+  /// The route this request, or the first hop of its redirect chain, was
+  /// intercepted with: upstream's `_originalRequestRoute`. Redirects are not
+  /// intercepted, so they carry on what that route continued with.
   CrRoute? route;
 
   final dynamic _frameId;
@@ -143,15 +146,72 @@ class CrResponse with CoreResponseState implements CoreResponse {
   @override
   CoreRequest get request => _request;
 
+  /// crNetworkManager.ts#kRefetchSafeResourceTypes.
+  static const _refetchSafeResourceTypes = {
+    'font',
+    'image',
+    'manifest',
+    'media',
+    'script',
+    'stylesheet',
+    'texttrack',
+  };
+
+  /// crNetworkManager.ts#createResponseBodyCallback: Chromium may evict a
+  /// body it no longer needs (a broken image, a prefetched script) and then
+  /// answers with an empty one. When the headers promised content, upstream
+  /// loads the resource again, from the cache when it is there, but only for
+  /// requests that are safe to repeat.
   @override
   Future<List<int>> body() async {
     final result = await session.send('Network.getResponseBody', {
       'requestId': params['requestId'],
     });
     final data = result['body'] as String? ?? '';
-    return result['base64Encoded'] == true
-        ? base64Decode(data)
-        : utf8.encode(data);
+    final expectedLength = int.tryParse(_headerValue('content-length') ?? '');
+    if (data.isNotEmpty || expectedLength == null || expectedLength == 0) {
+      return result['base64Encoded'] == true
+          ? base64Decode(data)
+          : utf8.encode(data);
+    }
+    // No network requests while reading the body of a fulfilled request.
+    if (_request.route?.fulfilled == true) return const [];
+    if (_request.method != 'GET') return const [];
+    if (!_refetchSafeResourceTypes.contains(_request.resourceType)) {
+      final headers = await _request.waitForRawHeaders();
+      final isPrefetch = headers.any((h) =>
+          h.name.toLowerCase() == 'sec-purpose' &&
+          h.value.startsWith('prefetch'));
+      if (!isPrefetch) return const [];
+    }
+    final resource = await session.send('Network.loadNetworkResource', {
+      'url': _request.url,
+      if (_request.serviceWorker == null && _request.frame != null)
+        'frameId': _request.frame,
+      'options': {'disableCache': false, 'includeCredentials': true},
+    });
+    final stream = (resource['resource'] as Map?)?['stream'] as String?;
+    final bytes = <int>[];
+    if (stream == null) return bytes;
+    while (true) {
+      final chunk = await session.send('IO.read', {'handle': stream});
+      final chunkData = chunk['data'] as String? ?? '';
+      bytes.addAll(chunk['base64Encoded'] == true
+          ? base64Decode(chunkData)
+          : utf8.encode(chunkData));
+      if (chunk['eof'] == true) {
+        await session.send('IO.close', {'handle': stream});
+        break;
+      }
+    }
+    return bytes;
+  }
+
+  String? _headerValue(String name) {
+    for (final entry in headers.entries) {
+      if (entry.key.toLowerCase() == name) return entry.value;
+    }
+    return null;
   }
 
   @override
@@ -175,6 +235,12 @@ class CrResponse with CoreResponseState implements CoreResponse {
     if (h is! Map) return const <String, String>{};
     return h.map((key, value) => MapEntry('$key', '$value'));
   }
+
+  /// crNetworkManager.ts#_createResponse: the provisional headers are taken
+  /// as they are, one entry per name CDP reported.
+  @override
+  List<CoreHeader> get headersArray =>
+      headersObjectToArray(_response['headers']);
 }
 
 /// Tracks network requests and responses in Chromium.
@@ -225,7 +291,14 @@ class CrNetworkManager extends EventEmitter {
     s.on('Network.loadingFailed', (Map<String, dynamic> p) {
       _onLoadingFailed(s, p);
     });
+    s.on('Network.requestWillBeSentExtraInfo',
+        _extraInfo.requestWillBeSentExtraInfo);
+    s.on('Network.requestServedFromCache', _extraInfo.requestServedFromCache);
+    s.on('Network.responseReceivedExtraInfo',
+        _extraInfo.responseReceivedExtraInfo);
   }
+
+  final _extraInfo = _ResponseExtraInfoTracker();
 
   void _onRequestWillBeSent(dynamic session, Map<String, dynamic> params) {
     final request = params['request'];
@@ -250,9 +323,9 @@ class CrNetworkManager extends EventEmitter {
     final networkId = event['networkId'] as String?;
     if (networkId == null) {
       // Unknown to the inspector: no requestWillBeSent will come. Upstream
-      // continues it; here that is also a dedicated worker's request made
-      // before its session's Network domain was on (this port does not
-      // pause new targets, see CrPage), so it is reported from this event.
+      // continues it. This port reports it from this event instead, a
+      // fallback kept from when workers ran before their session's Network
+      // domain was on (they now start paused, see CrPage).
       if ('${request['url']}'.startsWith('data:')) {
         _sendMayFail(session, 'Fetch.continueRequest',
             {'requestId': event['requestId']});
@@ -278,10 +351,10 @@ class CrNetworkManager extends EventEmitter {
       return;
     }
     _paused[networkId] = (session: session, event: event);
-    // A dedicated worker runs before its session's Network domain is on
-    // (this port does not pause new targets, see CrPage), so its first
-    // requests may never get a requestWillBeSent. Rather than leave such a
-    // request paused for good, report it from the paused event.
+    // Should the requestWillBeSent never come (a worker request that
+    // escaped its session's Network domain), the request is reported from
+    // the paused event rather than left paused for good. Not upstream: a
+    // fallback kept from before workers started paused (see CrPage).
     Timer(const Duration(seconds: 1), () {
       final stale = _paused[networkId];
       if (stale == null || !identical(stale.event, event)) return;
@@ -319,6 +392,12 @@ class CrNetworkManager extends EventEmitter {
             {...params, 'response': params['redirectResponse']}, previous);
         redirect.setHttpVersion((params['redirectResponse']
             as Map<String, dynamic>?)?['protocol'] as String?);
+        _extraInfo.processResponse(
+            requestId, redirect, params['redirectHasExtraInfo'] == true);
+        // crNetworkManager.ts#_handleRequestRedirect: a redirect has no
+        // body to measure.
+        redirect.setTransferSize(null);
+        redirect.setEncodedBodySize(null);
         previous.response = redirect;
         emit('response', previous.response);
         previous.markFinished();
@@ -406,7 +485,10 @@ class CrNetworkManager extends EventEmitter {
         paused: routed ? paused : null,
         headersOverride: headersOverride,
         frameId: frameId);
-    if (previous != null) req.linkRedirect(previous);
+    if (previous != null) {
+      req.linkRedirect(previous);
+      req.route = previous.route;
+    }
     if (requestId != null) _requests[requestId] = req;
     CrRoute? route;
     if (routed) {
@@ -414,8 +496,8 @@ class CrNetworkManager extends EventEmitter {
       req.route = route;
       // No extra info comes for an intercepted request: the paused headers
       // are what goes out, so allHeaders() can answer inside the handler.
-      req.rawHeaders = (pausedRequest['headers'] as Map? ?? const {})
-          .map((key, value) => MapEntry('$key', '$value'));
+      req.setRawHeaders(
+          headersObjectToArray(pausedRequest['headers'], separator: '\n'));
     }
     emit('request', req);
     if (route != null) emit('route', route);
@@ -465,6 +547,7 @@ class CrNetworkManager extends EventEmitter {
     res.setHttpVersion(response['protocol'] as String?);
 
     req.timing = _timingFrom(response, req);
+    _extraInfo.processResponse(requestId!, res, params['hasExtraInfo'] == true);
     req.response = res;
     emit('response', res);
   }
@@ -497,14 +580,23 @@ class CrNetworkManager extends EventEmitter {
 
   void _onLoadingFinished(Map<String, dynamic> params) {
     final requestId = params['requestId'] as String?;
+    if (requestId != null) _extraInfo.loadingFinished(requestId);
     final req = requestId != null ? _requests.remove(requestId) : null;
     if (req == null) return;
-    final transferSize = (params['encodedDataLength'] as num?)?.toInt() ?? -1;
-    req.sizes = CoreResourceSizes(
-      requestBodySize: req.postDataBuffer?.length ?? 0,
-      responseBodySize: transferSize,
-      transferSize: transferSize,
-    );
+    final response = req.response;
+    if (response is CrResponse) {
+      // crNetworkManager.ts#_onLoadingFinished: the encoded data length
+      // counts the headers too, which the body size leaves out.
+      final encodedDataLength =
+          (params['encodedDataLength'] as num?)?.toInt() ?? 0;
+      response.setTransferSize(encodedDataLength);
+      response.responseHeadersSize().then(
+          (size) => response.setEncodedBodySize(encodedDataLength - size));
+    } else {
+      // No response ever came (https://crbug.com/883475), so neither will
+      // the extra info: the provisional headers are all there is.
+      req.setRawHeaders(null);
+    }
     req.markFinished();
     emit('requestFinished', req);
   }
@@ -518,11 +610,127 @@ class CrNetworkManager extends EventEmitter {
         _onRequest(willBeSent.session, willBeSent.event, null, null);
       }
     }
+    if (requestId != null) _extraInfo.loadingFinished(requestId);
     final req = requestId != null ? _requests.remove(requestId) : null;
     if (req == null) return;
+    final response = req.response;
+    if (response is CrResponse) {
+      response.setTransferSize(null);
+      response.setEncodedBodySize(null);
+    } else {
+      // Failed before a response: no extra info will come.
+      req.setRawHeaders(null);
+    }
     req.markFinished(params['errorText'] as String? ??
         params['blockedReason'] as String? ??
         'net::ERR_FAILED');
     emit('requestFailed', req);
   }
+}
+
+/// crNetworkManager.ts#ResponseExtraInfoTracker: gives each response the
+/// headers that actually went over the wire, rather than the provisional
+/// sets of `Network.requestWillBeSent` and `Network.responseReceived`.
+///
+/// `Network.requestWillBeSentExtraInfo` and `Network.responseReceivedExtraInfo`
+/// come on a channel of their own, in no fixed order with the other events.
+/// A request id is shared by every hop of a redirect chain, and the n-th
+/// extra info belongs to the n-th response that announced one. A response
+/// without extra info (served from the cache, say) keeps the provisional
+/// headers.
+class _ResponseExtraInfoTracker {
+  final _entries = <String, _ExtraInfoEntry>{};
+
+  _ExtraInfoEntry _entry(String requestId) =>
+      _entries.putIfAbsent(requestId, _ExtraInfoEntry.new);
+
+  void requestWillBeSentExtraInfo(Map<String, dynamic> event) {
+    final requestId = event['requestId'] as String?;
+    if (requestId == null) return;
+    final entry = _entry(requestId);
+    entry.requestExtraInfo.add(event);
+    _patchHeaders(entry, entry.requestExtraInfo.length - 1);
+    _checkFinished(requestId, entry);
+  }
+
+  void requestServedFromCache(Map<String, dynamic> event) {
+    final requestId = event['requestId'] as String?;
+    if (requestId != null) _entry(requestId).servedFromCache = true;
+  }
+
+  void responseReceivedExtraInfo(Map<String, dynamic> event) {
+    final requestId = event['requestId'] as String?;
+    if (requestId == null) return;
+    final entry = _entry(requestId);
+    entry.responseExtraInfo.add(event);
+    _patchHeaders(entry, entry.responseExtraInfo.length - 1);
+    _checkFinished(requestId, entry);
+  }
+
+  void processResponse(
+      String requestId, CrResponse response, bool hasExtraInfo) {
+    // Cached responses carry an erroneous hasExtraInfo
+    // (https://crbug.com/1340398).
+    if (!hasExtraInfo || (_entries[requestId]?.servedFromCache ?? false)) {
+      // The provisional headers are the raw ones.
+      (response.request as CrRequest).setRawHeaders(null);
+      response.setResponseHeadersSize(null);
+      response.setRawHeaders(null);
+      return;
+    }
+    final entry = _entry(requestId);
+    entry.responses.add(response);
+    _patchHeaders(entry, entry.responses.length - 1);
+  }
+
+  void loadingFinished(String requestId) {
+    final entry = _entries[requestId];
+    if (entry == null) return;
+    entry.finished = true;
+    _checkFinished(requestId, entry);
+  }
+
+  void _patchHeaders(_ExtraInfoEntry entry, int index) {
+    final response =
+        index < entry.responses.length ? entry.responses[index] : null;
+    if (response == null) return;
+    final requestExtraInfo = index < entry.requestExtraInfo.length
+        ? entry.requestExtraInfo[index]
+        : null;
+    if (requestExtraInfo != null) {
+      // The first answer wins: an intercepted request already has the
+      // headers its route let out.
+      (response.request as CrRequest).setRawHeaders(
+          headersObjectToArray(requestExtraInfo['headers'], separator: '\n'));
+      entry.requestExtraInfo[index] = null;
+    }
+    final responseExtraInfo = index < entry.responseExtraInfo.length
+        ? entry.responseExtraInfo[index]
+        : null;
+    if (responseExtraInfo != null) {
+      response.setResponseHeadersSize(
+          (responseExtraInfo['headersText'] as String?)?.length ?? 0);
+      response.setRawHeaders(
+          headersObjectToArray(responseExtraInfo['headers'], separator: '\n'));
+      entry.responseExtraInfo[index] = null;
+    }
+  }
+
+  /// Done once finished and every response met its extra info. An extra
+  /// info that never comes leaves the entry until the page goes away, as it
+  /// does upstream.
+  void _checkFinished(String requestId, _ExtraInfoEntry entry) {
+    if (entry.finished &&
+        entry.responses.length <= entry.responseExtraInfo.length) {
+      _entries.remove(requestId);
+    }
+  }
+}
+
+class _ExtraInfoEntry {
+  final responses = <CrResponse>[];
+  final requestExtraInfo = <Map<String, dynamic>?>[];
+  final responseExtraInfo = <Map<String, dynamic>?>[];
+  bool servedFromCache = false;
+  bool finished = false;
 }

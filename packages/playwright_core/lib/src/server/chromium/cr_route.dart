@@ -15,6 +15,10 @@ class CrRoute implements CoreRoute {
   Map<String, dynamic>? alreadyContinuedParams;
   Map<String, String>? alreadyContinuedHeaders;
 
+  /// Whether [fulfill] answered the request, so its body is never fetched
+  /// again from the network (crNetworkManager.ts#RouteImpl._fulfilled).
+  bool fulfilled = false;
+
   /// Called when the handler declines the route with [fallback], so the page
   /// can hand it to the next matching handler.
   @override
@@ -86,6 +90,7 @@ class CrRoute implements CoreRoute {
     if (bodyBytes != null) {
       params['body'] = base64Encode(bodyBytes);
     }
+    fulfilled = true;
     await _catchDisallowedErrors(
         () => session.send('Fetch.fulfillRequest', params));
   }

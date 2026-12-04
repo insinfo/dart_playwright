@@ -1,6 +1,8 @@
 import 'dart:convert';
 
 import 'package:playwright_core/playwright_core.dart';
+import 'package:playwright_core/src/server/core_browser.dart'
+    show BrowserContextStorage;
 import 'package:playwright_core/src/server/core_page.dart' show CoreWorker;
 import 'package:playwright_protocol/playwright_protocol.dart'
     show PlaywrightException, ProtocolException;
@@ -28,8 +30,8 @@ typedef ResourceTiming = ({
   double responseStart,
 });
 
-/// Byte counts for a request/response pair, with `-1` for what the engine
-/// does not report: Firefox has no header sizes, WebKit has no transfer size.
+/// Byte counts for a request/response pair. What the engine does not
+/// measure is computed from the headers, as upstream does.
 typedef ResourceSizes = ({
   int requestBodySize,
   int requestHeadersSize,
@@ -54,9 +56,18 @@ typedef RemoteAddr = ({String ipAddress, int port});
 List<HeaderEntry> _toHeadersArray(Map<String, String> headers) =>
     headers.entries.map((e) => (name: e.key, value: e.value)).toList();
 
-Map<String, String> _lowerCased(Map<String, String> headers) => {
-      for (final entry in headers.entries) entry.key.toLowerCase(): entry.value,
-    };
+/// client/network.ts#RawHeaders.headers: lower-cased names, a repeated
+/// header's values joined with `, ` (with a newline for `set-cookie`).
+Map<String, String> _headersObject(List<HeaderEntry> headers) {
+  final grouped = <String, List<String>>{};
+  for (final header in headers) {
+    (grouped[header.name.toLowerCase()] ??= []).add(header.value);
+  }
+  return {
+    for (final MapEntry(:key, :value) in grouped.entries)
+      key: value.join(key == 'set-cookie' ? '\n' : ', '),
+  };
+}
 
 /// Represents a network request made by a page.
 abstract class Request {
@@ -141,7 +152,15 @@ abstract class Request {
 class RequestImpl implements Request {
   final CoreRequest _coreRequest;
 
-  RequestImpl(this._coreRequest);
+  /// One [RequestImpl] per engine request, so the request a route hands out
+  /// is the very object the page's network events carry, as upstream's
+  /// channel owners are.
+  static final _instances = Expando<RequestImpl>('RequestImpl');
+
+  factory RequestImpl(CoreRequest coreRequest) =>
+      _instances[coreRequest] ??= RequestImpl._(coreRequest);
+
+  RequestImpl._(this._coreRequest);
 
   /// The engine-level request this wraps.
   CoreRequest get coreRequest => _coreRequest;
@@ -160,20 +179,28 @@ class RequestImpl implements Request {
   String method() => _state?.overrideMethod ?? _coreRequest.method;
 
   @override
-  Map<String, String> headers() =>
-      _lowerCased(_state?.overrideHeaders ?? _coreRequest.headers);
+  Map<String, String> headers() {
+    final override = _state?.overrideHeaders;
+    return _headersObject(override != null
+        ? _toHeadersArray(override)
+        : _coreRequest.headersArray);
+  }
 
-  Map<String, String> get _actualHeaders =>
-      _state?.overrideHeaders ??
-      _coreRequest.rawHeaders ??
-      _coreRequest.headers;
+  /// client/network.ts#Request._actualHeaders: what a `fallback` set, else
+  /// the headers that went on the wire, once the engine tells them.
+  Future<List<HeaderEntry>> _actualHeaders() async {
+    final override = _state?.overrideHeaders;
+    if (override != null) return _toHeadersArray(override);
+    return _coreRequest.waitForRawHeaders();
+  }
 
   @override
-  Future<Map<String, String>> allHeaders() async => _lowerCased(_actualHeaders);
+  Future<Map<String, String>> allHeaders() async =>
+      _headersObject(await _actualHeaders());
 
   @override
   Future<List<HeaderEntry>> headersArray() async =>
-      _toHeadersArray(_actualHeaders);
+      List.of(await _actualHeaders());
 
   @override
   Future<String?> headerValue(String name) async =>
@@ -252,15 +279,16 @@ class RequestImpl implements Request {
     );
   }
 
+  /// client/network.ts#Request.sizes: the response's, which wait for the
+  /// engine to report them.
   @override
   Future<ResourceSizes> sizes() async {
-    // Sizes are only complete once the request ended, so wait for it rather
-    // than answering with the zeroes the engine has so far.
-    final failure = await _coreRequest.finished();
-    if (failure != null) {
+    if (_coreRequest.response == null) await _coreRequest.finished();
+    final response = _coreRequest.response;
+    if (response == null) {
       throw PlaywrightException('Unable to fetch sizes for failed request');
     }
-    final sizes = _coreRequest.sizes;
+    final sizes = await response.sizes();
     return (
       requestBodySize: sizes.requestBodySize,
       requestHeadersSize: sizes.requestHeadersSize,
@@ -284,7 +312,9 @@ class RequestImpl implements Request {
           'Service Worker requests do not have an associated frame.');
     }
     final frame = state?.resolveFrame();
-    if (frame == null) {
+    // network.ts#Request.frame: the frame of a page not yet reported (a
+    // popup's main request) is not available to the API either.
+    if (frame == null || !BrowserContextStorage.isRegisteredPage(frame.page)) {
       throw PlaywrightException([
         'Frame for this navigation request is not available, because the request',
         'was issued before the frame is created. You can check whether the request',
@@ -385,15 +415,23 @@ class ResponseImpl implements Response {
   final CoreResponse _coreResponse;
   late final Request _request;
 
-  ResponseImpl(this._coreResponse) {
+  /// One [ResponseImpl] per engine response; see [RequestImpl._instances].
+  static final _instances = Expando<ResponseImpl>('ResponseImpl');
+
+  factory ResponseImpl(CoreResponse coreResponse) =>
+      _instances[coreResponse] ??= ResponseImpl._(coreResponse);
+
+  ResponseImpl._(this._coreResponse) {
     _request = RequestImpl(_coreResponse.request);
   }
 
   @override
   Request request() => _request;
 
+  /// server/network.ts#Response: the URL is the request's, rewrites by
+  /// `route.continue`/`fallback` included, not what the engine reports.
   @override
-  String url() => _coreResponse.url;
+  String url() => _request.url();
 
   @override
   int status() => _coreResponse.status;
@@ -410,15 +448,15 @@ class ResponseImpl implements Response {
   }
 
   @override
-  Map<String, String> headers() => _lowerCased(_coreResponse.headers);
+  Map<String, String> headers() => _headersObject(_coreResponse.headersArray);
 
   @override
   Future<Map<String, String>> allHeaders() async =>
-      _lowerCased(_coreResponse.rawHeaders ?? _coreResponse.headers);
+      _headersObject(await _coreResponse.waitForRawHeaders());
 
   @override
   Future<List<HeaderEntry>> headersArray() async =>
-      _toHeadersArray(_coreResponse.rawHeaders ?? _coreResponse.headers);
+      List.of(await _coreResponse.waitForRawHeaders());
 
   @override
   Future<String?> headerValue(String name) async {

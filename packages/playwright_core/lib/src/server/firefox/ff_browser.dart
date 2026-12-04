@@ -45,12 +45,21 @@ class FfBrowser extends EventEmitter implements CoreBrowser {
     if (_pagesByTarget.containsKey(targetId)) return;
     final newSession = connection.createSession(params['sessionId'] as String);
     final page = FfPage(newSession);
+    // Known from the start, as upstream's FFPage is built with it: the
+    // requests of a page not yet reported go to the context
+    // (forwardNetworkEvents), a popup's navigation among them.
+    page.browserContext =
+        _contextFor(targetInfo['browserContextId'] as String?);
     _pagesByTarget[targetId] = page;
     // Uma falha aqui nao pode ser engolida: sem completar o completer com o
     // erro, `newPage()` espera para sempre em vez de saber que a pagina nao
     // nasceu. E manipulador de evento, entao ninguem aguarda este future.
     _adoptPage(page, targetId, targetInfo)
         .catchError((Object error, StackTrace stack) {
+      final context = _contextFor(targetInfo['browserContextId'] as String?);
+      final openerId = targetInfo['openerId'] as String?;
+      context?.reportFailedPage(page,
+          opener: openerId == null ? null : _pagesByTarget[openerId]);
       final completer = _pendingPages.remove(targetId);
       if (completer != null && !completer.isCompleted) {
         completer.completeError(error, stack);

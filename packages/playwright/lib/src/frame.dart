@@ -3,7 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:playwright_core/src/server/evaluation_serializer.dart'
-    show evaluateSerialized, kEvaluationSerializerSource;
+    show evaluateSerialized, isSyntaxError, kEvaluationSerializerSource;
 import 'package:playwright_core/src/server/core_element_handle.dart';
 import 'package:playwright_core/src/server/core_js_handle.dart';
 import 'package:playwright_core/src/server/core_page.dart';
@@ -14,6 +14,7 @@ import 'package:playwright_protocol/playwright_protocol.dart'
     show PlaywrightException, PlaywrightTimeoutException;
 
 import 'element_handle.dart';
+import 'instrumented.dart' show withApiName;
 import 'js_handle.dart';
 import 'locator.dart';
 import 'navigation.dart';
@@ -288,7 +289,7 @@ abstract class Frame with LocatorFactory {
   Future<bool> isChecked(String selector, {Duration? timeout});
 }
 
-class FrameImpl extends Frame {
+class FrameImpl extends Frame implements HandleScope {
   final CoreFrame _coreFrame;
   final Page _page;
 
@@ -350,7 +351,7 @@ class FrameImpl extends Frame {
   @override
   Future<Response?> goto(String url,
           {WaitUntilState? waitUntil, Duration? timeout, String? referer}) =>
-      clientNavigation(
+      withApiName(() => clientNavigation(
           () => _coreFrame.goto(
               constructURLBasedOnBaseURL(
                   _coreFrame.page.browserContext?.options.baseURL, url),
@@ -359,38 +360,62 @@ class FrameImpl extends Frame {
               referer: referer),
           url: url,
           what: 'navigating to "$url", waiting until '
-              '"${(waitUntil ?? WaitUntilState.load).name}"');
+              '"${(waitUntil ?? WaitUntilState.load).name}"'));
 
   @override
-  Future<String> content() => _coreFrame.content();
+  Future<String> content() => withApiName(() => _coreFrame.content());
 
   @override
   Future<void> setContent(String html,
           {WaitUntilState? waitUntil, Duration? timeout}) =>
-      withNavigationErrors(() => _coreFrame.setContent(html,
-          waitUntil: waitUntil, timeout: _timeouts.navigationTimeout(timeout)));
+      withApiName(() => withNavigationErrors(() => _coreFrame.setContent(html,
+          waitUntil: waitUntil,
+          timeout: _timeouts.navigationTimeout(timeout))));
 
   @override
-  Future<String> title() => _coreFrame.title();
+  Future<String> title() => withApiName(() => _coreFrame.title());
 
   @override
-  Future<ElementHandle?> frameElement() async {
-    final parent = _coreFrame.parentFrame;
-    if (parent == null) return null;
-    // window.frameElement resolves the owner from inside the child document.
-    // It is null across origins, which is exactly when the page cannot reach
-    // the owner anyway.
-    final hasOwner = await _coreFrame.evaluate('''
+  Future<ElementHandle?> frameElement() => withApiName(() async {
+        // Upstream asks the protocol for the frame's owner in the parent
+        // (`getFrameElement`); the handle belongs to the parent's context.
+        if (_coreFrame.isDetached) {
+          throw PlaywrightException('Frame has been detached.');
+        }
+        final parentCore = _coreFrame.parentFrame;
+        if (parentCore == null) return null;
+        final parent = FrameImpl(parentCore, _page);
+        // Same origin: the child sees its owner (inside closed shadow roots
+        // too) and parks it on the parent's global, where the parent's context
+        // takes it as a handle of its own.
+        final key = newSlotKey();
+        final parked = await _coreFrame.evaluateInjected('''
       () => {
-        try { return !!window.frameElement; } catch (e) { return false; }
+        let owner = null;
+        try { owner = window.frameElement; } catch (e) {}
+        if (!owner)
+          return false;
+        const parent = window.parent;
+        (parent.__pwDartSlots ||= new parent.Map()).set(${jsonEncode(key)}, owner);
+        return true;
       }
-    ''');
-    if (hasOwner != true) return null;
-    final handle =
-        await _coreFrame.evaluateHandleInjected('() => window.frameElement');
-    final wrapped = FrameImpl(parent, _page).wrapHandle(handle);
-    return wrapped is ElementHandle ? wrapped : null;
-  }
+    ''').catchError((Object _) => false);
+        if (parked == true) {
+          final handle = await parent.takeSlotHandle(key);
+          if (handle is ElementHandle) return handle;
+        }
+        // Across origins the child cannot see its owner: look for the frame
+        // element in the parent whose content frame this is.
+        for (final candidate
+            in await parent.locator('iframe, frame').elementHandles()) {
+          if (await candidate.contentFrame() == this) return candidate;
+          await candidate.dispose();
+        }
+        if (_coreFrame.isDetached) {
+          throw PlaywrightException('Frame has been detached.');
+        }
+        return null;
+      });
 
   /// Runs [asyncBody] (a JS function body that may `await` and must
   /// `return` an element) and hands the element back as a handle.
@@ -398,7 +423,12 @@ class FrameImpl extends Frame {
   /// The engines only settle promises when asked for a value, so the element
   /// is parked in a slot by the first evaluation and taken as a handle by a
   /// second one, like [JSHandle.evaluateHandle].
-  Future<ElementHandle> _elementFromAsync(String asyncBody) async {
+  ///
+  /// [cspRoundTrip] makes one more trip to the page before returning: Firefox
+  /// logs the Content Security Policy error of an inline tag in a later task
+  /// (upstream's `cspErrorsAsynchronousForInlineScripts`).
+  Future<ElementHandle> _elementFromAsync(String asyncBody,
+      {bool cspRoundTrip = false}) async {
     final key = newSlotKey();
     await _coreFrame.evaluateInjected('''
       async () => {
@@ -410,24 +440,26 @@ class FrameImpl extends Frame {
     if (handle is! ElementHandle) {
       throw PlaywrightException('Expected an element');
     }
+    if (cspRoundTrip) await _coreFrame.evaluateInjected('() => true');
     return handle;
   }
 
   @override
   Future<ElementHandle> addScriptTag(
-      {String? url, String? path, String? content, String? type}) async {
-    if (url == null && path != null) {
-      final source = await File(path).readAsString();
-      content = '$source\n//# sourceURL=${path.replaceAll('\n', '')}';
-    }
-    if (url == null && content == null) {
-      throw ArgumentError(
-          'Provide an object with a `url`, `path` or `content` property');
-    }
-    final typeJs = jsonEncode(type ?? '');
-    if (url != null) {
-      // frames.ts `addScriptUrl`.
-      return _elementFromAsync('''
+          {String? url, String? path, String? content, String? type}) =>
+      withApiName(() async {
+        if (url == null && path != null) {
+          final source = await File(path).readAsString();
+          content = '$source\n//# sourceURL=${path.replaceAll('\n', '')}';
+        }
+        if (url == null && content == null) {
+          throw ArgumentError(
+              'Provide an object with a `url`, `path` or `content` property');
+        }
+        final typeJs = jsonEncode(type ?? '');
+        if (url != null) {
+          // frames.ts `addScriptUrl`.
+          return _raceWithCSPError(() => _elementFromAsync('''
         const script = document.createElement('script');
         script.src = ${jsonEncode(url)};
         if ($typeJs) script.type = $typeJs;
@@ -439,10 +471,10 @@ class FrameImpl extends Frame {
         document.head.appendChild(script);
         await loaded;
         return script;
-      ''');
-    }
-    // frames.ts `addScriptContent`.
-    return _elementFromAsync('''
+      '''));
+        }
+        // frames.ts `addScriptContent`.
+        return _raceWithCSPError(() => _elementFromAsync('''
       const script = document.createElement('script');
       script.type = $typeJs || 'text/javascript';
       script.text = ${jsonEncode(content)};
@@ -451,23 +483,24 @@ class FrameImpl extends Frame {
       document.head.appendChild(script);
       if (error) throw error;
       return script;
-    ''');
-  }
+    ''', cspRoundTrip: true));
+      });
 
   @override
   Future<ElementHandle> addStyleTag(
-      {String? url, String? path, String? content}) async {
-    if (url == null && path != null) {
-      final source = await File(path).readAsString();
-      content = '$source\n/*# sourceURL=${path.replaceAll('\n', '')}*/';
-    }
-    if (url == null && content == null) {
-      throw ArgumentError(
-          'Provide an object with a `url`, `path` or `content` property');
-    }
-    if (url != null) {
-      // frames.ts `addStyleUrl`.
-      return _elementFromAsync('''
+          {String? url, String? path, String? content}) =>
+      withApiName(() async {
+        if (url == null && path != null) {
+          final source = await File(path).readAsString();
+          content = '$source\n/*# sourceURL=${path.replaceAll('\n', '')}*/';
+        }
+        if (url == null && content == null) {
+          throw ArgumentError(
+              'Provide an object with a `url`, `path` or `content` property');
+        }
+        if (url != null) {
+          // frames.ts `addStyleUrl`.
+          return _raceWithCSPError(() => _elementFromAsync('''
         const link = document.createElement('link');
         link.rel = 'stylesheet';
         link.href = ${jsonEncode(url)};
@@ -479,10 +512,10 @@ class FrameImpl extends Frame {
         document.head.appendChild(link);
         await loaded;
         return link;
-      ''');
-    }
-    // frames.ts `addStyleContent`.
-    return _elementFromAsync('''
+      '''));
+        }
+        // frames.ts `addStyleContent`.
+        return _raceWithCSPError(() => _elementFromAsync('''
       const style = document.createElement('style');
       style.type = 'text/css';
       style.appendChild(document.createTextNode(${jsonEncode(content)}));
@@ -493,51 +526,85 @@ class FrameImpl extends Frame {
       document.head.appendChild(style);
       await loaded;
       return style;
-    ''');
+    ''', cspRoundTrip: true));
+      });
+
+  /// frames.ts `_raceWithCSPError`: a tag the page's Content Security Policy
+  /// blocks may never load nor fail; the browser only logs an error to the
+  /// console, which then becomes the error the call throws.
+  Future<ElementHandle> _raceWithCSPError(
+      Future<ElementHandle> Function() action) async {
+    final cspError = async.Completer<String>();
+    final subscription = _page.onConsole.listen((message) {
+      if (message.type() != 'error' || cspError.isCompleted) return;
+      final text = message.text();
+      if (text.contains('Content-Security-Policy') ||
+          text.contains('Content Security Policy')) {
+        cspError.complete(text);
+      }
+    });
+    try {
+      final result = action().then<Object>((handle) => handle,
+          onError: (Object error, StackTrace stack) => (error, stack));
+      final winner = await Future.any<Object>([result, cspError.future]);
+      if (cspError.isCompleted) {
+        async.unawaited(result);
+        throw PlaywrightException(await cspError.future);
+      }
+      if (winner is (Object, StackTrace)) {
+        Error.throwWithStackTrace(winner.$1, winner.$2);
+      }
+      return winner as ElementHandle;
+    } finally {
+      await subscription.cancel();
+    }
   }
 
   // ------------------------------------------------------------ evaluation
 
   @override
-  Future<dynamic> evaluate(String expression, {Object? arg}) async {
-    // A string that is not a function ignores the argument, as upstream's.
-    if (arg == null || !isFunctionExpression(expression)) {
-      return evaluateSerialized(_coreFrame.evaluate, expression);
-    }
-    return withArgument(
-        arg,
-        (argJs) => evaluateSerialized(
-            _coreFrame.evaluate, '() => ($expression)($argJs)'));
-  }
+  Future<dynamic> evaluate(String expression, {Object? arg}) =>
+      withApiName(() async {
+        // A string that is not a function ignores the argument, as upstream's.
+        if (arg == null || !isFunctionExpression(expression)) {
+          return evaluateSerialized(_coreFrame.evaluate, expression);
+        }
+        return withArgument(
+            arg,
+            (argJs) => evaluateSerialized(
+                _coreFrame.evaluate, '() => ($expression)($argJs)'));
+      });
 
   @override
-  Future<ElementHandle?> querySelector(String selector) async {
-    final target = locator(selector);
-    if (await target.count() == 0) return null;
-    return target.first.elementHandle();
-  }
+  Future<ElementHandle?> querySelector(String selector) =>
+      withApiName(() async {
+        final target = locator(selector);
+        if (await target.count() == 0) return null;
+        return target.first.elementHandle();
+      });
 
   @override
   Future<List<ElementHandle>> querySelectorAll(String selector) =>
-      locator(selector).elementHandles();
+      withApiName(() => locator(selector).elementHandles());
 
   @override
   Future<dynamic> evalOnSelector(String selector, String expression,
-      {Object? arg}) async {
-    // Upstream's `$eval` does not wait: no match is an error at once, like
-    // `ElementHandle.evalOnSelector`.
-    final target = locator(selector);
-    if (await target.count() == 0) {
-      throw PlaywrightException(
-          'Failed to find element matching selector "$selector"');
-    }
-    return target.first.evaluate(expression, arg: arg, strict: false);
-  }
+          {Object? arg}) =>
+      withApiName(() async {
+        // Upstream's `$eval` does not wait: no match is an error at once, like
+        // `ElementHandle.evalOnSelector`.
+        final target = locator(selector);
+        if (await target.count() == 0) {
+          throw PlaywrightException(
+              'Failed to find element matching selector "$selector"');
+        }
+        return target.evaluate(expression, arg: arg, strict: false);
+      });
 
   @override
   Future<dynamic> evalOnSelectorAll(String selector, String expression,
           {Object? arg}) =>
-      locator(selector).evaluateAll(expression, arg: arg);
+      withApiName(() => locator(selector).evaluateAll(expression, arg: arg));
 
   @override
   Future<void> dispatchEvent(String selector, String type,
@@ -561,8 +628,9 @@ class FrameImpl extends Frame {
       () => {
         const slots = globalThis.__pwDartSlots;
         const value = slots ? slots.get($literal) : undefined;
+        // A symbol has no value to carry: upstream's handle points at it.
         const isObject = (typeof value === 'object' && value !== null) ||
-            typeof value === 'function';
+            typeof value === 'function' || typeof value === 'symbol';
         if (!isObject && slots)
           slots.delete($literal);
         return isObject ? { object: true } :
@@ -584,22 +652,32 @@ class FrameImpl extends Frame {
   }
 
   @override
-  Future<JSHandle> evaluateHandle(String expression, {Object? arg}) async {
-    // Goes through the injected context so that handles always come back
-    // from a context where window.__pwDart exists: ElementHandle's state
-    // getters are implemented on top of it. The value is parked first, so a
-    // primitive result still produces a handle.
-    final key = newSlotKey();
-    await withArgument(arg, (argJs) {
-      final value = isFunctionExpression(expression)
-          ? '($expression)(${arg == null ? '' : argJs})'
-          : '($expression)';
-      return _coreFrame.evaluateInjected('async () => { '
-          '(globalThis.__pwDartSlots ||= new Map())'
-          '.set(${jsonEncode(key)}, await $value); }');
-    });
-    return takeSlotHandle(key);
-  }
+  Future<JSHandle> evaluateHandle(String expression, {Object? arg}) =>
+      withApiName(() async {
+        // Goes through the injected context so that handles always come back
+        // from a context where window.__pwDart exists: ElementHandle's state
+        // getters are implemented on top of it. The value is parked first, so a
+        // primitive result still produces a handle.
+        final key = newSlotKey();
+        Future<void> park(String value) =>
+            _coreFrame.evaluateInjected('async () => { '
+                '(globalThis.__pwDartSlots ||= new Map())'
+                '.set(${jsonEncode(key)}, await $value); }');
+        if (isFunctionExpression(expression)) {
+          await withArgument(arg,
+              (argJs) => park('($expression)(${arg == null ? '' : argJs})'));
+        } else {
+          try {
+            await park('($expression)');
+          } catch (error) {
+            // A statement list (`const a = {}; a`) is no expression: upstream's
+            // utility script evaluates it as a script, which is what eval does.
+            if (!isSyntaxError('$error')) rethrow;
+            await park('globalThis.eval(${jsonEncode(expression)})');
+          }
+        }
+        return takeSlotHandle(key);
+      });
 
   /// Wraps an engine handle in the public API type.
   JSHandle wrapHandle(CoreJSHandle handle) {
@@ -619,47 +697,48 @@ class FrameImpl extends Frame {
   /// evaluation, and the wait starts over in the new one.
   @override
   Future<JSHandle> waitForFunction(String expression,
-      {Object? arg, Duration? timeout, Duration? polling}) async {
-    if (polling != null && polling <= Duration.zero) {
-      throw ArgumentError('Cannot poll with non-positive interval: '
-          '${polling.inMilliseconds}');
-    }
-    final effective = _timeouts.timeout(timeout);
-    final deadline =
-        effective == Duration.zero ? null : DateTime.now().add(effective);
-    final predicate = isFunctionExpression(expression)
-        ? '($expression)'
-        : '(() => ($expression))';
-    return withArgument(arg, (argJs) async {
-      while (true) {
-        final key = newSlotKey();
-        final attempt = _pollFunction(predicate, argJs, polling, key);
-        try {
-          if (deadline == null) return await attempt;
-          return await attempt.timeout(deadline.difference(DateTime.now()));
-        } on PlaywrightTimeoutException {
-          // The poll's own error, not the deadline above: a Playwright
-          // timeout is a dart:async one too.
-          rethrow;
-        } on async.TimeoutException {
-          attempt.ignore();
-          // Stop the poller before reporting, so that it has no side effects
-          // after the wait failed.
-          await _coreFrame
-              .evaluateInjected('() => globalThis.__pwDartSlots'
-                  '?.get(${jsonEncode(key)})?.abort()')
-              .timeout(const Duration(seconds: 5))
-              .catchError((Object _) => null);
-          throw PlaywrightTimeoutException(
-              'Timeout ${effective.inMilliseconds}ms exceeded while waiting '
-              'for function',
-              timeout: effective);
-        } catch (error) {
-          if (!isExecutionContextGone(error)) rethrow;
+          {Object? arg, Duration? timeout, Duration? polling}) =>
+      withApiName(() async {
+        if (polling != null && polling <= Duration.zero) {
+          throw ArgumentError('Cannot poll with non-positive interval: '
+              '${polling.inMilliseconds}');
         }
-      }
-    });
-  }
+        final effective = _timeouts.timeout(timeout);
+        final deadline =
+            effective == Duration.zero ? null : DateTime.now().add(effective);
+        final predicate = isFunctionExpression(expression)
+            ? '($expression)'
+            : '(() => ($expression))';
+        return withArgument(arg, (argJs) async {
+          while (true) {
+            final key = newSlotKey();
+            final attempt = _pollFunction(predicate, argJs, polling, key);
+            try {
+              if (deadline == null) return await attempt;
+              return await attempt.timeout(deadline.difference(DateTime.now()));
+            } on PlaywrightTimeoutException {
+              // The poll's own error, not the deadline above: a Playwright
+              // timeout is a dart:async one too.
+              rethrow;
+            } on async.TimeoutException {
+              attempt.ignore();
+              // Stop the poller before reporting, so that it has no side effects
+              // after the wait failed.
+              await _coreFrame
+                  .evaluateInjected('() => globalThis.__pwDartSlots'
+                      '?.get(${jsonEncode(key)})?.abort()')
+                  .timeout(const Duration(seconds: 5))
+                  .catchError((Object _) => null);
+              throw PlaywrightTimeoutException(
+                  'Timeout ${effective.inMilliseconds}ms exceeded while waiting '
+                  'for function',
+                  timeout: effective);
+            } catch (error) {
+              if (!isExecutionContextGone(error)) rethrow;
+            }
+          }
+        });
+      });
 
   /// One attempt of [waitForFunction], in the current document.
   Future<JSHandle> _pollFunction(
@@ -712,47 +791,50 @@ class FrameImpl extends Frame {
   @override
   Future<void> waitForLoadState(
           {WaitUntilState state = WaitUntilState.load, Duration? timeout}) =>
-      withNavigationErrors(() => _coreFrame.waitForLoadState(state,
-          timeout: _timeouts.navigationTimeout(timeout)));
+      withApiName(() => withNavigationErrors(() => _coreFrame.waitForLoadState(
+          state,
+          timeout: _timeouts.navigationTimeout(timeout))));
 
   @override
   Future<Response?> waitForNavigation(
-      {Object? url, WaitUntilState? waitUntil, Duration? timeout}) {
-    final log = <String>[];
-    return clientNavigation(
-        () => _coreFrame.waitForNavigation(
-            url: url,
-            waitUntil: waitUntil,
-            timeout: _timeouts.navigationTimeout(timeout),
-            log: log.add),
-        what: navigationWaitLog(url, waitUntil),
-        log: log);
-  }
+          {Object? url, WaitUntilState? waitUntil, Duration? timeout}) =>
+      withApiName(() {
+        final log = <String>[];
+        return clientNavigation(
+            () => _coreFrame.waitForNavigation(
+                url: url,
+                waitUntil: waitUntil,
+                timeout: _timeouts.navigationTimeout(timeout),
+                log: log.add),
+            what: navigationWaitLog(url, waitUntil),
+            log: log);
+      });
 
   @override
   Future<void> waitForURL(Object url,
-      {WaitUntilState? waitUntil, Duration? timeout}) {
-    final log = <String>[];
-    return withNavigationErrors(
-        () => _coreFrame.waitForURL(url,
-            waitUntil: waitUntil,
-            timeout: _timeouts.navigationTimeout(timeout),
-            log: log.add),
-        what: navigationWaitLog(url, waitUntil),
-        log: log);
-  }
+          {WaitUntilState? waitUntil, Duration? timeout}) =>
+      withApiName(() {
+        final log = <String>[];
+        return withNavigationErrors(
+            () => _coreFrame.waitForURL(url,
+                waitUntil: waitUntil,
+                timeout: _timeouts.navigationTimeout(timeout),
+                log: log.add),
+            what: navigationWaitLog(url, waitUntil),
+            log: log);
+      });
 
   @override
   Future<ElementHandle?> waitForSelector(String selector,
           {WaitForSelectorState state = WaitForSelectorState.visible,
           Duration? timeout,
           bool strict = false}) =>
-      (locator(selector) as LocatorImpl)
-          .waitForSelector(state: state, timeout: timeout, strict: strict);
+      withApiName(() => (locator(selector) as LocatorImpl)
+          .waitForSelector(state: state, timeout: timeout, strict: strict));
 
   @override
   Future<void> waitForTimeout(Duration timeout) =>
-      Future<void>.delayed(timeout);
+      withApiName(() => Future<void>.delayed(timeout));
 
   // --------------------------------------------------------------- actions
 

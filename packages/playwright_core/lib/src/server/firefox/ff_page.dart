@@ -77,6 +77,10 @@ class FfPage extends EventEmitter
     // Firefox Juggler reports document navigations as
     // Page.navigationCommitted (not Page.navigated).
     session.on('Page.navigationCommitted', (params) {
+      // ffPage.ts#_onNavigationCommitted: the frame's workers die with its
+      // document. Juggler reports their destruction later, if ever, so a
+      // navigation that finished would still list them.
+      _destroyWorkersOfFrame(params['frameId'] as String?);
       // See the same call in cr_page: only the top document may clear it.
       if (params['parentFrameId'] == null) clearWebSockets();
       frameManager.frameNavigated(
@@ -288,7 +292,8 @@ class FfPage extends EventEmitter
             'console',
             CoreConsoleMessage(
               type: normalizeConsoleType(event['type'] as String?),
-              text: describeConsoleArgs(event['args']),
+              text: describeConsoleArgs(
+                  event['args'], RemoteObjectDialect.firefox),
               location: CoreSourceLocation(
                 url: location?['url'] as String? ?? '',
                 lineNumber: (location?['lineNumber'] as num?)?.toInt() ?? 0,
@@ -317,14 +322,18 @@ class FfPage extends EventEmitter
     // page is gone by then; upstream tears them down with the frame
     // (`ffPage.ts:245`).
     session.on('Page.frameDetached', (Map<String, dynamic> params) {
-      final frameId = params['frameId'] as String?;
-      if (frameId == null) return;
-      for (final workerId in _workerSessions.keys.toList()) {
-        if (_workerSessions[workerId]?.frameId != frameId) continue;
-        _workerSessions.remove(workerId)?.session.dispose();
-        removeWorker(workerId);
-      }
+      _destroyWorkersOfFrame(params['frameId'] as String?);
     });
+  }
+
+  /// ffPage.ts#_onWorkerDestroyed for every worker [frameId] runs.
+  void _destroyWorkersOfFrame(String? frameId) {
+    if (frameId == null) return;
+    for (final workerId in _workerSessions.keys.toList()) {
+      if (_workerSessions[workerId]?.frameId != frameId) continue;
+      _workerSessions.remove(workerId)?.session.dispose();
+      removeWorker(workerId);
+    }
   }
 
   void _onDialogOpened(Map<String, dynamic> params) {
@@ -346,7 +355,7 @@ class FfPage extends EventEmitter
   void _onConsole(Map<String, dynamic> params) {
     if (frameManager.interceptConsoleMessage(
         normalizeConsoleType(params['type'] as String?),
-        describeConsoleArgs(params['args']))) {
+        describeConsoleArgs(params['args'], RemoteObjectDialect.firefox))) {
       return;
     }
     final location = params['location'] as Map<String, dynamic>?;
@@ -356,7 +365,8 @@ class FfPage extends EventEmitter
           // Juggler says 'warn' for browser-generated messages; every other
           // engine and the documented vocabulary say 'warning'.
           type: normalizeConsoleType(params['type'] as String?),
-          text: describeConsoleArgs(params['args']),
+          text:
+              describeConsoleArgs(params['args'], RemoteObjectDialect.firefox),
           location: CoreSourceLocation(
             url: location?['url'] as String? ?? '',
             lineNumber: (location?['lineNumber'] as num?)?.toInt() ?? 0,
@@ -390,7 +400,23 @@ class FfPage extends EventEmitter
   Future<void> initialize() async {
     // Wait for Page.ready
     // Instead of enabling Page/Runtime like Chromium, Juggler just emits Page.ready
-    await session.waitForEvent('Page.ready');
+    // A target that goes away first (a popup closed right away) never gets
+    // ready: the wait fails with it, and the page is reported closed.
+    final closed = Completer<void>();
+    void onClosed([dynamic _]) {
+      if (!closed.isCompleted) closed.complete();
+    }
+
+    session.on('closed', onClosed);
+    if (session.isClosed) onClosed();
+    try {
+      await Future.any<void>([
+        session.waitForEvent<dynamic>('Page.ready'),
+        closed.future.then<void>((_) => throw TargetClosedException()),
+      ]);
+    } finally {
+      session.off('closed', onClosed);
+    }
   }
 
   @override
@@ -475,13 +501,18 @@ class FfPage extends EventEmitter
 
   @override
   Future<void> scrollIntoViewIfNeeded(CoreJSHandle handle) async {
-    if (handle is! FfJSHandle) return;
     try {
-      await session.send('Page.scrollIntoViewIfNeeded', {
-        'frameId': frameIdForContext(handle.context),
-        'objectId': handle.objectId,
-      });
+      await scrollRectIntoViewIfNeeded(handle);
     } catch (_) {}
+  }
+
+  @override
+  Future<String> scrollRectIntoViewIfNeeded(CoreJSHandle handle) async {
+    if (handle is! FfJSHandle) return 'done';
+    return session.send('Page.scrollIntoViewIfNeeded', {
+      'frameId': frameIdForContext(handle.context),
+      'objectId': handle.objectId,
+    }).then<String>((_) => 'done', onError: scrollOutcomeOf);
   }
 
   @override
@@ -564,10 +595,7 @@ class FfPage extends EventEmitter
   }
 
   /// Get the page title.
-  Future<String> title() async {
-    final result = await evaluate('document.title');
-    return result.toString();
-  }
+  Future<String> title() => mainFrame.title();
 
   /// Fill an element using trusted Juggler input events.
   @override
@@ -656,19 +684,24 @@ class FfPage extends EventEmitter
       _routeListenerInstalled = true;
       session.on('Network.requestWillBeSent', _onRequestWillBeSent);
     }
-    if (!hasRoutes) {
-      await session.send('Network.setRequestInterception', {'enabled': true});
-    }
+    if (!hasRoutes) await _setRequestInterception(true);
     addRouteEntry(urlPattern, handler, fromContext: fromContext);
+  }
+
+  /// ffNetworkManager.ts#setRequestInterception: the cache is off while
+  /// requests are intercepted, so that every one reaches the handlers.
+  Future<void> _setRequestInterception(bool enabled) async {
+    await Future.wait<dynamic>([
+      session.send('Network.setRequestInterception', {'enabled': enabled}),
+      session.send('Page.setCacheDisabled', {'cacheDisabled': enabled}),
+    ]);
   }
 
   @override
   Future<void> unroute(Object urlPattern,
       {bool fromContext = false, void Function(CoreRoute)? handler}) async {
     removeRouteEntry(urlPattern, fromContext: fromContext, handler: handler);
-    if (!hasRoutes) {
-      await session.send('Network.setRequestInterception', {'enabled': false});
-    }
+    if (!hasRoutes) await _setRequestInterception(false);
   }
 
   void _onRequestWillBeSent(Map<String, dynamic> params) {

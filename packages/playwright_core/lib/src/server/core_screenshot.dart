@@ -42,6 +42,10 @@ typedef CoreScreenshotMask = ({Object frame, List<Map<String, dynamic>> parts});
 /// coordinates, which is the one system all three accept.
 class CoreScreenshotOptions {
   /// `png`, `jpeg` or `webp`.
+  /// Hears the call log lines of the capture (`waiting for fonts to
+  /// load...`), when the caller keeps one.
+  final void Function(String line)? log;
+
   final String type;
 
   /// 0-100, only meaningful for `jpeg` and `webp`.
@@ -82,6 +86,7 @@ class CoreScreenshotOptions {
   final String maskColor;
 
   const CoreScreenshotOptions({
+    this.log,
     this.type = 'png',
     this.quality,
     this.fullPage = false,
@@ -110,23 +115,31 @@ class CoreScreenshotOptions {
   /// Validates the combination the way upstream does, so a bad call fails
   /// with a clear message instead of an engine error.
   void validate() {
+    // screenshotter.ts#validateScreenshotOptions, with its messages.
     if (!const ['png', 'jpeg', 'webp'].contains(type)) {
-      throw ArgumentError.value(
-          type, 'type', 'Expected one of: png, jpeg, webp');
+      throw ArgumentError('Unknown options.type value: $type');
     }
-    if (quality != null) {
+    final q = quality;
+    if (q != null) {
       if (type == 'png') {
-        throw ArgumentError.value(
-            quality, 'quality', 'quality is not supported for png screenshots');
+        throw ArgumentError(
+            'options.quality is unsupported for the $type screenshots');
       }
-      if (quality! < 0 || quality! > 100) {
-        throw ArgumentError.value(quality, 'quality', 'Expected 0..100');
+      if (q < 0 || q > 100) {
+        throw ArgumentError('Expected options.quality to be between 0 and 100 '
+            '(inclusive), got $q');
       }
     }
     final rect = clip;
-    if (rect != null && (rect.width <= 0 || rect.height <= 0)) {
-      throw ArgumentError.value(
-          clip, 'clip', 'Clipped area is either empty or outside the page');
+    if (rect != null) {
+      if (rect.width <= 0) {
+        throw ArgumentError(
+            'Expected options.clip.width to be greater than 0.');
+      }
+      if (rect.height <= 0) {
+        throw ArgumentError(
+            'Expected options.clip.height to be greater than 0.');
+      }
     }
     if (!const ['css', 'device'].contains(scale)) {
       throw ArgumentError.value(scale, 'scale', 'Expected one of: css, device');

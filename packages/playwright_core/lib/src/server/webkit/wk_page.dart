@@ -65,6 +65,8 @@ class WkPage extends EventEmitter
     session.on('Dialog.javascriptDialogOpening', _onDialogOpening);
     session.on('Page.fileChooserOpened', _onFileChooserOpened);
     session.on('Console.messageAdded', _onConsoleMessageAdded);
+    session.on(
+        'Console.messageRepeatCountUpdated', _onConsoleRepeatCountUpdated);
     session.on('Runtime.bindingCalled', _onBindingCalled);
     // WebKit has no crash event: the target simply goes away with a flag.
     session.on('Target.targetDestroyed', (params) {
@@ -95,6 +97,10 @@ class WkPage extends EventEmitter
       _contexts.frameDetached(frame['id'] as String);
       // See the same call in cr_page: only the top document may clear it.
       if (frame['parentId'] == null) clearWebSockets();
+      // wkPage.ts#_onFrameNavigated: a new top document takes the page's
+      // workers with it (wkWorkers.ts#clear). A cross-process navigation
+      // never reports them terminated: their process is just gone.
+      if (frame['parentId'] == null) _clearWorkerSessions();
       // A main frame we do not know is the one a cross-process navigation
       // committed: wkProvisionalPage.ts#commit keeps the frame, re-keyed.
       if (frame['parentId'] == null &&
@@ -307,6 +313,15 @@ class WkPage extends EventEmitter
     });
   }
 
+  /// Port of `wkWorkers.ts#clear`.
+  void _clearWorkerSessions() {
+    for (final workerSession in _workerSessions.values) {
+      workerSession.dispose();
+    }
+    _workerSessions.clear();
+    clearWorkers();
+  }
+
   /// Port of `wkWorkers.ts#_onConsoleMessage`.
   void _onWorkerConsoleMessage(
       CoreWorker worker, Map<String, dynamic>? message) {
@@ -321,7 +336,7 @@ class WkPage extends EventEmitter
         CoreConsoleMessage(
           type: normalizeConsoleType(type),
           text: parameters is List && parameters.isNotEmpty
-              ? describeConsoleArgs(parameters)
+              ? describeConsoleArgs(parameters, RemoteObjectDialect.webkit)
               : message['text'] as String? ?? '',
           location: CoreSourceLocation(
             url: message['url'] as String? ?? '',
@@ -373,6 +388,7 @@ class WkPage extends EventEmitter
                   : 'unknown';
               return '    at $name (${f['url']}:${f['lineNumber']}:${f['columnNumber']})';
             }).join('\n')}';
+      _lastConsoleMessage = null;
       emit(
           'pageerror',
           CorePageError(
@@ -390,19 +406,55 @@ class WkPage extends EventEmitter
     if (frameManager.interceptConsoleMessage(
         normalizeConsoleType(type),
         parameters is List && parameters.isNotEmpty
-            ? describeConsoleArgs(parameters)
+            ? describeConsoleArgs(parameters, RemoteObjectDialect.webkit)
             : text)) {
       return;
     }
+    final consoleText = parameters is List && parameters.isNotEmpty
+        ? describeConsoleArgs(parameters, RemoteObjectDialect.webkit)
+        : text;
+    _lastConsoleMessage = (
+      type: normalizeConsoleType(type),
+      text: consoleText,
+      location: location,
+      count: 1,
+    );
     emit(
         'console',
         CoreConsoleMessage(
           type: normalizeConsoleType(type),
-          text: parameters is List && parameters.isNotEmpty
-              ? describeConsoleArgs(parameters)
-              : text,
+          text: consoleText,
           location: location,
         ));
+  }
+
+  /// The last console message, for WebKit's repeat counter: wkPage.ts keeps
+  /// it to report each repetition as a message of its own.
+  ({
+    String type,
+    String text,
+    CoreSourceLocation location,
+    int count
+  })? _lastConsoleMessage;
+
+  /// wkPage.ts#_onConsoleRepeatCountUpdated: WebKit folds a message logged
+  /// again into a counter; upstream reports every repetition.
+  void _onConsoleRepeatCountUpdated(Map<String, dynamic> params) {
+    final last = _lastConsoleMessage;
+    if (last == null) return;
+    final count = (params['count'] as num?)?.toInt() ?? last.count;
+    for (var i = last.count; i < count; i++) {
+      emit(
+          'console',
+          CoreConsoleMessage(
+              type: last.type, text: last.text, location: last.location));
+    }
+    _lastConsoleMessage = (
+      type: last.type,
+      text: last.text,
+      location: last.location,
+      count: count,
+    );
   }
 
   final _firstNonInitialNavigationCommitted = Completer<void>();
@@ -579,10 +631,15 @@ class WkPage extends EventEmitter
   @override
   Future<void> scrollIntoViewIfNeeded(CoreJSHandle handle) async {
     try {
-      await session.sendToTarget(
-          'DOM.scrollIntoViewIfNeeded', {'objectId': handle.objectId});
+      await scrollRectIntoViewIfNeeded(handle);
     } catch (_) {}
   }
+
+  @override
+  Future<String> scrollRectIntoViewIfNeeded(CoreJSHandle handle) =>
+      session.sendToTarget('DOM.scrollIntoViewIfNeeded', {
+        'objectId': handle.objectId
+      }).then<String>((_) => 'done', onError: scrollOutcomeOf);
 
   // ------------------------------------------------------------ navigation
 
@@ -641,10 +698,7 @@ class WkPage extends EventEmitter
     return true;
   }
 
-  Future<String> title() async {
-    final result = await evaluate('document.title');
-    return result.toString();
-  }
+  Future<String> title() => mainFrame.title();
 
   /// Fill an element using trusted WebKit input events.
   @override
@@ -784,6 +838,10 @@ class WkPage extends EventEmitter
       }).catchError((_) => <String, dynamic>{});
       return;
     }
+    // wkPage.ts#_onRequest: no point waiting for the raw headers of an
+    // intercepted request; the provisional ones let allHeaders() answer from
+    // the route handler.
+    request.setRawHeaders(null);
     dispatchRoute(WkRoute(session, requestId, request));
   }
 

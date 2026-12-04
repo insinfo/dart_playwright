@@ -6,6 +6,7 @@ import 'core_page.dart';
 import 'core_route.dart';
 import 'injected/injected_storage_script_source.dart';
 import 'launch_options.dart';
+import 'page_navigation.dart';
 import 'trace/har_recorder.dart';
 import 'trace/instrumentation.dart';
 import 'trace/tracing.dart';
@@ -587,6 +588,15 @@ mixin BrowserContextStorage on EventEmitter {
 
   /// Page-level events the context re-emits, exactly the set upstream
   /// forwards from `Page` to `BrowserContext`.
+  /// The pages [registerPage] adopted, closed ones included.
+  static final _registeredPages = Expando<bool>('coreRegisteredPage');
+
+  /// Whether the context adopted [page] and announced it. Before that the
+  /// page is upstream's page not yet reported (page.ts#reportAsNew): its
+  /// network events reach the context alone, and its frames are not
+  /// available to the API.
+  static bool isRegisteredPage(CorePage page) => _registeredPages[page] == true;
+
   static const forwardedPageEvents = <String>[
     'console',
     'pageerror',
@@ -603,11 +613,26 @@ mixin BrowserContextStorage on EventEmitter {
   /// `window.open` — so `context.pages` and the `page` event never disagree.
   /// [opener], when given, is the page that opened [page]; it also gets a
   /// `popup` event, which is what `page.waitForPopup` waits on.
+  /// page.ts#_markInitialized with an error: a page that failed to set up,
+  /// most often because it closed first (a popup closed right away), is
+  /// still reported, with an empty main frame if it never got one, and its
+  /// `close` follows, so that whoever waits for it hears both.
+  void reportFailedPage(CorePage page, {CorePage? opener}) {
+    if (trackedPages.contains(page)) return;
+    if ((this as CoreBrowserContext).isClosed) return;
+    if (page is CorePageNavigation) {
+      (page as CorePageNavigation).frameManager.createDummyMainFrameIfNeeded();
+    }
+    registerPage(page, opener: opener);
+    if (page.isClosed) page.emit('close');
+  }
+
   void registerPage(CorePage page, {CorePage? opener}) {
     if (trackedPages.contains(page)) return;
     page.browserContext = this as CoreBrowserContext;
     page.opener = opener;
     trackedPages.add(page);
+    _registeredPages[page] = true;
 
     for (final event in forwardedPageEvents) {
       page.on(event, (dynamic payload) => emit(event, payload));
@@ -632,7 +657,8 @@ mixin BrowserContextStorage on EventEmitter {
     page.on('load', ([dynamic _]) => emit('pageload', page));
     page.on('frameAttached', (dynamic frame) => emit('frameattached', frame));
     page.on('frameDetached', (dynamic frame) => emit('framedetached', frame));
-    page.on('frameNavigated', (dynamic frame) => emit('framenavigated', frame));
+    page.on('publicFrameNavigated',
+        (dynamic frame) => emit('framenavigated', frame));
     page.on('pageerror',
         (dynamic error) => emit('weberror', (page: page, error: error)));
 

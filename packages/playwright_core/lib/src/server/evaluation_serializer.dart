@@ -147,7 +147,7 @@ Future<dynamic> evaluateSerialized(
   try {
     serialized = await evaluate(wrapForSerialization(call));
   } catch (error) {
-    if (_isSyntaxError('$error')) return evaluate(expression);
+    if (isSyntaxError('$error')) return evaluate(expression);
     if (isReferenceChainTooLong(error)) {
       throw PlaywrightException(kReferenceChainTooLong);
     }
@@ -164,7 +164,8 @@ Future<dynamic> evaluateSerialized(
 
 /// Whether the wrapped evaluation failed to parse. Firefox does not always
 /// name the error: Juggler reports `missing ) in parenthetical` alone.
-bool _isSyntaxError(String message) =>
+/// Whether an engine refused [message]'s source as no valid expression.
+bool isSyntaxError(String message) =>
     message.contains('SyntaxError') ||
     message.contains('missing ) in parenthetical') ||
     message.contains('expected expression') ||

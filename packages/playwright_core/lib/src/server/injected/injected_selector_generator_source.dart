@@ -226,9 +226,10 @@ function generateSelector(targetElement, options) {
 }
 
 // Upstream's `generateSelectorSimple`: the shortest selector that pinpoints an
-// element, used for the iframe chain of a cross-frame selector.
-function generateSelectorSimple(element) {
-  return generateSelector(element, { testIdAttributeName: 'data-testid', omitInternalEngines: true }).selector;
+// element. A strict mode violation names each match with it (`aka ...`); the
+// iframe chain of a cross-frame selector asks for `omitInternalEngines`.
+function generateSelectorSimple(element, options) {
+  return generateSelector(element, { testIdAttributeName: 'data-testid', ...(options || {}) }).selector;
 }
 
 function generateSelectorFor(cache, targetElement, options) {

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.1
+
+- `urlMatches` converts an internationalized host to punycode (RFC 3492)
+  before comparing, as upstream's URL parsing does, so a glob written with
+  `例子.测试` matches the request for `xn--fsqu00a.xn--0zwm56d`.
+
 ## 0.1.0
 
 First release: the isomorphic layer of Playwright, in pure Dart.

@@ -50,14 +50,6 @@ void main() {
   pageSpecs('page-network-response.spec.ts', (t) {
     Page page() => t.page;
 
-    // O `Response.headers()` do porte devolve os nomes na caixa em que o
-    // motor os reportou; o upstream os poe em minusculas.
-    const headersCaseBug = 'BUG: Response.headers() nao poe os nomes em '
-        'minusculas';
-    // `CoreResponse.rawHeaders` e um Map<String, String>: cabecalhos
-    // repetidos viram uma entrada so (e o Chromium nem preenche os crus).
-    const rawHeadersBug = 'BUG: headersArray()/allHeaders() da resposta '
-        'juntam cabecalhos repetidos numa entrada';
     const winCurlSkip = 'upstream it.skip: libcurl does not support '
         'non-set-cookie multivalue headers';
 
@@ -86,12 +78,7 @@ void main() {
       final response = await page().goto('${t.server.PREFIX}/headers');
       expect(response!.status(), 200);
       expect(response.headers()['name-a'], 'v1, v2, v3');
-    },
-        skip: t.isWebKit && t.isWindows
-            ? winCurlSkip
-            : t.isChromium
-                ? headersCaseBug
-                : null);
+    }, skip: t.isWebKit && t.isWindows ? winCurlSkip : null);
 
     test('should return text', () async {
       _simpleJsonRoute(t);
@@ -142,8 +129,11 @@ void main() {
       expect(await response.text(), text);
     },
         skip: t.isFirefox
-            ? 'BUG: text() falha com NS_ERROR_FAILURE '
-                '(nsIStreamConverterService.asyncConvertData)'
+            ? 'Firefox r1535 (the pinned build): Juggler getResponseBody '
+                'hands the "Identity" encoding to asyncConvertData, which '
+                'fails with NS_ERROR_FAILURE; fixed in Juggler itself '
+                '(browser_patches roll #42557, shipped from r1543), not in '
+                'the driver'
             : null);
 
     test('should throw when requesting body of redirected response', () async {
@@ -312,7 +302,7 @@ void main() {
         actualHeaders.remove(name);
       }
       expect(actualHeaders, expectedHeaders);
-    }, skip: t.isWebKit && t.isWindows ? winCurlSkip : rawHeadersBug);
+    }, skip: t.isWebKit && t.isWindows ? winCurlSkip : null);
 
     test('should report multiple set-cookie headers', () async {
       t.server.setRoute('/headers', (req, res) {
@@ -339,7 +329,7 @@ void main() {
       expect(await response.headerValue('not-there'), null);
       expect(await response.headerValue('set-cookie'), 'a=b\nc=d');
       expect(await response.headerValues('set-cookie'), ['a=b', 'c=d']);
-    }, skip: rawHeadersBug);
+    });
 
     test('should behave the same way for headers and allHeaders', () async {
       t.server.setRoute('/headers', (req, res) {
@@ -438,16 +428,20 @@ void main() {
         final res = results[0] as Response;
         expect(res.fromServiceWorker(), true);
       }
-    },
-        skip: t.isChromium
-            ? null
-            : 'BUG: fromServiceWorker() falso no ${t.browserName}');
+    });
 
     test('should return body for prefetch script', () async {
       t.server.setContent('/prefetch.html',
           '<link rel="prefetch" href="prefetch.js">', 'text/html');
-      t.server.setContent('/prefetch.js', '// Scripts will be pre-fetched',
-          'application/javascript');
+      // Node's res.end(body) sends Content-Length, which is what tells the
+      // driver that an empty body was evicted; dart:io would send it chunked.
+      t.server.setRoute('/prefetch.js', (req, res) {
+        const script = '// Scripts will be pre-fetched';
+        res.headers.set('content-type', 'application/javascript');
+        res.contentLength = utf8.encode(script).length;
+        res.write(script);
+        return res.close();
+      });
       final results = await Future.wait([
         page().waitForResponse(url: '**/prefetch.js'),
         page().goto('${t.server.PREFIX}/prefetch.html'),
@@ -459,17 +453,18 @@ void main() {
         skip: t.isWebKit
             ? 'upstream it.skip(webkit): No prefetch in WebKit: '
                 'https://caniuse.com/link-rel-prefetch'
-            : t.isChromium
-                ? 'BUG: body() vazio para o script do prefetch'
-                : null);
+            : null);
 
     // https://github.com/microsoft/playwright/issues/42002
     test('should return body for image with evicted body', () async {
       // truncated 1x1 gif, Chromium evicts its body
       const imageBase64 = 'R0lGODlhAQABAAAAACw=';
       t.server.setRoute('/pixel.gif', (req, res) {
+        final bytes = base64Decode(imageBase64);
         res.headers.set('content-type', 'image/gif');
-        res.add(base64Decode(imageBase64));
+        // Node's res.end(body) sends Content-Length (see the prefetch test).
+        res.contentLength = bytes.length;
+        res.add(bytes);
         return res.close();
       });
       t.server.setRoute('/page.html', (req, res) {
@@ -488,9 +483,7 @@ void main() {
         skip: t.isMac && t.isWebKit
             ? 'upstream it.fixme(mac webkit): WebKit on Mac evicts the body '
                 'and returns empty buffer'
-            : t.isChromium
-                ? 'BUG: body() vazio para a imagem com corpo despejado'
-                : null);
+            : null);
 
     // https://github.com/microsoft/playwright/issues/30000
     test('should bypass disk cache when page interception is enabled',
@@ -544,11 +537,7 @@ void main() {
           expect(requests.length, i + 1);
         }
       }
-    },
-        skip: t.isWebKit
-            ? 'BUG: page.frame(url:) compara a URL por igualdade, sem glob'
-            : 'BUG: com rota ativa o navegador ainda usa o cache de disco '
-                '(e page.frame(url:) sem glob)');
+    });
 
     test(
         'request.existingResponse should return null before response is received',
@@ -651,9 +640,6 @@ void main() {
         skip: t.isFirefox
             ? 'upstream it.skip(firefox): Firefox keeps the response body '
                 'available after navigating away, so it never throws'
-            : t.isWebKit
-                ? 'BUG: erro do body() sem a mensagem "navigated away" do '
-                    'upstream'
-                : null);
+            : null);
   });
 }

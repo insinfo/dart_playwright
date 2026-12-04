@@ -94,6 +94,8 @@ if (!globalThis[property]) {
         const error = new Error(arg.message);
         if (arg.errorName)
           error.name = arg.errorName;
+        if (arg.stack)
+          error.stack = arg.stack;
         callback.reject(error);
       } else {
         callback.resolve(arg.result);

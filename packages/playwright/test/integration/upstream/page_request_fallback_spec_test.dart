@@ -226,10 +226,7 @@ void main() {
       expect(response.url(), '${t.server.PREFIX}/global-var.html');
       expect(await page().evaluate("() => window['globalVar']"), 123);
       expect((await serverRequest).method, 'GET');
-    },
-        skip: t.isWebKit
-            ? null
-            : 'BUG: a url trocada pelo fallback nao e usada para casar os handlers seguintes');
+    });
 
     group('post data', () {
       test('should amend post data', () async {

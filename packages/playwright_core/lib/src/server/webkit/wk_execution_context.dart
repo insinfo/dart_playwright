@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:playwright_protocol/playwright_protocol.dart';
+import '../remote_object_preview.dart';
 import '../core_element_handle.dart';
 import '../core_js_handle.dart';
 import '../core_page.dart';
@@ -118,7 +119,7 @@ class WkExecutionContext implements CoreExecutionContext {
     final Map<String, dynamic> byValue;
     try {
       byValue = await _send('Runtime.callFunctionOn', {
-        'functionDeclaration': '(function() { return this; })',
+        'functionDeclaration': "(function() { 'use strict'; return this; })",
         'objectId': objectId,
         'returnByValue': true,
         'awaitPromise': true,
@@ -148,7 +149,7 @@ class WkExecutionContext implements CoreExecutionContext {
     final Map<String, dynamic> settled;
     try {
       settled = await _send('Runtime.callFunctionOn', {
-        'functionDeclaration': '(function() { return this; })',
+        'functionDeclaration': "(function() { 'use strict'; return this; })",
         'objectId': objectId,
         'returnByValue': false,
         'awaitPromise': true,
@@ -173,7 +174,8 @@ class WkExecutionContext implements CoreExecutionContext {
     if (remoteObject['subtype'] == 'node') {
       return WkElementHandle(this, objectId);
     }
-    return WkJSHandle(this, objectId);
+    return WkJSHandle(this, objectId,
+        preview: remoteObjectPreview(remoteObject, RemoteObjectDialect.webkit));
   }
 
   Future<dynamic> callFunctionOn(
@@ -202,8 +204,10 @@ class WkExecutionContext implements CoreExecutionContext {
 class WkJSHandle implements CoreJSHandle {
   final WkExecutionContext context;
   final String objectId;
+  @override
+  final String? preview;
 
-  WkJSHandle(this.context, this.objectId);
+  WkJSHandle(this.context, this.objectId, {this.preview});
 
   @override
   Future<dynamic> evaluate(String expression) {
@@ -231,6 +235,22 @@ class WkJSHandle implements CoreJSHandle {
   }
 
   @override
+  Future<CoreJSHandle?> getPropertyHandle(String name) async {
+    final result = await context.session.sendToTarget('Runtime.getProperties', {
+      'objectId': objectId,
+      'ownProperties': true,
+    });
+    for (final property in result['properties'] as List? ?? const []) {
+      final map = property as Map<String, dynamic>;
+      if (map['name'] != name) continue;
+      final value = map['value'];
+      if (value is! Map || value['objectId'] == null) return null;
+      return context.createHandle(value.cast<String, dynamic>());
+    }
+    return null;
+  }
+
+  @override
   Future<void> dispose() async {
     await context.session
         .sendToTarget('Runtime.releaseObject', {'objectId': objectId});
@@ -239,7 +259,8 @@ class WkJSHandle implements CoreJSHandle {
 
 /// A DOM element living in a WebKit execution context.
 class WkElementHandle extends WkJSHandle implements CoreElementHandle {
-  WkElementHandle(super.context, super.objectId);
+  WkElementHandle(super.context, super.objectId)
+      : super(preview: 'JSHandle@node');
 
   @override
   Future<String> textContent() async {

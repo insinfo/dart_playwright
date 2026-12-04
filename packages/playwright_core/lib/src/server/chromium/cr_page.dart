@@ -10,6 +10,7 @@ import 'cr_input.dart';
 import 'cr_network_manager.dart';
 import 'cr_route.dart';
 import '../context_registry.dart';
+import '../core_browser.dart' show CoreBrowserContext;
 import '../core_route.dart';
 import '../page_navigation.dart';
 import '../core_page.dart';
@@ -50,7 +51,11 @@ class CrPage extends EventEmitter
 
   bool _isClosed = false;
 
-  CrPage._(this.session, this.targetId)
+  /// The browser's major version (0 when unknown); see
+  /// [CrBrowser.majorVersion].
+  final int browserMajorVersion;
+
+  CrPage._(this.session, this.targetId, this.browserMajorVersion)
       : networkManager = CrNetworkManager(session) {
     frameManager = CoreFrameManager(this);
     final dragManager = CrDragManager(session, _evaluateInAllFrames);
@@ -121,7 +126,7 @@ class CrPage extends EventEmitter
     s.on('Runtime.exceptionThrown', _onExceptionThrown);
     s.on('Runtime.bindingCalled',
         (Map<String, dynamic> params) => _onBindingCalled(s, scope, params));
-    _wireWorkerEvents(s);
+    _wireWorkerEvents(s, ownerFrameId: ownFrameId);
 
     // Frame events
     s.on('Page.frameAttached', (params) {
@@ -277,9 +282,14 @@ class CrPage extends EventEmitter
 
   final _workerSessions = <String, dynamic>{};
 
-  void _wireWorkerEvents(dynamic s) {
+  /// Listens for the workers [s] auto-attaches: the page's session, an
+  /// out-of-process iframe's, or a worker's own (nested workers). As in
+  /// crPage.ts, the listeners belong to a frame session: [ownerFrameId] is
+  /// its frame, null for the page's main frame.
+  void _wireWorkerEvents(dynamic s, {String? ownerFrameId}) {
     s.on('Target.attachedToTarget', (Map<String, dynamic> params) {
-      _onAttachedToTarget(s, params).catchError((Object _) {});
+      _onAttachedToTarget(s, params, ownerFrameId: ownerFrameId)
+          .catchError((Object _) {});
     });
     s.on('Target.detachedFromTarget', (Map<String, dynamic> params) {
       final sessionId = params['sessionId'] as String?;
@@ -297,7 +307,8 @@ class CrPage extends EventEmitter
   }
 
   Future<void> _onAttachedToTarget(
-      dynamic parentSession, Map<String, dynamic> params) async {
+      dynamic parentSession, Map<String, dynamic> params,
+      {String? ownerFrameId}) async {
     final targetInfo = params['targetInfo'] as Map<String, dynamic>?;
     final sessionId = params['sessionId'] as String?;
     if (targetInfo == null || sessionId == null) return;
@@ -324,13 +335,17 @@ class CrPage extends EventEmitter
       final context = event['context'] as Map<String, dynamic>? ?? const {};
       worker.createExecutionContext(
           CrExecutionContext(workerSession, (context['id'] as num?)?.toInt()));
-      // Upstream gates this on `Inspector.workerScriptLoaded` for Chromium
-      // 143+, which only matters when the target starts paused. This port
-      // never pauses a worker (see the setAutoAttach below), so the context
-      // is usable the moment it is announced — which is what upstream does
-      // for every older Chromium.
-      worker.workerScriptLoaded();
     });
+    // The worker starts paused (see the setAutoAttach in _initialize), so
+    // its context can be announced before its script ran. From Chromium 143
+    // on, `Inspector.workerScriptLoaded` says when it did; older ones only
+    // announce the context once it is usable.
+    if (browserMajorVersion >= 143) {
+      workerSession.on('Inspector.workerScriptLoaded',
+          ([dynamic _]) => worker.workerScriptLoaded());
+    } else {
+      worker.workerScriptLoaded();
+    }
     addWorker(sessionId, worker);
 
     // The worker's console rides its own session, and upstream routes it
@@ -346,7 +361,8 @@ class CrPage extends EventEmitter
           'console',
           CoreConsoleMessage(
             type: normalizeConsoleType(event['type'] as String?),
-            text: describeConsoleArgs(event['args']),
+            text: describeConsoleArgs(
+                event['args'], RemoteObjectDialect.chromium),
             location: CoreSourceLocation(
               url: top?['url'] as String? ?? '',
               lineNumber: (top?['lineNumber'] as num?)?.toInt() ?? 0,
@@ -364,19 +380,39 @@ class CrPage extends EventEmitter
 
     // crPage.ts#_onAttachedToTarget: the worker's requests are the page's
     // too, reported on the worker's own session and attributed to the frame
-    // that runs it (the main frame, as upstream).
-    networkManager.addSession(workerSession, workerFrameId: mainFrame.id);
+    // that created it (`targetInfo.parentFrameId`; for a nested worker, the
+    // frame of the first one in the chain), or else to the frame whose
+    // session attached it.
+    final workerFrameId = targetInfo['parentFrameId'] as String? ??
+        ownerFrameId ??
+        targetId ??
+        mainFrame.id;
+    networkManager.addSession(workerSession, workerFrameId: workerFrameId);
+    // A nested worker attaches to its parent worker's session.
+    _wireWorkerEvents(workerSession, ownerFrameId: ownerFrameId);
 
+    // Everything goes out at once and in order, before the worker is let
+    // go: its script request and first fetches must already find the
+    // Network domain on and the extra headers in place
+    // (crNetworkManager.ts#addSession). Offline and the Fetch domain are the
+    // frame's business: a worker's requests pause on the frame's session.
     // Best effort: the worker may be gone before any of this lands.
-    await workerSession
-        .send('Runtime.enable')
-        .catchError((Object _) => <String, dynamic>{});
-    await workerSession
-        .send('Network.enable')
-        .catchError((Object _) => <String, dynamic>{});
-    await workerSession
-        .send('Runtime.runIfWaitingForDebugger')
-        .catchError((Object _) => <String, dynamic>{});
+    Future<dynamic> quiet(String method, [Map<String, dynamic>? params]) =>
+        Future<dynamic>.sync(() => workerSession.send(method, params))
+            .catchError((Object _) => <String, dynamic>{});
+    final headers = mergedExtraHTTPHeaders();
+    await Future.wait(<Future<dynamic>>[
+      quiet('Runtime.enable'),
+      quiet('Network.enable'),
+      if (headers.isNotEmpty)
+        quiet('Network.setExtraHTTPHeaders', {'headers': headers}),
+      quiet('Runtime.runIfWaitingForDebugger'),
+      quiet('Target.setAutoAttach', {
+        'autoAttach': true,
+        'waitForDebuggerOnStart': true,
+        'flatten': true,
+      }),
+    ]);
   }
 
   void _onDialogOpening(Map<String, dynamic> params) {
@@ -402,7 +438,7 @@ class CrPage extends EventEmitter
     if (contextId == null || contextId == 0) return;
     if (frameManager.interceptConsoleMessage(
         normalizeConsoleType(params['type'] as String?),
-        describeConsoleArgs(params['args']))) {
+        describeConsoleArgs(params['args'], RemoteObjectDialect.chromium))) {
       return;
     }
 
@@ -415,7 +451,8 @@ class CrPage extends EventEmitter
         'console',
         CoreConsoleMessage(
           type: normalizeConsoleType(params['type'] as String?),
-          text: describeConsoleArgs(params['args']),
+          text:
+              describeConsoleArgs(params['args'], RemoteObjectDialect.chromium),
           location: CoreSourceLocation(
             url: top?['url'] as String? ?? '',
             lineNumber: (top?['lineNumber'] as num?)?.toInt() ?? 0,
@@ -451,8 +488,17 @@ class CrPage extends EventEmitter
   }
 
   /// Create and initialize a new page.
-  static Future<CrPage> create(dynamic session, {String? targetId}) async {
-    final page = CrPage._(session, targetId);
+  static Future<CrPage> create(dynamic session,
+      {String? targetId,
+      int browserMajorVersion = 0,
+      CoreBrowserContext? browserContext,
+      void Function(CrPage page)? onCreated}) async {
+    final page = CrPage._(session, targetId, browserMajorVersion);
+    onCreated?.call(page);
+    // Known before the page runs, as upstream's CRPage is built with it: the
+    // requests of a page not yet reported go to the context
+    // (forwardNetworkEvents), a popup's navigation among them.
+    page.browserContext = browserContext;
     await page._initialize();
     return page;
   }
@@ -477,31 +523,34 @@ class CrPage extends EventEmitter
       // its input until the tab would paint again (seconds per click).
       session.send('Emulation.setFocusEmulationEnabled', {'enabled': true})
           as Future<dynamic>,
+      // Chromium only emits Page.frameAttached/frameNavigated for frames
+      // created after Page.enable. The main frame predates it, so the tree
+      // read above seeds it, or waitForMainFrame() would never complete.
+      // Workers are sub-targets of the page, so the page session is where
+      // they auto-attach; the browser-level auto-attach only sees page
+      // targets.
+      //
+      // crPage.ts: the targets start paused, so that nothing a worker does
+      // before its session is set up is lost — its script request, its
+      // first fetches, its first console messages — and its requests already
+      // carry the extra headers. Every target that attaches is resumed: a
+      // worker or an out-of-process iframe once initialized, anything else
+      // by detaching from it (see _onAttachedToTarget). It cannot be sent
+      // after the resume below.
+      session.send('Target.setAutoAttach', {
+        'autoAttach': true,
+        'waitForDebuggerOnStart': true,
+        'flatten': true,
+      }) as Future<dynamic>,
+      // Upstream sends this last, in the same batch (crPage.ts:580): a page
+      // the browser-level auto-attach paused (a popup, a new page) answers
+      // none of the commands above until it runs. It is not only about the
+      // page itself either: while a target auto-attached from `window.open`
+      // has not been resumed, the opener's renderer stays blocked inside the
+      // `window.open` call, so the evaluate or the click that opened the
+      // popup never returns.
+      session.send('Runtime.runIfWaitingForDebugger') as Future<dynamic>,
     ]);
-    // Chromium only emits Page.frameAttached/frameNavigated for frames
-    // created after Page.enable. The main frame predates it, so the tree
-    // read above seeds it, or waitForMainFrame() would never complete.
-    // Workers are sub-targets of the page, so the page session is where they
-    // auto-attach; the browser-level auto-attach only sees page targets.
-    //
-    // Upstream uses `waitForDebuggerOnStart: true` here so that the very
-    // first console messages of the worker are not missed. This port leaves
-    // it off, as it already does at the browser level: a paused target that
-    // nobody resumes hangs the page, and `Runtime.enable` replays the
-    // execution context anyway, so nothing this port exposes needs the pause.
-    // The cost is the one upstream pays for: messages logged before the
-    // worker session is attached are lost.
-    await session.send('Target.setAutoAttach', {
-      'autoAttach': true,
-      'waitForDebuggerOnStart': false,
-      'flatten': true,
-    });
-    // Upstream sends this last, after everything the page needs is enabled
-    // (crPage.ts:548). It is not only about paused targets: while a target
-    // auto-attached from `window.open` has not been resumed, the opener's
-    // renderer stays blocked inside the `window.open` call, so the evaluate
-    // or the click that opened the popup never returns.
-    await session.send('Runtime.runIfWaitingForDebugger');
   }
 
   void _handleFrameTree(Map<String, dynamic> frameTree) {
@@ -709,10 +758,13 @@ class CrPage extends EventEmitter
     if (headers.isNotEmpty) {
       await quiet('Network.setExtraHTTPHeaders', {'headers': headers});
     }
-    if (_fetchEnabled) await quiet('Fetch.enable', _fetchEnableParams);
+    if (_fetchEnabled) {
+      await quiet('Network.setCacheDisabled', {'cacheDisabled': true});
+      await quiet('Fetch.enable', _fetchEnableParams);
+    }
     await quiet('Target.setAutoAttach', {
       'autoAttach': true,
-      'waitForDebuggerOnStart': false,
+      'waitForDebuggerOnStart': true,
       'flatten': true,
     });
     await quiet('Runtime.runIfWaitingForDebugger');
@@ -880,10 +932,15 @@ class CrPage extends EventEmitter
   @override
   Future<void> scrollIntoViewIfNeeded(CoreJSHandle handle) async {
     try {
-      await _sessionOf(handle)
-          .send('DOM.scrollIntoViewIfNeeded', {'objectId': handle.objectId});
+      await scrollRectIntoViewIfNeeded(handle);
     } catch (_) {}
   }
+
+  @override
+  Future<String> scrollRectIntoViewIfNeeded(CoreJSHandle handle) =>
+      _sessionOf(handle).send('DOM.scrollIntoViewIfNeeded', {
+        'objectId': handle.objectId
+      }).then<String>((_) => 'done', onError: scrollOutcomeOf);
 
   // ------------------------------------------------------------ navigation
 
@@ -924,10 +981,7 @@ class CrPage extends EventEmitter
   }
 
   /// Get the page title.
-  Future<String> title() async {
-    final result = await evaluate('document.title');
-    return result.toString();
-  }
+  Future<String> title() => mainFrame.title();
 
   /// Evaluate JavaScript in the page's main frame.
   @override
@@ -1100,15 +1154,25 @@ class CrPage extends EventEmitter
     networkManager.protocolInterception = wanted;
     _fetchEnabled = wanted;
     for (final s in [session, ..._oopifSessions.values]) {
+      // crNetworkManager.ts#_updateProtocolRequestInterceptionForSession:
+      // while requests pause, the cache is off, so that every one of them
+      // reaches the handlers instead of being answered from disk.
+      final cache =
+          s.send('Network.setCacheDisabled', {'cacheDisabled': wanted});
       final sent = wanted
           ? s.send('Fetch.enable', _fetchEnableParams)
           : s.send('Fetch.disable');
       if (identical(s, session)) {
-        await sent;
+        await Future.wait<dynamic>([cache as Future<dynamic>, sent]);
       } else {
-        await (sent as Future<dynamic>)
-            .catchError((Object _) => <String, dynamic>{});
+        await Future.wait<dynamic>([cache as Future<dynamic>, sent])
+            .catchError((Object _) => <dynamic>[]);
       }
+    }
+    for (final s in _workerSessions.values) {
+      await (s.send('Network.setCacheDisabled', {'cacheDisabled': wanted})
+              as Future<dynamic>)
+          .catchError((Object _) => <String, dynamic>{});
     }
   }
 
@@ -1160,12 +1224,13 @@ class CrPage extends EventEmitter
       if (context.executionContextId != null)
         'executionContextId': context.executionContextId,
     });
-    final objectId = (resolved['object'] as Map?)?['objectId'] as String?;
-    if (objectId == null) return;
+    final object = resolved['object'] as Map?;
+    if (object?['objectId'] == null) return;
     emit(
         'filechooser',
         CoreFileChooser(
-          element: CrJSHandle(context, objectId),
+          // A node: an element handle, as the other engines hand over.
+          element: context.createHandle(object!.cast<String, dynamic>()),
           isMultiple: mode == 'selectMultiple',
         ));
   }
@@ -1225,8 +1290,10 @@ class CrPage extends EventEmitter
     // CDP takes a plain object and upstream does not lower-case the names.
     final headers = {'headers': mergedExtraHTTPHeaders()};
     await session.send('Network.setExtraHTTPHeaders', headers);
-    for (final s in _oopifSessions.values) {
-      await (s.send('Network.setExtraHTTPHeaders', headers) as Future<dynamic>)
+    // crNetworkManager.ts#setExtraHTTPHeaders: every session, workers' too.
+    for (final s in [..._oopifSessions.values, ..._workerSessions.values]) {
+      await Future<dynamic>.sync(
+              () => s.send('Network.setExtraHTTPHeaders', headers))
           .catchError((Object _) => <String, dynamic>{});
     }
   }

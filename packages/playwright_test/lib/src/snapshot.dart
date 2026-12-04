@@ -14,6 +14,7 @@ import 'dart:typed_data';
 
 import 'package:path/path.dart' as p;
 import 'package:playwright/playwright.dart';
+import 'package:playwright/src/page.dart' show performLocatorHandlersCheckpoint;
 
 import 'assertions.dart' show AssertionFailure;
 import 'comparators.dart';
@@ -421,6 +422,9 @@ Future<_ExpectScreenshotResult> _expectScreenshot({
 
   Future<Uint8List> rafrafScreenshot(Duration wait, Duration budget) async {
     if (wait > Duration.zero) await Future<void>.delayed(wait);
+    // page.ts#expectScreenshot: the locator handlers get their chance to
+    // clear an overlay before every capture.
+    await performLocatorHandlersCheckpoint(page);
     await page.evaluate('() => new Promise(f => requestAnimationFrame(() => '
         'requestAnimationFrame(f)))');
     final List<int> bytes;

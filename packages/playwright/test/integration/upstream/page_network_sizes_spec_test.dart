@@ -38,15 +38,6 @@ void _noContentType(HttpResponse res) {
   res.headers.removeAll('x-content-type-options');
 }
 
-const _bugRequestHeadersSize =
-    'BUG: sizes().requestHeadersSize vem -1 (nenhum motor o preenche)';
-const _bugChromiumBodySize = 'BUG: no Chromium responseBodySize e o '
-    'encodedDataLength, que inclui os cabecalhos da resposta';
-const _bugFirefoxHeadersSize =
-    'BUG: no Firefox sizes().responseHeadersSize vem -1';
-const _bugRedirectBodySize = 'BUG: o pedido que redirecionou fica com '
-    'requestBodySize 0 (o tamanho so e preenchido no loadingFinished)';
-
 /// O conteudo de tests/assets/simplezip.json.
 final List<int> _simplezip = utf8.encode('{"foo": "bar"}\n' * 340);
 
@@ -82,7 +73,7 @@ void main() {
       final sizes = await request.sizes();
       expect(sizes.requestBodySize, 5);
       expect(sizes.requestHeadersSize, greaterThanOrEqualTo(250));
-    }, skip: _bugRequestHeadersSize);
+    });
 
     test('should set bodySize to 0 if there was no body', () async {
       await page().goto(t.server.EMPTY_PAGE);
@@ -94,7 +85,7 @@ void main() {
       final sizes = await request.sizes();
       expect(sizes.requestBodySize, 0);
       expect(sizes.requestHeadersSize, greaterThanOrEqualTo(190));
-    }, skip: _bugRequestHeadersSize);
+    });
 
     test('should set bodySize, headersSize, and transferSize', () async {
       t.server.setRoute('/get', (req, res) async {
@@ -114,31 +105,21 @@ void main() {
       final sizes = await response.request().sizes();
       expect(sizes.responseBodySize, 6);
       expect(sizes.responseHeadersSize, greaterThanOrEqualTo(100));
-    },
-        skip: t.isChromium
-            ? _bugChromiumBodySize
-            : t.isFirefox
-                ? _bugFirefoxHeadersSize
-                : false);
+    });
 
     test('should set bodySize to 0 when there was no response body', () async {
       final response = await page().goto(t.server.EMPTY_PAGE);
       final sizes = await response!.request().sizes();
       expect(sizes.responseBodySize, 0);
       expect(sizes.responseHeadersSize, greaterThanOrEqualTo(150));
-    },
-        skip: t.isChromium
-            ? _bugChromiumBodySize
-            : t.isFirefox
-                ? _bugFirefoxHeadersSize
-                : false);
+    });
 
     test('should have the correct responseBodySize', () async {
       serveSimplezip();
       final response = await page().goto('${t.server.PREFIX}/simplezip.json');
       final sizes = await response!.request().sizes();
       expect(sizes.responseBodySize, _simplezip.length);
-    }, skip: t.isChromium ? _bugChromiumBodySize : false);
+    });
 
     test('should have the correct responseBodySize for chunked request',
         () async {
@@ -174,9 +155,7 @@ void main() {
             ? 'fixme no upstream (firefox)'
             : t.isWebKit && !t.isMac
                 ? 'fixme no upstream (webkit fora do macOS)'
-                : t.isChromium
-                    ? _bugChromiumBodySize
-                    : false);
+                : false);
 
     test('should have the correct responseBodySize with gzip compression',
         () async {
@@ -190,7 +169,7 @@ void main() {
       final sizes = await response.request().sizes();
 
       expect(sizes.responseBodySize, gzip.encode(_simplezip).length);
-    }, skip: t.isChromium ? _bugChromiumBodySize : false);
+    });
 
     test('should handle redirects', () async {
       t.server.setRedirect('/foo', '/bar');
@@ -210,7 +189,7 @@ void main() {
       expect((await response.request().sizes()).requestBodySize, 5);
       final newRequest = response.request().redirectedTo()!;
       expect((await newRequest.sizes()).responseBodySize, 3);
-    }, skip: t.isChromium || t.isWebKit ? _bugRedirectBodySize : false);
+    });
 
     test('should throw for failed requests', () async {
       t.server.setRoute('/one-style.css', (req, res) async {
@@ -251,7 +230,7 @@ void main() {
         final sizes = await response.request().sizes();
         expect(sizes.requestBodySize, 5);
         expect(sizes.responseBodySize, 3);
-      }, skip: t.isChromium ? _bugChromiumBodySize : false);
+      });
     }
 
     test('should have correct responseBodySize for 404 with content', () async {

@@ -365,10 +365,10 @@ class HarTracer {
           : null,
     );
     entry.resourceType = request.resourceType;
-    _recordRequestHeaders(entry, request.headers);
+    _recordRequestHeaders(entry, request.headersArray);
     final postData = request.postData;
     if (postData != null) {
-      final contentType = _headerValue(request.headers, 'content-type') ??
+      final contentType = _headerValue(request.headersArray, 'content-type') ??
           'application/octet-stream';
       entry.request['postData'] = <String, dynamic>{
         'mimeType': contentType,
@@ -429,8 +429,29 @@ class HarTracer {
       };
     }
     _recordRequestHeaders(
-        entry, response.request.rawHeaders ?? response.request.headers);
-    _recordResponseHeaders(entry, response.rawHeaders ?? response.headers);
+        entry, response.request.rawHeaders ?? response.request.headersArray);
+    _recordResponseHeaders(entry, response.rawHeaders ?? response.headersArray);
+    // harTracer.ts: the raw headers replace the provisional ones once the
+    // engine tells them (Chromium's extra info may come later).
+    if (response.request.rawHeaders == null) {
+      _addBarrier(response.request
+          .waitForRawHeaders()
+          .then((headers) => _recordRequestHeaders(entry, headers)));
+    }
+    if (response.rawHeaders == null) {
+      _addBarrier(response
+          .waitForRawHeaders()
+          .then((headers) => _recordResponseHeaders(entry, headers)));
+    }
+  }
+
+  /// Parks [work] in [_barriers] for [flush], capped at [bodyTimeout] and
+  /// never failing.
+  void _addBarrier(Future<void> work) {
+    final barrier =
+        work.timeout(bodyTimeout, onTimeout: () {}).catchError((Object _) {});
+    _barriers.add(barrier);
+    barrier.whenComplete(() => _barriers.remove(barrier));
   }
 
   void _onRequestFinished(CoreRequest request) {
@@ -442,19 +463,26 @@ class HarTracer {
       return;
     }
 
-    if (!options.omitSizes) {
-      final sizes = request.sizes;
-      entry.response['bodySize'] = sizes.responseBodySize;
-      entry.response['headersSize'] = sizes.responseHeadersSize;
-      entry.response['_transferSize'] = sizes.transferSize;
-      entry.request['headersSize'] = sizes.requestHeadersSize;
-    } else {
-      entry.response.remove('_transferSize');
-    }
+    // harTracer.ts: the sizes come from the engine's late events, so they
+    // are awaited like the body.
+    final sizesRecorded = options.omitSizes
+        ? Future<void>.sync(() => entry.response.remove('_transferSize'))
+        : response
+            .sizes()
+            .then<void>((sizes) {
+              entry.response['bodySize'] = sizes.responseBodySize;
+              entry.response['headersSize'] = sizes.responseHeadersSize;
+              entry.response['_transferSize'] = sizes.transferSize;
+              entry.request['headersSize'] = sizes.requestHeadersSize;
+            })
+            .timeout(bodyTimeout, onTimeout: () {})
+            .catchError((Object _) {});
 
     if (options.content == HarContentPolicy.omit ||
         (options.omitScripts && request.resourceType == 'script')) {
-      _finish(request, entry);
+      final barrier = sizesRecorded.then((_) => _finish(request, entry));
+      _barriers.add(barrier);
+      barrier.whenComplete(() => _barriers.remove(barrier));
       return;
     }
 
@@ -465,8 +493,9 @@ class HarTracer {
         .then<List<int>?>((bytes) => bytes)
         .catchError((Object _) => null)
         .timeout(bodyTimeout, onTimeout: () => null)
-        .then((bytes) {
+        .then((bytes) async {
       if (bytes != null) _storeResponseContent(entry, bytes);
+      await sizesRecorded;
       _finish(request, entry);
     });
     _barriers.add(barrier);
@@ -545,11 +574,11 @@ class HarTracer {
     }.contains(type);
   }
 
-  void _recordRequestHeaders(HarEntry entry, Map<String, String> headers) {
+  void _recordRequestHeaders(HarEntry entry, List<CoreHeader> headers) {
     final cookies = <Map<String, dynamic>>[];
-    for (final header in headers.entries) {
+    for (final header in headers) {
       if (options.omitCookies) break;
-      if (header.key.toLowerCase() != 'cookie') continue;
+      if (header.name.toLowerCase() != 'cookie') continue;
       for (final pair in header.value.split(';')) {
         cookies.add(_parseCookie(pair));
       }
@@ -558,11 +587,11 @@ class HarTracer {
     entry.request['headers'] = _headerList(headers);
   }
 
-  void _recordResponseHeaders(HarEntry entry, Map<String, String> headers) {
+  void _recordResponseHeaders(HarEntry entry, List<CoreHeader> headers) {
     final cookies = <Map<String, dynamic>>[];
-    for (final header in headers.entries) {
+    for (final header in headers) {
       if (options.omitCookies) break;
-      if (header.key.toLowerCase() != 'set-cookie') continue;
+      if (header.name.toLowerCase() != 'set-cookie') continue;
       // Engines that fold repeated `Set-Cookie` headers into one value
       // separate them by newline; splitting keeps each cookie its own row.
       for (final value in header.value.split('\n')) {
@@ -577,15 +606,14 @@ class HarTracer {
     if (location != null) entry.response['redirectURL'] = location;
   }
 
-  static List<Map<String, dynamic>> _headerList(Map<String, String> headers) =>
-      [
-        for (final header in headers.entries)
-          {'name': header.key, 'value': header.value},
+  static List<Map<String, dynamic>> _headerList(List<CoreHeader> headers) => [
+        for (final header in headers)
+          {'name': header.name, 'value': header.value},
       ];
 
-  static String? _headerValue(Map<String, String> headers, String name) {
-    for (final header in headers.entries) {
-      if (header.key.toLowerCase() == name) return header.value;
+  static String? _headerValue(List<CoreHeader> headers, String name) {
+    for (final header in headers) {
+      if (header.name.toLowerCase() == name) return header.value;
     }
     return null;
   }

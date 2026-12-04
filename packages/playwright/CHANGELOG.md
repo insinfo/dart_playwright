@@ -1,5 +1,64 @@
 # Changelog
 
+## 0.2.3
+
+The remaining upstream `tests/page` specs are ported (page-basic, evaluate,
+init scripts, exposeFunction, console, dialogs, file chooser, screenshots,
+JSHandle, frames, workers, locator handlers, strict mode, retargeting,
+scrolling, `frameLocator()` any-frame...) and run on the three engines; the
+port bugs they found are fixed.
+
+- Errors carry the API name (`frame.evaluate: ...`, `page.exposeFunction:
+  ...`) and the caller's stack, as upstream's.
+- `JSHandle.toString()` is upstream's preview (`JSHandle@object`, `[1, 2, 3]`,
+  `{a: 1}`, `[empty x 3, 1]`, `Symbol(foo)`...); `getProperty` does not await
+  a promise; handles can be passed between same-origin frames, and a handle
+  from another context is refused with upstream's message.
+- `Frame.frameElement()` works across frames and throws for a detached frame;
+  `evaluateHandle` takes a script (`const x = ...; x`); `framenavigated`
+  fires for same-document navigations.
+- `Worker.evaluate`/`evaluateHandle` take `arg`; worker handles work without
+  a frame. On Firefox and WebKit a page's workers go away when it navigates;
+  on Chromium their requests are reported with the right frame and the extra
+  HTTP headers.
+- Strict mode violations list each element with `aka <locator>`.
+- `addScriptTag`/`addStyleTag` throw when the page's Content Security Policy
+  blocks the tag.
+- `ElementHandle.scrollIntoViewIfNeeded` takes `timeout`, waits for the
+  element to be stable and laid out, fails for a detached element and scrolls
+  `display: contents` elements; `Locator.scrollIntoViewIfNeeded` does the
+  same.
+- Clicking a `display: contents` element works; on Firefox the click scrolls
+  once, to a whole pixel; retries after a hit-target miss wait upstream's
+  backoff and log `retrying click action` / `waiting 500ms`.
+- `ElementHandle.inputValue` and `Locator.selectText` follow a `<label>` to
+  its control.
+- Locator handlers log upstream's lines (`locator handler has finished,
+  waiting for ... to be hidden`); the page has `window.builtins`.
+- `Page.screenshot` takes `timeout` and reports the font wait in its call
+  log; `type` defaults from the path's extension (`.jpg`, `.webp`) and
+  upstream's validation messages are used.
+- `emulateMedia` validates its values; `page.title()` during a navigation
+  answers instead of failing; `waitForEvent('dialog')` works on the context;
+  `waitForFileChooser` follows the default timeout and gives every watcher the
+  same `FileChooser`; `ConsoleMessage` is the same object on page, context and
+  worker, and its `toString()` is its text.
+- Network:
+  - `Response.headers()` joins repeated headers as upstream's `RawHeaders`;
+  - `allHeaders()`/`headersArray()` return the raw headers on the three
+    engines, and `sizes()` reports header and body sizes;
+  - `fromServiceWorker()` works on Firefox and WebKit;
+  - `finished()` completes after `requestfinished` is emitted;
+  - `body()` of an evicted response is fetched again (Chromium);
+  - `route.request()` is the same object the page events carry;
+  - a navigation aborted by a route emits `requestfailed` before `goto`
+    throws;
+  - `route.fetch` times out with `route.fetch: Timeout Nms exceeded`;
+  - `page.frame(url:)` takes a glob;
+  - an internationalized host in a glob matches its punycode form;
+  - the cache is off while requests are intercepted;
+  - the context reports the requests of a popup before the `page` event.
+
 ## 0.2.2
 
 Network interception and the network events now behave as upstream's; the

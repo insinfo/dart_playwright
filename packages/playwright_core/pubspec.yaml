@@ -3,7 +3,7 @@ description: >-
   Engine layer of Playwright for Dart: browser registry and download, process
   transport, and the Chromium (CDP), Firefox (Juggler) and WebKit protocol
   drivers. Use the `playwright` package instead.
-version: 0.1.5
+version: 0.1.6
 repository: https://github.com/insinfo/dart_playwright
 issue_tracker: https://github.com/insinfo/dart_playwright/issues
 
@@ -23,7 +23,7 @@ dependencies:
   playwright_protocol: ^0.1.1
   # Selector parsing, URL matching (globs) and the JavaScript regular
   # expression shape, which upstream keeps in `packages/isomorphic`.
-  playwright_isomorphic: ^0.1.0
+  playwright_isomorphic: ^0.1.1
   web_socket_channel: ^3.0.0
   archive: ^4.0.0
   http: ^1.2.0

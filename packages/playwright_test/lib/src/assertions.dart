@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:playwright/playwright.dart';
+import 'package:playwright/src/page.dart' show performLocatorHandlersCheckpoint;
 import 'package:test/test.dart' show Matcher, StringDescription, wrapMatcher;
 
 import 'snapshot.dart';
@@ -40,12 +41,16 @@ Future<void> _retry(
   String description,
   String expected,
   Duration timeout,
-  Future<({bool ok, String actual})> Function() probe,
-) async {
+  Future<({bool ok, String actual})> Function() probe, {
+  Page? page,
+}) async {
   final deadline = DateTime.now().add(timeout);
   var actual = '(never evaluated)';
   while (true) {
     try {
+      // frames.ts#_expectImpl: os locator handlers da pagina rodam antes de
+      // cada verificacao, como antes de cada tentativa de uma acao.
+      if (page != null) await performLocatorHandlersCheckpoint(page);
       final result = await probe();
       if (result.ok) return;
       actual = result.actual;
@@ -145,11 +150,13 @@ class LocatorAssertions {
   Future<void> _check(
       String expected, Future<({bool ok, String actual})> Function() probe) {
     return _report(_isSoft, () {
-      if (!_isNot) return _retry(_what, expected, _timeout, probe);
+      if (!_isNot) {
+        return _retry(_what, expected, _timeout, probe, page: _locator.page);
+      }
       return _retry(_what, 'not $expected', _timeout, () async {
         final result = await probe();
         return (ok: !result.ok, actual: result.actual);
-      });
+      }, page: _locator.page);
     });
   }
 
@@ -353,7 +360,9 @@ class LocatorAssertions {
         'have the selected values [${expected.map(_describe).join(', ')}]',
         () async {
           final result = await _locator.evaluate('''
-            (el) => {
+            (node) => {
+              // injectedScript.ts: um <label> responde pelo seu controle.
+              const el = window.__pwDart.retarget(node, 'follow-label') || node;
               if (el.nodeName !== 'SELECT' || !el.multiple)
                 return { error: el.nodeName };
               return { values: Array.from(el.selectedOptions).map((o) => o.value) };
@@ -580,11 +589,12 @@ class PageAssertions {
   Future<void> _check(
       String expected, Future<({bool ok, String actual})> Function() probe) {
     return _report(_isSoft, () {
-      if (!_isNot) return _retry('page', expected, _timeout, probe);
+      if (!_isNot)
+        return _retry('page', expected, _timeout, probe, page: _page);
       return _retry('page', 'not $expected', _timeout, () async {
         final result = await probe();
         return (ok: !result.ok, actual: result.actual);
-      });
+      }, page: _page);
     });
   }
 

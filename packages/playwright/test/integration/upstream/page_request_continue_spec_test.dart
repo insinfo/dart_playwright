@@ -164,10 +164,7 @@ void main() {
       expect(response.url(), '${t.server.PREFIX}/global-var.html');
       expect(await page().evaluate("() => window['globalVar']"), 123);
       expect((await serverRequest).method, 'GET');
-    },
-        skip: t.isWebKit
-            ? null
-            : 'BUG: o Request do route nao reflete os overrides do continue_ (url, headers, postData), como o _applyOverrides do upstream');
+    });
 
     test('should not allow changing protocol when overriding url', () async {
       final errorCompleter = Completer<Object?>();
@@ -811,10 +808,7 @@ void main() {
         page().locator('input').click(),
       ]);
       await expectPoll(() => page().locator('p').textContent(), 'ok');
-    },
-        skip: t.isChromium
-            ? 'BUG: Chromium: o redirect 307 do POST passa de novo pelo handler e falha com net::ERR_INVALID_ARGUMENT (o upstream nao intercepta redirects)'
-            : null);
+    });
 
     test('should intercept css variable with background url', () async {
       t.server.setRoute('/test.html', (req, res) async {

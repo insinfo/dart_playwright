@@ -23,6 +23,9 @@ class FfSession extends FfProtocolSession {
   bool _isClosed = false;
   bool _crashed = false;
 
+  /// Whether the target went away (its session was closed).
+  bool get isClosed => _isClosed;
+
   FfSession(this.connection, this.sessionId, [this.targetType = 'page']) {
     connection.on('session-$sessionId', (ProtocolResponse event) {
       emit(event.method!, event.params);
@@ -38,14 +41,18 @@ class FfSession extends FfProtocolSession {
     // session closed.
     // A future, not a throw: callers chain `.catchError` on this.
     if (_crashed) return Future.error(PlaywrightException('Target crashed'));
-    if (_isClosed) throw PlaywrightException('Session closed');
+    if (_isClosed)
+      throw TargetClosedException(
+          'Target page, context or browser has been closed');
     return connection._sendMessage(method, params, sessionId);
   }
 
   /// [send], also after the crash: closing a crashed page still works.
   Future<Map<String, dynamic>> sendEvenAfterCrash(String method,
       [Map<String, dynamic>? params]) {
-    if (_isClosed) throw PlaywrightException('Session closed');
+    if (_isClosed)
+      throw TargetClosedException(
+          'Target page, context or browser has been closed');
     return connection._sendMessage(method, params, sessionId);
   }
 
@@ -84,7 +91,9 @@ class FfWorkerSession extends FfProtocolSession {
   @override
   Future<Map<String, dynamic>> send(String method,
       [Map<String, dynamic>? params]) {
-    if (_isClosed) throw PlaywrightException('Worker session closed');
+    if (_isClosed)
+      throw TargetClosedException(
+          'Target page, context or browser has been closed');
     final id = ++_lastId;
     final completer = Completer<Map<String, dynamic>>();
     _callbacks[id] = completer;
@@ -132,7 +141,8 @@ class FfWorkerSession extends FfProtocolSession {
     for (final completer in _callbacks.values) {
       if (completer.isCompleted) continue;
       completer.future.ignore();
-      completer.completeError(PlaywrightException('Worker session closed'));
+      completer.completeError(TargetClosedException(
+          'Target page, context or browser has been closed'));
     }
     _callbacks.clear();
     emit('closed');

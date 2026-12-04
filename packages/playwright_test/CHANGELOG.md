@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.1
+
+- Requires `playwright` 0.2.3.
+- `expect` assertions and `toHaveScreenshot` run the page's locator handlers
+  before each check, as upstream's.
+- `toHaveValues` follows a `<label>` to its `<select>`.
+
 ## 0.2.0
 
 - Requires `playwright` 0.2.0, which this package re-exports: its

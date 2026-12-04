@@ -577,13 +577,15 @@ class BrowserContextImpl implements BrowserContext {
 
   @override
   Future<void> exposeFunction(String name, ExposedFunction callback) =>
-      _coreContext.exposeBinding(name, (source, args) => callback(args),
-          noGlobal: false);
+      withApiName(() => _coreContext.exposeBinding(
+          name, (source, args) => callback(args),
+          noGlobal: false));
 
   @override
   Future<void> exposeBinding(String name, BindingCallback callback) =>
-      _coreContext.exposeBinding(name, adaptBindingCallback(callback),
-          noGlobal: false);
+      withApiName(() => _coreContext.exposeBinding(
+          name, adaptBindingCallback(callback),
+          noGlobal: false));
 
   /// Handlers still running, so `unrouteAll(behavior:)` can wait for them
   /// or silence them.
@@ -811,7 +813,7 @@ class BrowserContextImpl implements BrowserContext {
         'serviceworker',
         onServiceWorker,
         predicate: predicate,
-        timeout: timeout,
+        timeout: timeoutSettingsForContext(_coreContext).timeout(timeout),
         abortOn: _contextAborts,
       );
 
@@ -831,7 +833,7 @@ class BrowserContextImpl implements BrowserContext {
         'page',
         onPage,
         predicate: predicate,
-        timeout: timeout,
+        timeout: timeoutSettingsForContext(_coreContext).timeout(timeout),
         abortOn: _contextAborts,
       );
 
@@ -842,7 +844,7 @@ class BrowserContextImpl implements BrowserContext {
         'console',
         onConsole,
         predicate: predicate,
-        timeout: timeout,
+        timeout: timeoutSettingsForContext(_coreContext).timeout(timeout),
         abortOn: _contextAborts,
       );
 
@@ -860,6 +862,7 @@ class BrowserContextImpl implements BrowserContext {
       'requestfailed' => onRequestFailed,
       'serviceworker' => onServiceWorker,
       'weberror' => onWebError,
+      'dialog' => onDialog,
       _ => null,
     };
     if (public == null) {

@@ -182,14 +182,20 @@ void main() {
           isTrue);
     });
 
-    // Documented divergence: `dart:core`'s Uri percent-encodes a Unicode host
-    // instead of punycoding it, so upstream's IDN case cannot pass here. The
-    // ASCII form of the same host does, which is the workaround.
-    test('Host IDN em unicode nao casa; a forma xn-- casa', () {
+    // `new URL()` punycodes a Unicode host; the port does the same.
+    test('Host IDN em unicode casa a forma xn--', () {
       expect(
           urlMatches(null, 'http://xn--mnchen-3ya.de/', 'http://münchen.de/'),
-          isFalse,
-          reason: 'upstream matches here because `new URL()` punycodes');
+          isTrue);
+      expect(
+          urlMatches(null, 'http://xn--mnchen-3ya.de/', 'http://MÜNCHEN.de/'),
+          isTrue);
+      expect(
+          urlMatches(null, 'http://xn--bcher-kva.example/x',
+              'http://bücher.example/x'),
+          isTrue);
+      expect(urlMatches(null, 'http://xn--wgv71a119e.jp/', 'http://日本語.jp/'),
+          isTrue);
       expect(
           urlMatches(
               null, 'http://xn--mnchen-3ya.de/', 'http://xn--mnchen-3ya.de/'),

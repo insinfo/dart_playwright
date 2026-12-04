@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'package:playwright_core/src/server/core_js_handle.dart';
 import 'package:playwright_core/src/server/core_page.dart'
     show isFunctionExpression;
+import 'package:playwright_core/src/server/remote_object_preview.dart'
+    show jsString;
 import 'package:playwright_core/src/server/evaluation_serializer.dart'
     show
         argumentExpression,
@@ -12,12 +14,14 @@ import 'package:playwright_core/src/server/evaluation_serializer.dart'
         parseEvaluationResult,
         serializeArgument,
         wrapForSerialization,
+        JSUndefined,
         undefined;
 import 'package:playwright_protocol/playwright_protocol.dart'
     show PlaywrightException;
 
 import 'element_handle.dart';
 import 'frame.dart';
+import 'instrumented.dart' show withApiName;
 
 /// Represents an in-page JavaScript object.
 abstract class JSHandle {
@@ -54,6 +58,23 @@ abstract class JSHandle {
   Future<void> dispose();
 }
 
+/// Where a handle's object lives: a frame's document or a worker. Handles
+/// reach back to it to hand out more handles from the same context.
+abstract interface class HandleScope {
+  /// Evaluates [expression] here, see [Page.evaluate].
+  Future<dynamic> evaluate(String expression, {Object? arg});
+
+  /// Like [evaluate], but returns a handle to the result.
+  Future<JSHandle> evaluateHandle(String expression, {Object? arg});
+
+  /// Takes the value parked under [key] in `globalThis.__pwDartSlots` as a
+  /// handle.
+  Future<JSHandle> takeSlotHandle(String key);
+
+  /// Wraps an engine handle of this context in the public API type.
+  JSHandle wrapHandle(CoreJSHandle handle);
+}
+
 /// An evaluation argument turned into a JS expression, see
 /// [prepareArgument].
 class PreparedArgument {
@@ -73,12 +94,33 @@ class PreparedArgument {
 /// Reads the object parked under a key, failing as upstream does when the
 /// evaluation runs in another context than the handle's (the slot lives on
 /// the handle context's global object).
-const String _kSlotReadJs = '((key) => { '
+///
+/// An element handle crosses into another frame, as upstream adopts it
+/// (`dom.ts#adoptIfNeeded`): its slot is found on the global of the frame
+/// that holds it, as long as that frame is reachable, that is, same origin.
+/// Other handles stay in their context, as upstream's.
+const String _kSlotReadJs = '((key, isElement) => { '
     'const slots = globalThis.__pwDartSlots; '
-    'if (!slots || !slots.has(key)) '
+    'if (slots && slots.has(key)) return slots.get(key); '
+    'if (isElement) { '
+    'const seen = new Set(); '
+    'const find = (win) => { '
+    'if (!win || seen.has(win)) return undefined; '
+    'seen.add(win); '
+    'try { const s = win.__pwDartSlots; '
+    'if (s && s.has(key)) return { value: s.get(key) }; } catch (e) {} '
+    'let count = 0; try { count = win.frames.length; } catch (e) {} '
+    'for (let i = 0; i < count; i++) { '
+    'let child; try { child = win.frames[i]; } catch (e) { continue; } '
+    'const found = find(child); if (found) return found; } '
+    'return undefined; }; '
+    'let top = window; try { top = window.top; } catch (e) {} '
+    'const found = find(top); '
+    'if (found) return found.value; '
+    "throw new Error('Unable to adopt element handle from a different "
+    "document'); } "
     "throw new Error('JSHandles can be evaluated only in the context they "
-    "were created!'); "
-    'return slots.get(key); })';
+    "were created!'); })";
 
 /// Port of the client's `serializeArgument` (jsHandle.ts): turns [arg] into a
 /// JS expression for the page, see [serializeArgument] for what each Dart
@@ -128,7 +170,11 @@ Future<PreparedArgument> prepareArgument(Object? arg) async {
     await release();
     rethrow;
   }
-  final reads = [for (final key in keys) '$_kSlotReadJs(${jsonEncode(key)})'];
+  final reads = [
+    for (var i = 0; i < keys.length; i++)
+      '$_kSlotReadJs(${jsonEncode(keys[i])}, '
+          '${handles[i] is ElementHandle})'
+  ];
   return PreparedArgument._(argumentExpression(serialized, reads), release);
 }
 
@@ -162,24 +208,33 @@ class JSHandleImpl implements JSHandle {
   /// the way upstream does; until it arrives the handle reads as `object`.
   String? _preview;
 
-  /// The frame whose context the object lives in, when known. Needed to get
-  /// a handle back from [evaluateHandle].
-  final FrameImpl? handleFrame;
+  /// The frame or worker whose context the object lives in, when known.
+  /// Needed to get a handle back from [evaluateHandle].
+  final HandleScope? _scope;
 
-  JSHandleImpl(this._coreHandle, {FrameImpl? frame}) : handleFrame = frame {
-    _coreHandle.evaluate(_kPreviewJs).then((value) {
-      if (value is String) _preview = value;
-    }, onError: (Object _) {});
+  /// The frame whose context the object lives in, when it is a frame's.
+  FrameImpl? get handleFrame => _scope is FrameImpl ? _scope : null;
+
+  JSHandleImpl(this._coreHandle, {FrameImpl? frame, HandleScope? scope})
+      : _scope = scope ?? frame {
+    // dom.ts#_initializePreview: a node's markup arrives in the background;
+    // until then the handle reads as `JSHandle@node`.
+    if (this is ElementHandle) {
+      _coreHandle.evaluate(_kPreviewJs).then((value) {
+        if (value is String) _preview = 'JSHandle@$value';
+      }, onError: (Object _) {});
+    }
   }
 
   /// The engine handle this wraps.
   CoreJSHandle get coreHandle => _coreHandle;
 
+  /// Upstream's preview: the engine's rendering of the object (`Window`,
+  /// `Map(0)`, `/foo/`), or `JSHandle@<type>` when it has none.
   @override
-  String toString() => 'JSHandle@${_preview ?? 'object'}';
+  String toString() => _preview ?? _coreHandle.preview ?? 'JSHandle@object';
 
-  /// Ports upstream's handle preview: `injectedScript.previewNode` for DOM
-  /// nodes, the value for primitives and the type for other objects.
+  /// `injectedScript.previewNode`, for a handle to a DOM node.
   static const String _kPreviewJs = r'''(o) => {
     const oneLine = s => s.replace(/\n/g, '↵').replace(/\t/g, '⇆');
     const trim = (s, cap) => { if (s.length <= cap) return s; const chars = [...s]; return chars.length > cap ? chars.slice(0, cap - 1).join('') + '…' : s; };
@@ -233,17 +288,18 @@ class JSHandleImpl implements JSHandle {
           : '($expression)';
 
   @override
-  Future<dynamic> evaluate(String expression, {Object? arg}) async {
-    _checkNotDisposed();
-    return withArgument(arg, (argJs) async {
-      // Through the serializer, as upstream's utility script does: NaN, -0,
-      // dates, cycles and the like come back as such.
-      final serialized =
-          await _mapSerializationErrors(_coreHandle.evaluate('(handle) => '
-              '${wrapForSerialization(_callOn(expression, argJs))}'));
-      return parseEvaluationResult(serialized);
-    });
-  }
+  Future<dynamic> evaluate(String expression, {Object? arg}) =>
+      withApiName(() async {
+        _checkNotDisposed();
+        return withArgument(arg, (argJs) async {
+          // Through the serializer, as upstream's utility script does: NaN, -0,
+          // dates, cycles and the like come back as such.
+          final serialized =
+              await _mapSerializationErrors(_coreHandle.evaluate('(handle) => '
+                  '${wrapForSerialization(_callOn(expression, argJs))}'));
+          return parseEvaluationResult(serialized);
+        });
+      });
 
   /// The result is parked in the page under a fresh key by an evaluation on
   /// this handle, then fetched as a handle from the frame's context.
@@ -252,22 +308,23 @@ class JSHandleImpl implements JSHandle {
   /// values from that; a handle comes back only from a plain evaluation, so
   /// the two are chained through the page.
   @override
-  Future<JSHandle> evaluateHandle(String expression, {Object? arg}) async {
-    _checkNotDisposed();
-    final frame = handleFrame;
-    if (frame == null) {
-      throw PlaywrightException(
-          'evaluateHandle needs the frame this handle belongs to, and this '
-          'handle was not created from one');
-    }
-    final key = FrameImpl.newSlotKey();
-    await withArgument(
-        arg,
-        (argJs) => _coreHandle.evaluate('async (handle) => { '
-            '(globalThis.__pwDartSlots ||= new Map())'
-            '.set(${jsonEncode(key)}, await ${_callOn(expression, argJs)}); }'));
-    return frame.takeSlotHandle(key);
-  }
+  Future<JSHandle> evaluateHandle(String expression, {Object? arg}) =>
+      withApiName(() async {
+        _checkNotDisposed();
+        final frame = _scope;
+        if (frame == null) {
+          throw PlaywrightException(
+              'evaluateHandle needs the frame this handle belongs to, and this '
+              'handle was not created from one');
+        }
+        final key = FrameImpl.newSlotKey();
+        await withArgument(
+            arg,
+            (argJs) => _coreHandle.evaluate('async (handle) => { '
+                '(globalThis.__pwDartSlots ||= new Map())'
+                '.set(${jsonEncode(key)}, await ${_callOn(expression, argJs)}); }'));
+        return frame.takeSlotHandle(key);
+      });
 
   @override
   Future<dynamic> jsonValue() async =>
@@ -279,12 +336,36 @@ class JSHandleImpl implements JSHandle {
   @override
   ElementHandle? asElement() => null;
 
+  /// javascript.ts#getProperty: the property is copied onto a fresh object
+  /// and read back from it through the protocol, which runs no page code and
+  /// so hands a promise over as a promise; an evaluation would await it.
   @override
-  Future<JSHandle> getProperty(String propertyName) =>
-      evaluateHandle('(object, name) => object[name]', arg: propertyName);
+  Future<JSHandle> getProperty(String propertyName) => withApiName(() async {
+        final wrapper = await evaluateHandle(
+            '(object, name) => { const result = { __proto__: null }; '
+            'result[name] = object[name]; return result; }',
+            arg: propertyName);
+        if (wrapper is! JSHandleImpl) {
+          return evaluateHandle('(object, name) => object[name]',
+              arg: propertyName);
+        }
+        try {
+          final property =
+              await wrapper._coreHandle.getPropertyHandle(propertyName);
+          final frame = _scope;
+          if (property != null && frame != null)
+            return frame.wrapHandle(property);
+          // Not an object: a value handle, as before.
+          return await wrapper.evaluateHandle('(object, name) => object[name]',
+              arg: propertyName);
+        } finally {
+          await wrapper.dispose().catchError((Object _) {});
+        }
+      });
 
   @override
-  Future<Map<String, dynamic>> getProperties() => _coreHandle.getProperties();
+  Future<Map<String, dynamic>> getProperties() =>
+      withApiName(() => _coreHandle.getProperties());
 
   bool _disposed = false;
 
@@ -310,7 +391,7 @@ class PrimitiveJSHandle implements JSHandle {
   /// The value, as the in-page serializer wrote it.
   final Object? _serialized;
   final dynamic _value;
-  final FrameImpl _frame;
+  final HandleScope _frame;
 
   PrimitiveJSHandle(Object? serialized, this._frame)
       : _serialized = serialized ?? const {'v': 'undefined'},
@@ -347,12 +428,21 @@ class PrimitiveJSHandle implements JSHandle {
   @override
   Future<void> dispose() async {}
 
+  /// JavaScript's `String(value)`, as upstream's handle to a value reads.
   @override
   String toString() {
     final serialized = _serialized;
     if (serialized is Map && serialized['v'] is String) {
-      return 'JSHandle@${serialized['v']}';
+      // undefined, null, NaN, Infinity, -Infinity; String(-0) is `0`.
+      final special = serialized['v'] as String;
+      return special == '-0' ? '0' : special;
     }
-    return 'JSHandle@$_value';
+    final value = _value;
+    if (value is JSUndefined) return 'undefined';
+    if (value is double) {
+      if (value.isNaN) return 'NaN';
+      if (value.isInfinite) return value > 0 ? 'Infinity' : '-Infinity';
+    }
+    return jsString(value);
   }
 }

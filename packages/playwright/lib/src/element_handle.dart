@@ -171,7 +171,7 @@ abstract class ElementHandle extends JSHandle {
   /// A screenshot of the element; see [Locator.screenshot].
   Future<List<int>> screenshot(
       {String? path,
-      String type = 'png',
+      String? type,
       int? quality,
       String scale = 'device',
       Duration? timeout,
@@ -183,7 +183,7 @@ abstract class ElementHandle extends JSHandle {
       bool omitBackground = false});
 
   /// Scrolls the element into view if needed.
-  Future<void> scrollIntoViewIfNeeded();
+  Future<void> scrollIntoViewIfNeeded({Duration? timeout});
 
   /// The element's box in its own frame's viewport, or null when not rendered.
   Future<BoundingBox?> boundingBox();
@@ -277,8 +277,11 @@ class ElementHandleImpl extends JSHandleImpl implements ElementHandle {
       (await evaluate('(el) => el.innerHTML'))?.toString() ?? '';
 
   @override
-  Future<String> inputValue() async => (await evaluate('''(el) => {
-        if (!['INPUT', 'TEXTAREA', 'SELECT'].includes(el.nodeName))
+  Future<String> inputValue() async => (await evaluate('''(node) => {
+        // dom.ts#inputValue: a <label> (or an element inside a button or
+        // link) reads the value of the control it stands for.
+        const el = window.__pwDart.retarget(node, 'follow-label');
+        if (!el || !['INPUT', 'TEXTAREA', 'SELECT'].includes(el.nodeName))
           throw new Error('Node is not an <input>, <textarea> or <select> element');
         return el.value;
       }'''))?.toString() ?? '';
@@ -311,7 +314,7 @@ class ElementHandleImpl extends JSHandleImpl implements ElementHandle {
       throw PlaywrightException(
           'Failed to find element matching selector "$selector"');
     }
-    return target.first.evaluate(expression, arg: arg, strict: false);
+    return target.evaluate(expression, arg: arg, strict: false);
   }
 
   @override
@@ -511,7 +514,7 @@ class ElementHandleImpl extends JSHandleImpl implements ElementHandle {
   @override
   Future<List<int>> screenshot(
           {String? path,
-          String type = 'png',
+          String? type,
           int? quality,
           String scale = 'device',
           Duration? timeout,
@@ -535,10 +538,8 @@ class ElementHandleImpl extends JSHandleImpl implements ElementHandle {
           omitBackground: omitBackground);
 
   @override
-  Future<void> scrollIntoViewIfNeeded() async {
-    await evaluate(
-        "(el) => el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' })");
-  }
+  Future<void> scrollIntoViewIfNeeded({Duration? timeout}) async =>
+      (await _locator()).scrollIntoViewIfNeeded(timeout: timeout);
 
   @override
   Future<BoundingBox?> boundingBox() async {

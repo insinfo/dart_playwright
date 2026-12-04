@@ -89,7 +89,22 @@ class CrBrowser extends EventEmitter implements CoreBrowser {
     return null;
   }
 
+  /// The browser's major version, as crBrowser.ts#majorVersion; 0 when the
+  /// browser did not say.
+  int majorVersion = 0;
+
   Future<void> _initialize() async {
+    // crBrowser.ts#connect: the version decides which protocol features a
+    // page can count on (`Inspector.workerScriptLoaded`, for one).
+    try {
+      final version = await connection.send('Browser.getVersion');
+      final product = version['product'] as String? ?? '';
+      majorVersion = int.tryParse(
+              product.substring(product.indexOf('/') + 1).split('.').first) ??
+          0;
+    } catch (_) {
+      // An old or unusual endpoint: features stay at their oldest behavior.
+    }
     // Enable target discovery
     await connection.send('Target.setDiscoverTargets', {'discover': true});
     // Auto-attach is what makes popups observable: a page opened by
@@ -97,12 +112,15 @@ class CrBrowser extends EventEmitter implements CoreBrowser {
     // way to get a session for it is to be attached as it appears. Flattened
     // sessions ride the same websocket with a `sessionId` field.
     //
-    // waitForDebuggerOnStart is left off on purpose: pausing every new target
-    // means we would also have to resume the ones we do not model (OOPIFs,
-    // workers), and a target we forget to resume hangs the page.
+    // crBrowser.ts: new targets start paused, so that a popup's first
+    // request (its navigation) happens after its Network domain is on and
+    // reaches the context. Every target attached here gets resumed: a page
+    // by CrPage's initialization, a service worker by its own, and anything
+    // else by detaching from it (see _onAttachedToTarget). OOPIFs and
+    // dedicated workers attach to their page's session, not here.
     await connection.send('Target.setAutoAttach', {
       'autoAttach': true,
-      'waitForDebuggerOnStart': false,
+      'waitForDebuggerOnStart': true,
       'flatten': true,
     });
   }
@@ -116,11 +134,23 @@ class CrBrowser extends EventEmitter implements CoreBrowser {
 
   void _onAttachedToTarget(Map<String, dynamic> params) {
     final targetInfo = params['targetInfo'] as Map<String, dynamic>?;
-    if (targetInfo != null && targetInfo['type'] == 'service_worker') {
+    final owned = targetInfo != null &&
+        _contextFor(targetInfo['browserContextId'] as String?) != null;
+    if (targetInfo != null && targetInfo['type'] == 'service_worker' && owned) {
       _adoptServiceWorker(params['sessionId'] as String, targetInfo);
       return;
     }
-    if (targetInfo == null || targetInfo['type'] != 'page') return;
+    if (targetInfo == null || targetInfo['type'] != 'page' || !owned) {
+      // crBrowser.ts: detach from the targets not modelled here, which also
+      // lets one that is waiting for the debugger run.
+      if (params['waitingForDebugger'] == true &&
+          targetInfo?['type'] != 'browser') {
+        connection.send('Target.detachFromTarget', {
+          'sessionId': params['sessionId']
+        }).catchError((Object _) => <String, dynamic>{});
+      }
+      return;
+    }
     final targetId = targetInfo['targetId'] as String;
     if (_pagesByTarget.containsKey(targetId)) return;
     // Fire-and-forget: adopting is async, and a target that goes away
@@ -137,12 +167,16 @@ class CrBrowser extends EventEmitter implements CoreBrowser {
     if (context == null) return;
 
     final session = connection.createSession(sessionId, 'page');
+    CrPage? created;
     try {
-      final page = await CrPage.create(session, targetId: targetId);
+      final page = await CrPage.create(session,
+          targetId: targetId,
+          browserMajorVersion: majorVersion,
+          browserContext: context,
+          onCreated: (page) => created = page);
       await context.applyContextOptions(session);
       // The page must carry the context's init scripts and bindings before
       // anyone can navigate it.
-      page.browserContext = context;
       await context.initializePage(page);
       // HTTP credentials are answered through the Fetch domain.
       if (context.httpCredentials != null) {
@@ -165,9 +199,19 @@ class CrBrowser extends EventEmitter implements CoreBrowser {
       final completer = _pageCompleters.remove(targetId);
       if (completer != null && !completer.isCompleted) {
         completer.completeError(error, stack);
-      } else {
-        rethrow;
+        return;
       }
+      // crPage.ts#_reportAsNew with an error: a popup that went away while
+      // it was being set up (closed right after `window.open`) is still
+      // reported, followed by its `close`.
+      final page = created;
+      if (page != null) {
+        final openerId = targetInfo['openerId'] as String?;
+        context.reportFailedPage(page,
+            opener: openerId == null ? null : _pagesByTarget[openerId]);
+        return;
+      }
+      rethrow;
     }
   }
 

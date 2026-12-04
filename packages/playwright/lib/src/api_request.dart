@@ -531,9 +531,10 @@ class APIRequestContextImpl implements APIRequestContext {
         response = effectiveTimeout == Duration.zero
             ? await sending
             : await sending.timeout(effectiveTimeout,
+                // server/fetch.ts: the progress's message, which the API
+                // call (`route.fetch`, ...) names.
                 onTimeout: () => throw PlaywrightTimeoutException(
-                    'Request timed out after '
-                    '${effectiveTimeout.inMilliseconds}ms',
+                    'Timeout ${effectiveTimeout.inMilliseconds}ms exceeded.',
                     timeout: effectiveTimeout));
         break;
       } on SocketException catch (error) {
@@ -628,7 +629,12 @@ class APIRequestContextImpl implements APIRequestContext {
                 '${matchingCredentials.password}'))}');
       }
       final requestStart = clock.elapsedMicroseconds / 1000;
-      if (bytes != null) request.add(bytes);
+      if (bytes != null) {
+        // server/fetch.ts sets content-length from the body. `HttpClient`
+        // gives a GET or HEAD a zero one by default, which a body exceeds.
+        request.contentLength = bytes.length;
+        request.add(bytes);
+      }
 
       final response = await request.close();
       final responseStart = clock.elapsedMicroseconds / 1000;

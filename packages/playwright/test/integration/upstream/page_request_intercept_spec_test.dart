@@ -159,8 +159,12 @@ void main() {
 
       await Future.wait([route.fulfill(response: response), evalPromise]);
     },
-        skip:
-            'BUG: APIResponse.headersArray() perde a caixa original dos nomes (Content-Type vira content-type)');
+        // O parser do HttpClient do dart:io poe os nomes dos cabecalhos da
+        // resposta em minusculas ao ler a resposta, e nao expoe os nomes
+        // crus: so um cliente HTTP proprio sobre socket manteria a caixa.
+        skip: 'dart:io HttpClient poe em minusculas os nomes dos cabecalhos '
+            'da resposta (Content-Type vira content-type) e nao expoe os '
+            'crus');
 
     test('should give access to the intercepted response body', () async {
       await page().goto(t.server.EMPTY_PAGE);
@@ -235,9 +239,7 @@ void main() {
           timeout: const Duration(milliseconds: 2000)));
       expect(error.toString(), contains('Timeout 2000ms exceeded'));
       await handlerDone.future;
-    },
-        skip:
-            'BUG: o timeout de route.fetch lanca "Request timed out after 1000ms" em vez de "route.fetch: Timeout 1000ms exceeded"');
+    });
 
     test(
         'should not follow redirects when maxRedirects is set to 0 in route.fetch',
@@ -284,9 +286,7 @@ void main() {
       await page().goto('${t.server.PREFIX}/empty.html');
       final request = await requestPromise;
       expect(utf8.decode(request.body), jsonEncode({'foo': 'bar'}));
-    },
-        skip:
-            'BUG: route.fetch(postData:) num GET lanca HttpException "Content size exceeds specified contentLength" fora do teste');
+    });
 
     test('request.postData is not null when fetching FormData with a Blob',
         () async {

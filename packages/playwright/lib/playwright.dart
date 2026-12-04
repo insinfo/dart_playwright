@@ -10,7 +10,7 @@ export 'src/browser.dart';
 export 'src/browser_context.dart';
 export 'src/cdp_session.dart' show CDPSession;
 export 'src/selectors.dart' show Selectors;
-export 'src/page.dart';
+export 'src/page.dart' hide performLocatorHandlersCheckpoint;
 export 'src/locator.dart' hide Selectors, nestedPartsFor, filterParts;
 export 'src/frame.dart';
 export 'src/frame_locator.dart';
