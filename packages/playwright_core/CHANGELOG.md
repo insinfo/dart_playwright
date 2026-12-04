@@ -2,6 +2,10 @@
 
 ## 0.1.6
 
+- Screenshots wait for `document.fonts.ready` in bounded looks, so a document
+  that navigates away does not hold the capture, and log upstream's
+  `taking page screenshot`; each look at the page size across navigations is
+  bounded too.
 - `CorePage.scrollRectIntoViewIfNeeded` reports upstream's outcome (`done`,
   `error:notvisible`, `error:notconnected`); `scrollOutcomeOf` maps the
   engines' protocol errors to it.

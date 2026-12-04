@@ -1813,6 +1813,7 @@ class LocatorImpl extends Locator {
       String? path, Duration? timeout, bool strict) async {
     // Upstream prepares the page before scrolling the element into view,
     // because `style` can change the layout the element ends up at.
+    options.log?.call('taking element screenshot');
     await _corePage.preparePageForScreenshot(options);
     try {
       final target = await _waitForActionable(

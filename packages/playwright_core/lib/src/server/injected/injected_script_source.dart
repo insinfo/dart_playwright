@@ -691,10 +691,11 @@ const stableRectCache = new WeakMap();
 // that paints no frame never answers: the caller's timeout ends the wait.
 function waitForStableFrames(node) {
   return new Promise(resolve => {
-    const element = retarget(node, 'no-follow-label');
+    let element = retarget(node, 'no-follow-label');
     if (!element || !element.isConnected)
       return resolve('attached');
     const timers = window.__playwright_builtins__ || window;
+    let fallback = 0;
     let last = null;
     let lastTime = 0;
     let done = false;
@@ -704,6 +705,9 @@ function waitForStableFrames(node) {
       if (done)
         return;
       done = true;
+      // Nothing pending may keep the element alive once answered.
+      timers.clearTimeout(fallback);
+      element = null;
       resolve(value);
     };
     const next = () => {
@@ -732,7 +736,7 @@ function waitForStableFrames(node) {
     // Full Chrome gives no animation frame to an out-of-process iframe that
     // is out of view (upstream runs the headless shell, which does): with no
     // frame after 500ms, the box is sampled on a timer instead.
-    timers.setTimeout(() => {
+    fallback = timers.setTimeout(() => {
       if (!sawFrame && !done) {
         useTimer = true;
         next();

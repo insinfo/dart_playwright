@@ -909,9 +909,14 @@ mixin CorePageScreenshot {
   Future<dynamic> _evaluateAcrossNavigations(String expression) async {
     for (var attempt = 0;; attempt++) {
       try {
-        return await evaluateInjected(frames.first, expression);
+        // A look the engine never answers (the document went away under it)
+        // counts as a destroyed context and is retried in the next document.
+        return await evaluateInjected(frames.first, expression).timeout(
+            const Duration(seconds: 3),
+            onTimeout: () => throw const _LookTimedOut());
       } catch (error) {
-        if (!isExecutionContextGone(error) || attempt >= 100) {
+        if (!(error is _LookTimedOut || isExecutionContextGone(error)) ||
+            attempt >= 100) {
           rethrow;
         }
         await Future<void>.delayed(const Duration(milliseconds: 20));
@@ -939,6 +944,7 @@ mixin CorePageScreenshot {
   Future<List<int>> screenshotWith(
       CoreScreenshotOptions options, String? path) async {
     options.validate();
+    options.log?.call('taking page screenshot');
     await preparePageForScreenshot(options);
     List<int> bytes;
     try {
@@ -972,18 +978,25 @@ mixin CorePageScreenshot {
     ''');
     // screenshotter.ts: the fonts of the frame that owns the capture,
     // bounded by the call's own timeout (the caller's), not by one of ours.
-    // Upstream waits with `nonStallingEvaluateInExistingContext`: a document
-    // that navigates away ends the wait instead of holding it. Awaiting
-    // `document.fonts.ready` here could hang on the old document, so the
-    // status is polled, each look bounded, and a page that does not answer
-    // (it is navigating) counts as done.
+    // Upstream waits for `document.fonts.ready` with
+    // `nonStallingEvaluateInExistingContext`: a document that navigates away
+    // ends the wait instead of holding it. Here each look waits for `ready`
+    // at most 500ms in the page, and a look the page does not answer (it is
+    // navigating) or that fails counts as done. `document.fonts.status`
+    // alone is not enough: WebKit reports `loaded` before a font that layout
+    // still needs has started to load, while `ready` waits for it.
     options.log?.call('waiting for fonts to load...');
     while (true) {
-      final status = await evaluate('() => document.fonts.status')
-          .timeout(const Duration(seconds: 1), onTimeout: () => null)
+      final look = await evaluate('''() => {
+            const timers = window.__playwright_builtins__ || window;
+            return Promise.race([
+              document.fonts.ready.then(() => 'ready'),
+              new Promise(f => timers.setTimeout(() => f('pending'), 500)),
+            ]);
+          }''')
+          .timeout(const Duration(seconds: 2), onTimeout: () => null)
           .catchError((Object _) => null);
-      if (status != 'loading') break;
-      await Future<void>.delayed(const Duration(milliseconds: 20));
+      if (look != 'pending') break;
     }
     options.log?.call('fonts loaded');
   }
@@ -2026,4 +2039,9 @@ String scrollOutcomeOf(Object error) {
     return 'error:notconnected';
   }
   throw error;
+}
+
+/// An evaluation of [CorePageScreenshot] that got no answer in time.
+class _LookTimedOut implements Exception {
+  const _LookTimedOut();
 }
