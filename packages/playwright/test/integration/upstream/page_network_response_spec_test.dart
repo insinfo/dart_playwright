@@ -166,6 +166,9 @@ void main() {
       await page().goto(t.server.EMPTY_PAGE);
       // Setup server to trap request.
       HttpResponse? serverResponse;
+      // O flush do 'hello ' tem que terminar antes do proximo write: o sink
+      // do HttpResponse do Dart nao aceita write durante um flush.
+      final flushed = Completer<void>();
       t.server.setRoute('/get', (req, res) async {
         serverResponse = res;
         // O HttpServer do Dart seguraria o 'hello ' no buffer.
@@ -175,6 +178,7 @@ void main() {
         res.headers.set('Content-Type', 'text/plain; charset=utf-8');
         res.write('hello ');
         await res.flush();
+        flushed.complete();
       });
       // Setup page to trap response.
       var requestFinished = false;
@@ -187,6 +191,7 @@ void main() {
         page().evaluate("() => fetch('./get', { method: 'GET' })"),
         t.server.waitForRequest('/get'),
       ]);
+      await flushed.future;
       final pageResponse = results[0] as Response;
 
       expect(serverResponse, isNotNull);
