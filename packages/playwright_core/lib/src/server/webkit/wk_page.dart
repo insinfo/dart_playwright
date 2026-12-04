@@ -463,6 +463,9 @@ class WkPage extends EventEmitter
   CoreFrame get mainFrame => frameManager.mainFrame!;
 
   @override
+  Future<void> inputActionEpilogue() async {}
+
+  @override
   List<CoreFrame> get frames => frameManager.frames;
 
   @override

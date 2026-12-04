@@ -25,7 +25,10 @@ O que saiu em 2026-12-03:
   `networkidle` é o do upstream nos três motores (antes não existia no
   Firefox nem no WebKit), `route(times:)`, `unroute(handler)` e as regras do
   `Route` do upstream (`already handled`, headers proibidos, CORS no
-  `fulfill`, `statusText`).
+  `fulfill`, `statusText`). Na mesma versão, os 10 specs de navegação e
+  espera: `click`/`press` esperam a navegação que disparam
+  (`waitForSignalsCreatedBy`), `waitForNavigation(url:)`,
+  `waitForURL(waitUntil:)` e `waitForEvent` devolvendo os objetos públicos.
 
 Este arquivo lista o que ficou em aberto e a ordem em que vale atacar. O
 detalhe da paridade com o upstream continua em
@@ -36,12 +39,22 @@ Regra de publicação: só publicar no pub.dev depois que o CI do GitHub
 
 ## Próximos passos
 
-1. **Portar os specs de `tests/page` que faltam.** Os de rede estão portados;
-   seguem navegação e espera (`frame-goto`, `page-history`,
-   `page-wait-for-navigation`/`-load-state`/`-url`,
-   `page-click-during-navigation`) e o restante. Os casos de rede que ainda
-   falham estão marcados `skip: 'BUG: ...'` nos arquivos portados; os
-   principais:
+1. **Portar os specs de `tests/page` que faltam.** Os de rede e os de
+   navegação e espera estão portados; segue o restante (`page-basic`,
+   `page-evaluate-*`, `page-add-init-script`, `page-expose-function`,
+   `page-dialog`, `page-screenshot`, `jshandle-*`, `expect-*`...). Os casos
+   que ainda falham estão marcados `skip: 'BUG: ...'` nos arquivos
+   portados. Navegação:
+   - WebKit: o popup é entregue antes do primeiro commit fora do
+     `about:blank` inicial (falta o `_firstNonInitialNavigationCommitted` do
+     `wkPage.ts`);
+   - Firefox: depois do `reload` que cancela um POST pendente, o script
+     injetado some do novo documento;
+   - Chromium: clique no meio de uma navegação que aborta trava;
+   - as mensagens de erro não levam o prefixo com o nome da API
+     (`page.goto: `).
+
+   Rede:
    - cabeçalhos crus e repetidos (`Network.requestWillBeSentExtraInfo`/
      `responseReceivedExtraInfo` no Chromium; `rawHeaders` como lista);
    - `sizes()` (tamanho dos cabeçalhos; corpo no Chromium; redirect);

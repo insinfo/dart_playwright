@@ -12,6 +12,15 @@
 - `httpStatusText`, `isForbiddenHeader`, `applyHeadersOverrides` and
   `mergeHeaders` (moved here from `core_page.dart`) are ported from upstream's
   `network.ts`.
+- `CoreFrameManager.waitForSignalsCreatedBy` and `SignalBarrier` (upstream's
+  `frames.ts`), fed by Chromium's `Page.frameRequestedNavigation`, Firefox's
+  `Page.linkClicked`/`navigationStarted` and WebKit's
+  `willCheckNavigationPolicy`; `CorePage.inputActionEpilogue`. Firefox and
+  WebKit abort the navigation that turned into a download.
+- `CoreFrame.waitForNavigation`/`waitForNextNavigation` take `url` and `log`,
+  and `CoreFrame.waitForURL` takes `waitUntil`.
+- Chromium: the frame URL carries `urlFragment`, and the frame tree is read
+  before the lifecycle events are enabled.
 
 ## 0.1.4
 

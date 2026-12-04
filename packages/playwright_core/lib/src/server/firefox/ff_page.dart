@@ -87,6 +87,14 @@ class FfPage extends EventEmitter
         parentId: params['parentFrameId'] as String?,
       );
     });
+    // ffPage.ts#_onLinkClicked.
+    session.on('Page.linkClicked', (params) {
+      if (params['phase'] == 'before') {
+        frameManager.frameWillPotentiallyRequestNavigation();
+      } else {
+        frameManager.frameDidPotentiallyRequestNavigation();
+      }
+    });
     // ffPage.ts#_onNavigationStarted/_onNavigationAborted.
     session.on('Page.navigationStarted', (params) {
       frameManager
@@ -382,6 +390,9 @@ class FfPage extends EventEmitter
 
   @override
   CoreFrame get mainFrame => frameManager.mainFrame!;
+
+  @override
+  Future<void> inputActionEpilogue() async {}
 
   @override
   List<CoreFrame> get frames => frameManager.frames;

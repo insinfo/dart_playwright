@@ -74,14 +74,19 @@ abstract class Page {
   /// Returns the main resource's response, or null for a navigation that
   /// loads nothing from the network, such as `history.pushState`. Fails when
   /// the navigation fails, or the page crashes or closes first.
+  ///
+  /// With [url] (a glob [String], a [RegExp] or a `bool Function(Uri)`),
+  /// only a navigation to a matching URL ends the wait.
   Future<Response?> waitForNavigation(
-      {WaitUntilState? waitUntil, Duration? timeout});
+      {Object? url, WaitUntilState? waitUntil, Duration? timeout});
 
-  /// Wait until the main frame URL matches [url].
+  /// Wait until the main frame URL matches [url], and the page reaches
+  /// [waitUntil] (`load` by default).
   ///
   /// [url] is a glob [String], a [RegExp] or a `bool Function(Uri)`. See
   /// [route] for the glob dialect.
-  Future<void> waitForURL(Object url, {Duration? timeout});
+  Future<void> waitForURL(Object url,
+      {WaitUntilState? waitUntil, Duration? timeout});
 
   /// Reload the page and wait for the navigation to reach [waitUntil].
   ///
@@ -443,7 +448,8 @@ abstract class Page {
       bool trial = false,
       Duration? timeout,
       bool strict = false,
-      bool force = false});
+      bool force = false,
+      bool noWaitAfter = false});
 
   /// Double-click an element using trusted protocol-level input events.
   Future<void> dblclick(String selector,
@@ -494,7 +500,7 @@ abstract class Page {
 
   /// Focus [selector] then press [key] (or a chord like 'Control+A').
   Future<void> press(String selector, String key,
-      {Duration? timeout, bool strict = false});
+      {Duration? timeout, bool strict = false, bool noWaitAfter = false});
 
   /// Focus [selector] then type [text] character by character.
   Future<void> type(String selector, String text,
@@ -964,7 +970,8 @@ class PageImpl implements Page {
                 timeout: _timeouts.navigationTimeout(timeout),
                 referer: referer),
             url: url,
-            what: 'navigating to "$url"');
+            what: 'navigating to "$url", waiting until '
+                '"${(waitUntil ?? WaitUntilState.load).name}"');
       });
 
   @override
@@ -980,24 +987,25 @@ class PageImpl implements Page {
 
   @override
   Future<Response?> waitForNavigation(
-          {WaitUntilState? waitUntil, Duration? timeout}) =>
+          {Object? url, WaitUntilState? waitUntil, Duration? timeout}) =>
       _call(
           'Frame',
           'waitForNavigation',
           const {},
-          () => clientNavigation(() => _corePage.waitForNavigation(
-              waitUntil: waitUntil,
-              timeout: _timeouts.navigationTimeout(timeout))),
+          () => mainFrame().waitForNavigation(
+              url: url, waitUntil: waitUntil, timeout: timeout),
           title: 'Wait for navigation');
 
   @override
-  Future<void> waitForURL(Object url, {Duration? timeout}) => _call(
-      'Frame',
-      'waitForURL',
-      {'url': '$url'},
-      () => _corePage.mainFrame
-          .waitForURL(url, timeout: _timeouts.navigationTimeout(timeout)),
-      title: 'Wait for URL');
+  Future<void> waitForURL(Object url,
+          {WaitUntilState? waitUntil, Duration? timeout}) =>
+      _call(
+          'Frame',
+          'waitForURL',
+          {'url': '$url'},
+          () => mainFrame()
+              .waitForURL(url, waitUntil: waitUntil, timeout: timeout),
+          title: 'Wait for URL');
 
   @override
   Future<Response?> reload(
@@ -1296,8 +1304,9 @@ class PageImpl implements Page {
 
   @override
   Future<void> press(String selector, String key,
-          {Duration? timeout, bool strict = false}) =>
-      _mainFrame.press(selector, key, timeout: timeout, strict: strict);
+          {Duration? timeout, bool strict = false, bool noWaitAfter = false}) =>
+      _mainFrame.press(selector, key,
+          timeout: timeout, strict: strict, noWaitAfter: noWaitAfter);
 
   @override
   Future<void> type(String selector, String text,
@@ -1455,7 +1464,8 @@ class PageImpl implements Page {
           bool trial = false,
           Duration? timeout,
           bool strict = false,
-          bool force = false}) =>
+          bool force = false,
+          bool noWaitAfter = false}) =>
       _mainFrame.click(selector,
           button: button,
           clickCount: clickCount,
@@ -1465,7 +1475,8 @@ class PageImpl implements Page {
           trial: trial,
           timeout: timeout,
           strict: strict,
-          force: force);
+          force: force,
+          noWaitAfter: noWaitAfter);
 
   @override
   Future<void> dblclick(String selector,
@@ -2145,12 +2156,22 @@ class PageImpl implements Page {
 
   @override
   Future<T> waitForEvent<T>(String event, {Duration? timeout}) {
-    // The network events carry the public objects, under upstream's names.
+    // These events carry public objects, under upstream's names; the core
+    // would hand back its own.
     final Stream<Object?>? network = switch (event) {
       'request' => onRequest,
       'response' => onResponse,
       'requestfinished' => onRequestFinished,
       'requestfailed' => onRequestFailed,
+      'popup' => onPopup,
+      'console' => onConsole,
+      'download' => onDownload,
+      'frameattached' => onFrameAttached,
+      'framenavigated' => onFrameNavigated,
+      'framedetached' => onFrameDetached,
+      'pageerror' => onPageError,
+      'websocket' => onWebSocket,
+      'worker' => onWorker,
       _ => null,
     };
     if (network != null) {

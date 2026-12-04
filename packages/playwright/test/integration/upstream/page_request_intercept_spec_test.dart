@@ -191,7 +191,7 @@ void main() {
       });
       final (request, _) = await (
         requestPromise.future,
-        page().click('input[type=submit]'),
+        page().click('input[type=submit]', noWaitAfter: true),
       ).wait;
       expect(request.method(), 'POST');
       expect(request.postData(), contains(File(filePath).readAsStringSync()));

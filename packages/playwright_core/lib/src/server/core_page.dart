@@ -100,6 +100,10 @@ abstract class CorePage extends EventEmitter {
   CoreFrame get mainFrame;
   List<CoreFrame> get frames;
 
+  /// page.ts#PageDelegate.inputActionEpilogue: what an engine runs after an
+  /// input action, before waiting for the navigations it started.
+  Future<void> inputActionEpilogue() async {}
+
   /// The `reason` given to `page.close`, or null.
   String? get closeReason;
   set closeReason(String? value);

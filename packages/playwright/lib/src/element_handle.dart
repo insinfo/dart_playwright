@@ -89,7 +89,8 @@ abstract class ElementHandle extends JSHandle {
       int? steps,
       bool trial = false,
       Duration? timeout,
-      bool force = false});
+      bool force = false,
+      bool noWaitAfter = false});
 
   /// Double-clicks the element.
   Future<void> dblclick(
@@ -125,7 +126,7 @@ abstract class ElementHandle extends JSHandle {
   Future<void> focus();
 
   /// Focuses the element, then presses [key] (or a chord like `Control+A`).
-  Future<void> press(String key, {Duration? timeout});
+  Future<void> press(String key, {Duration? timeout, bool noWaitAfter = false});
 
   /// Focuses the element, then types [text] key by key.
   Future<void> type(String text, {Duration? timeout});
@@ -382,7 +383,8 @@ class ElementHandleImpl extends JSHandleImpl implements ElementHandle {
           int? steps,
           bool trial = false,
           Duration? timeout,
-          bool force = false}) async =>
+          bool force = false,
+          bool noWaitAfter = false}) async =>
       (await _locator()).click(
           button: button,
           clickCount: clickCount,
@@ -392,7 +394,8 @@ class ElementHandleImpl extends JSHandleImpl implements ElementHandle {
           steps: steps,
           trial: trial,
           timeout: timeout,
-          force: force);
+          force: force,
+          noWaitAfter: noWaitAfter);
 
   @override
   Future<void> dblclick(
@@ -451,8 +454,9 @@ class ElementHandleImpl extends JSHandleImpl implements ElementHandle {
   Future<void> focus() async => (await _locator()).focus();
 
   @override
-  Future<void> press(String key, {Duration? timeout}) async =>
-      (await _locator()).press(key, timeout: timeout);
+  Future<void> press(String key,
+          {Duration? timeout, bool noWaitAfter = false}) async =>
+      (await _locator()).press(key, timeout: timeout, noWaitAfter: noWaitAfter);
 
   @override
   Future<void> type(String text, {Duration? timeout}) async =>

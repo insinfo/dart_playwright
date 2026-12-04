@@ -45,6 +45,30 @@ ported and run on the three engines.
   `request`, `response`, `requestfinished` and `requestfailed` returns the
   public objects.
 
+Navigation and waits also follow upstream; the specs `frame-goto`,
+`page-history`, `page-navigation`, `page-event-load`,
+`page-click-during-navigation`, `page-wait-for-load-state`/`-navigation`/
+`-url` and `page-autowaiting-basic`/`-no-hang` are ported.
+
+- `click` and `press` wait for the navigation they start to commit, as
+  upstream's `waitForSignalsCreatedBy`: code that clicked a link and then
+  read the page no longer sees the old one. A download that a click starts
+  does not hold the click. `noWaitAfter: true` on `click` and `press`
+  returns as soon as the input is dispatched, as upstream's option.
+- `waitForNavigation` takes `url` (a glob, `RegExp` or predicate) and
+  `waitForURL` takes `waitUntil`. A timeout of `waitForURL` throws
+  `PlaywrightTimeoutException`, and the errors of both carry upstream's call
+  log (`waiting for navigation to "..." until "load"`, `navigated to "..."`).
+- `page.waitForEvent` returns the public objects for `popup`, `console`,
+  `download`, `frameattached`/`-navigated`/`-detached`, `pageerror`,
+  `websocket` and `worker`, and `context.waitForEvent` for `page`,
+  `console`, `request`... Before, `waitForEvent('popup')` never completed.
+- Chromium: `page.url()` keeps the `#fragment` after a reload, and
+  `waitForLoadState` resolves on a page that loaded before Playwright
+  attached to it (a `noopener` popup, `context.newPage()`).
+- The page's `load` event fires before `waitForLoadState('load')` returns.
+- The `goto` timeout message says `waiting until "load"`, as upstream.
+
 ## 0.2.1
 
 - `dart run playwright install-deps [browsers]` installs the system packages

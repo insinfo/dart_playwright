@@ -26,8 +26,15 @@ class ActionTestHooks {
   /// `__testHookNoAutoWaiting`.
   final bool noAutoWaiting;
 
+  /// Called by a click once its input was dispatched, before it waits for
+  /// the navigations it started. Upstream's `__testHookAfterPointerAction`.
+  final FutureOr<void> Function()? afterPointerAction;
+
   const ActionTestHooks(
-      {this.beforeStable, this.beforeAdoptNode, this.noAutoWaiting = false});
+      {this.beforeStable,
+      this.beforeAdoptNode,
+      this.noAutoWaiting = false,
+      this.afterPointerAction});
 }
 
 const _hooksKey = #playwrightActionTestHooks;

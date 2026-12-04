@@ -139,13 +139,15 @@ abstract class Frame with LocatorFactory {
 
   /// Wait for this frame to navigate; see [Page.waitForNavigation].
   Future<Response?> waitForNavigation(
-      {WaitUntilState? waitUntil, Duration? timeout});
+      {Object? url, WaitUntilState? waitUntil, Duration? timeout});
 
-  /// Wait until this frame URL matches [url].
+  /// Wait until this frame URL matches [url], and the frame reaches
+  /// [waitUntil] (`load` by default).
   ///
   /// [url] is a glob [String], a [RegExp] or a `bool Function(Uri)`; see
   /// [Page.route] for the glob dialect.
-  Future<void> waitForURL(Object url, {Duration? timeout});
+  Future<void> waitForURL(Object url,
+      {WaitUntilState? waitUntil, Duration? timeout});
 
   /// Wait until [selector] reaches [state] in this frame.
   ///
@@ -175,7 +177,8 @@ abstract class Frame with LocatorFactory {
       bool trial = false,
       Duration? timeout,
       bool strict = false,
-      bool force = false});
+      bool force = false,
+      bool noWaitAfter = false});
 
   /// Double-click an element in this frame.
   Future<void> dblclick(String selector,
@@ -212,7 +215,7 @@ abstract class Frame with LocatorFactory {
 
   /// Focus an element then press [key].
   Future<void> press(String selector, String key,
-      {Duration? timeout, bool strict = false});
+      {Duration? timeout, bool strict = false, bool noWaitAfter = false});
 
   /// Focus an element then type [text] character by character.
   Future<void> type(String selector, String text,
@@ -355,7 +358,8 @@ class FrameImpl extends Frame {
               timeout: _timeouts.navigationTimeout(timeout),
               referer: referer),
           url: url,
-          what: 'navigating to "$url"');
+          what: 'navigating to "$url", waiting until '
+              '"${(waitUntil ?? WaitUntilState.load).name}"');
 
   @override
   Future<String> content() => _coreFrame.content();
@@ -713,13 +717,30 @@ class FrameImpl extends Frame {
 
   @override
   Future<Response?> waitForNavigation(
-          {WaitUntilState? waitUntil, Duration? timeout}) =>
-      clientNavigation(() => _coreFrame.waitForNavigation(
-          waitUntil: waitUntil, timeout: _timeouts.navigationTimeout(timeout)));
+      {Object? url, WaitUntilState? waitUntil, Duration? timeout}) {
+    final log = <String>[];
+    return clientNavigation(
+        () => _coreFrame.waitForNavigation(
+            url: url,
+            waitUntil: waitUntil,
+            timeout: _timeouts.navigationTimeout(timeout),
+            log: log.add),
+        what: navigationWaitLog(url, waitUntil),
+        log: log);
+  }
 
   @override
-  Future<void> waitForURL(Object url, {Duration? timeout}) =>
-      _coreFrame.waitForURL(url, timeout: _timeouts.navigationTimeout(timeout));
+  Future<void> waitForURL(Object url,
+      {WaitUntilState? waitUntil, Duration? timeout}) {
+    final log = <String>[];
+    return withNavigationErrors(
+        () => _coreFrame.waitForURL(url,
+            waitUntil: waitUntil,
+            timeout: _timeouts.navigationTimeout(timeout),
+            log: log.add),
+        what: navigationWaitLog(url, waitUntil),
+        log: log);
+  }
 
   @override
   Future<ElementHandle?> waitForSelector(String selector,
@@ -745,7 +766,8 @@ class FrameImpl extends Frame {
           bool trial = false,
           Duration? timeout,
           bool strict = false,
-          bool force = false}) =>
+          bool force = false,
+          bool noWaitAfter = false}) =>
       locator(selector).click(
           button: button,
           clickCount: clickCount,
@@ -755,7 +777,8 @@ class FrameImpl extends Frame {
           trial: trial,
           timeout: timeout,
           strict: strict,
-          force: force);
+          force: force,
+          noWaitAfter: noWaitAfter);
 
   @override
   Future<void> dblclick(String selector,
@@ -817,8 +840,9 @@ class FrameImpl extends Frame {
 
   @override
   Future<void> press(String selector, String key,
-          {Duration? timeout, bool strict = false}) =>
-      locator(selector).press(key, timeout: timeout, strict: strict);
+          {Duration? timeout, bool strict = false, bool noWaitAfter = false}) =>
+      locator(selector).press(key,
+          timeout: timeout, strict: strict, noWaitAfter: noWaitAfter);
 
   @override
   Future<void> type(String selector, String text,

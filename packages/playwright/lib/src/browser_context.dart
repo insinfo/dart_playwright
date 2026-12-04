@@ -847,6 +847,25 @@ class BrowserContextImpl implements BrowserContext {
       );
 
   @override
-  Future<T> waitForEvent<T>(String event, {Duration? timeout}) =>
-      _coreContext.waitForEvent<T>(event, timeout: timeout);
+  Future<T> waitForEvent<T>(String event, {Duration? timeout}) {
+    // These events carry public objects; the core would hand back its own.
+    final Stream<Object?>? public = switch (event) {
+      'page' => onPage,
+      'console' => onConsole,
+      'pageerror' => onPageError,
+      'download' => onDownload,
+      'request' => onRequest,
+      'response' => onResponse,
+      'requestfinished' => onRequestFinished,
+      'requestfailed' => onRequestFailed,
+      'serviceworker' => onServiceWorker,
+      'weberror' => onWebError,
+      _ => null,
+    };
+    if (public == null) {
+      return _coreContext.waitForEvent<T>(event, timeout: timeout);
+    }
+    return waitForStreamEvent<T>(event, public.cast<T>(),
+        timeout: timeoutSettingsForContext(_coreContext).timeout(timeout));
+  }
 }

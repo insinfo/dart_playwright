@@ -1,3 +1,4 @@
+import 'dart:async' as dart_async show TimeoutException, Zone;
 import 'dart:convert';
 import 'dart:io';
 
@@ -344,6 +345,10 @@ abstract class Locator with LocatorFactory {
   /// [steps] is the number of mouse moves on the way to the element (one by
   /// default). With [trial] only the actionability checks run and the click
   /// itself is skipped; [modifiers] are still pressed.
+  ///
+  /// A click that starts a navigation waits for it to commit, as upstream's
+  /// does, so what follows sees the new page; [noWaitAfter] returns as soon
+  /// as the input was dispatched.
   Future<void> click(
       {String button = 'left',
       int clickCount = 1,
@@ -354,7 +359,8 @@ abstract class Locator with LocatorFactory {
       bool trial = false,
       Duration? timeout,
       bool strict = true,
-      bool force = false});
+      bool force = false,
+      bool noWaitAfter = false});
 
   /// Double-click the element. [modifiers], [steps] and [trial] work as in
   /// [click].
@@ -441,8 +447,14 @@ abstract class Locator with LocatorFactory {
   Future<void> blur({Duration? timeout, bool strict = true});
 
   /// Focus the element then press [key] (or a chord like 'Control+A').
+  ///
+  /// The press waits for the navigation it starts to commit, unless
+  /// [noWaitAfter]; see [click].
   Future<void> press(String key,
-      {Duration? timeout, bool strict = true, bool force = false});
+      {Duration? timeout,
+      bool strict = true,
+      bool force = false,
+      bool noWaitAfter = false});
 
   /// Focus the element then type [text] character by character, firing
   /// real keyboard events for each character.
@@ -1321,7 +1333,8 @@ class LocatorImpl extends Locator {
       bool force = false,
       ({double x, double y})? position,
       List<String>? modifiers,
-      bool trial = false}) async {
+      bool trial = false,
+      bool waitAfter = false}) async {
     final total = timeout ?? _defaultTimeout;
     final deadline = DateTime.now().add(total);
     final attempts = _Attempts();
@@ -1345,10 +1358,23 @@ class LocatorImpl extends Locator {
           trial: trial,
           attempts: attempts,
           reportedTimeout: total);
-      final missed = await _performPointerAction(
-          action, () => input(target.frame, target.resolver, !force),
-          modifiers: modifiers, trial: trial);
-      if (missed == null) return;
+      final missed = await _waitForSignalsCreatedBy(target.frame, waitAfter,
+          deadline: total == Duration.zero ? null : deadline,
+          total: total, () async {
+        final missed = await _performPointerAction(
+            action, () => input(target.frame, target.resolver, !force),
+            modifiers: modifiers, trial: trial);
+        if (missed == null && waitAfter) {
+          logToCall('  waiting for scheduled navigations to finish');
+          final after = currentActionTestHooks?.afterPointerAction;
+          if (after != null) await after();
+        }
+        return missed;
+      });
+      if (missed == null) {
+        if (waitAfter) logToCall('  navigations have finished');
+        return;
+      }
       final reason = missed == kHitTargetNotConnected
           ? 'element is not attached to the DOM'
           : '$missed intercepts pointer events';
@@ -1370,6 +1396,34 @@ class LocatorImpl extends Locator {
         logToCall('  waiting ${wait}ms');
         await Future<void>.delayed(Duration(milliseconds: wait));
       }
+    }
+  }
+
+  /// frames.ts#waitForSignalsCreatedBy: runs [action] and, when [waitAfter],
+  /// waits for the top-level navigations it started, until [deadline].
+  Future<T> _waitForSignalsCreatedBy<T>(
+      CoreFrame frame, bool waitAfter, Future<T> Function() action,
+      {DateTime? deadline, required Duration total}) async {
+    if (!waitAfter) return action();
+    final manager = frame.manager;
+    // The navigation is heard in the protocol's zone; the call log lives in
+    // this one.
+    var work = manager.waitForSignalsCreatedBy(true, action,
+        log:
+            dart_async.Zone.current.bindUnaryCallback<void, String>(logToCall));
+    if (deadline != null) {
+      final left = deadline.difference(DateTime.now());
+      work = work.timeout(left > Duration.zero ? left : Duration.zero);
+    }
+    try {
+      return await work;
+    } on PlaywrightException {
+      rethrow;
+    } on dart_async.TimeoutException {
+      throw PlaywrightTimeoutException(
+          'Timeout ${total.inMilliseconds}ms exceeded.'
+          '${formatCurrentCallLog()}',
+          timeout: total);
     }
   }
 
@@ -1434,7 +1488,8 @@ class LocatorImpl extends Locator {
           bool trial = false,
           Duration? timeout,
           bool strict = true,
-          bool force = false}) =>
+          bool force = false,
+          bool noWaitAfter = false}) =>
       _call('click', {
         'selector': _selector.description,
         'button': button,
@@ -1448,6 +1503,7 @@ class LocatorImpl extends Locator {
             position: position,
             modifiers: modifiers,
             trial: trial,
+            waitAfter: !noWaitAfter,
             input: (frame, resolver, hitTarget) => _corePage.clickTarget(
                 frame, resolver,
                 button: button,
@@ -1744,14 +1800,25 @@ class LocatorImpl extends Locator {
 
   @override
   Future<void> press(String key,
-          {Duration? timeout, bool strict = true, bool force = false}) =>
+          {Duration? timeout,
+          bool strict = true,
+          bool force = false,
+          bool noWaitAfter = false}) =>
       _call('press', {'selector': _selector.description, 'key': key}, () async {
+        final total = timeout ?? _defaultTimeout;
+        final deadline = DateTime.now().add(total);
         final target = await _waitForActionable(
             states: _clickStates,
             timeout: timeout,
             strict: strict,
             force: force);
-        await _corePage.pressTarget(target.frame, target.resolver, key);
+        // dom.ts#_press waits for the navigations the key started.
+        await _waitForSignalsCreatedBy(
+            target.frame,
+            !noWaitAfter,
+            deadline: total == Duration.zero ? null : deadline,
+            total: total,
+            () => _corePage.pressTarget(target.frame, target.resolver, key));
       });
 
   @override

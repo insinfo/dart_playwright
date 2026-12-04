@@ -148,6 +148,8 @@ void main() {
     final manager = CoreFrameManager(FakeCorePage());
     manager.frameAttached('main', null);
     manager.frameNavigated('main', 'https://example.com/start', '', 'loader-1');
+    // waitForURL also waits for the load state (`load` by default).
+    manager.frameLifecycleEvent('main', 'load');
     final frame = manager.mainFrame!;
 
     await frame.waitForURL('https://example.com/start');

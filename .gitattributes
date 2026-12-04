@@ -1,0 +1,2 @@
+# Bytes exatos: os specs comparam o corpo servido com o do upstream (LF).
+packages/playwright/test/assets/simple.json -text

@@ -270,7 +270,7 @@ class CoreFrame {
           {Duration? timeout, Duration? polling}) =>
       pollForTruthy(evaluate, expression, timeout: timeout, polling: polling);
 
-  bool onLifecycleEvent(String eventName) {
+  bool onLifecycleEvent(String eventName, {void Function()? beforeNotify}) {
     if (eventName == 'init') {
       _lifecycleEvents.clear();
     }
@@ -283,6 +283,7 @@ class CoreFrame {
     // Page.lifecycleEvent and its legacy Page.*EventFired counterpart.
     if (_lifecycleEvents.contains(eventName)) return false;
     _lifecycleEvents.add(eventName);
+    beforeNotify?.call();
     _emitter.emit('lifecycle', eventName);
     return true;
   }
@@ -399,6 +400,9 @@ class CoreFrame {
   /// frames.ts#frameRequestedNavigation: the engine says a navigation of this
   /// frame is about to start, maybe naming the document it will create.
   void onNavigationRequested([String? documentId]) {
+    for (final barrier in manager._signalBarriers) {
+      barrier.addFrameNavigation(this);
+    }
     final pending = _pendingDocument;
     // Do not lose the request of the navigation already pending.
     if (pending != null && pending.documentId == documentId) return;
@@ -581,26 +585,18 @@ class CoreFrame {
   /// [expected] is a glob [String] in upstream's dialect (see `urlMatch.dart`),
   /// a [RegExp], or a `bool Function(Uri)`. A relative glob is resolved
   /// against the context's `baseURL`, exactly as `route` resolves its own.
-  Future<void> waitForURL(Object expected, {Duration? timeout}) async {
-    if (_matchesURL(expected, url)) return;
-
-    final completer = Completer<void>();
-    void onNavigated(dynamic value) {
-      if (!completer.isCompleted && _matchesURL(expected, value as String)) {
-        completer.complete();
-      }
+  Future<void> waitForURL(Object expected,
+      {WaitUntilState? waitUntil,
+      Duration? timeout,
+      void Function(String line)? log}) async {
+    // client/frame.ts#waitForURL: already there, only the load state is
+    // left; otherwise the navigation to it.
+    if (_matchesURL(expected, url)) {
+      return waitForLoadState(waitUntil ?? WaitUntilState.load,
+          timeout: timeout);
     }
-
-    _emitter.on('navigated', onNavigated);
-    try {
-      if (timeout == null) {
-        await completer.future;
-      } else {
-        await completer.future.timeout(timeout);
-      }
-    } finally {
-      _emitter.off('navigated', onNavigated);
-    }
+    await waitForNavigation(
+        url: expected, waitUntil: waitUntil, timeout: timeout, log: log);
   }
 
   bool _matchesURL(Object expected, String value) =>
@@ -624,25 +620,39 @@ class CoreFrame {
   /// [requiresNewDocument] a same-document navigation does not count, which
   /// is what `reload` asks for.
   Future<CoreResponse?> waitForNavigation(
-      {WaitUntilState? waitUntil,
+      {Object? url,
+      WaitUntilState? waitUntil,
       Duration? timeout,
-      bool requiresNewDocument = false}) {
+      bool requiresNewDocument = false,
+      void Function(String line)? log}) {
     return raceNavigationAction(
         () => waitForNextNavigation(
-            waitUntil: waitUntil, requiresNewDocument: requiresNewDocument),
+            url: url,
+            waitUntil: waitUntil,
+            requiresNewDocument: requiresNewDocument,
+            log: log),
         timeout: timeout,
         waiting: true);
   }
 
   /// [waitForNavigation] without the race, for a caller that already runs
   /// inside [raceNavigationAction].
+  ///
+  /// [url], a glob, [RegExp] or predicate, skips the navigations to other
+  /// URLs, as upstream's `waitForNavigation({ url })`; [log] hears the
+  /// `navigated to` line of each navigation seen.
   Future<CoreResponse?> waitForNextNavigation(
-      {WaitUntilState? waitUntil, bool requiresNewDocument = false}) async {
+      {Object? url,
+      WaitUntilState? waitUntil,
+      bool requiresNewDocument = false,
+      void Function(String line)? log}) async {
     final targetEvent = _eventForState(waitUntil ?? WaitUntilState.load);
     final event = await _waitForNavigationEvent((event) {
       // Any failed navigation fails the wait.
       if (event.error != null) return true;
-      return !requiresNewDocument || event.newDocument != null;
+      if (requiresNewDocument && event.newDocument == null) return false;
+      log?.call('  navigated to "${event.url}"');
+      return url == null || _matchesURL(url, event.url);
     });
     final error = event.error;
     if (error != null) throw error;
@@ -786,6 +796,53 @@ class CoreFrameManager {
   CoreFrame? get mainFrame =>
       _mainFrameId != null ? _frames[_mainFrameId!] : null;
 
+  // ------------------------------------------------------ signal barriers
+
+  final _signalBarriers = <SignalBarrier>{};
+
+  /// frames.ts#waitForSignalsCreatedBy: runs [action], an input action, and
+  /// then, when [waitAfter], waits for the top-level navigations it started
+  /// to commit (or fail), so that whatever comes next sees the new page.
+  ///
+  /// [timeout] bounds the wait after the action, as upstream's progress
+  /// does; [log] receives the `navigated to` lines of the call log.
+  Future<T> waitForSignalsCreatedBy<T>(
+      bool waitAfter, Future<T> Function() action,
+      {Duration? timeout, void Function(String line)? log}) async {
+    if (!waitAfter) return action();
+    final barrier = SignalBarrier(log);
+    _signalBarriers.add(barrier);
+    try {
+      final result = await action();
+      await page.inputActionEpilogue();
+      var wait = barrier.waitFor();
+      if (timeout != null && timeout > Duration.zero) {
+        wait = wait.timeout(timeout);
+      }
+      await wait;
+      // Resolve in the next task, after all waitForNavigations.
+      await Future<void>.delayed(Duration.zero);
+      return result;
+    } finally {
+      _signalBarriers.remove(barrier);
+    }
+  }
+
+  /// frames.ts#frameWillPotentiallyRequestNavigation: Juggler is about to
+  /// run a link click, which may navigate.
+  void frameWillPotentiallyRequestNavigation() {
+    for (final barrier in _signalBarriers) {
+      barrier.retain();
+    }
+  }
+
+  /// frames.ts#frameDidPotentiallyRequestNavigation.
+  void frameDidPotentiallyRequestNavigation() {
+    for (final barrier in _signalBarriers) {
+      barrier.release();
+    }
+  }
+
   List<CoreFrame> get frames => _frames.values.toList();
 
   CoreFrame? frame(String frameId) => _frames[frameId];
@@ -893,9 +950,10 @@ class CoreFrameManager {
         loaderId != frame.currentLoaderId) {
       return;
     }
-    final isNewEvent = frame.onLifecycleEvent(eventName);
-    if (!isNewEvent) return;
-    if (frameId == _mainFrameId) {
+    // client/frame.ts: the page hears `load` before whoever waits for the
+    // frame's load state, so `waitForEvent('load')` resolves first.
+    void emitPageEvent() {
+      if (frameId != _mainFrameId) return;
       if (eventName == 'load') {
         page.emit('load');
       } else if (eventName == 'DOMContentLoaded') {
@@ -904,5 +962,57 @@ class CoreFrameManager {
         page.emit('networkidle');
       }
     }
+
+    final isNewEvent =
+        frame.onLifecycleEvent(eventName, beforeNotify: emitPageEvent);
+    if (!isNewEvent) return;
+  }
+}
+
+/// frames.ts#SignalBarrier: holds an input action until the top-level
+/// navigations it requested are done.
+class SignalBarrier {
+  final void Function(String line)? _log;
+  int _protectCount = 0;
+  final _done = Completer<void>();
+
+  SignalBarrier(this._log) {
+    retain();
+  }
+
+  Future<void> waitFor() {
+    release();
+    return _done.future;
+  }
+
+  void addFrameNavigation(CoreFrame frame) {
+    // Auto-wait top-level navigations only.
+    if (frame.parentId != null) return;
+    retain();
+    final navigated = Completer<void>();
+    void onNavigation(dynamic event) {
+      if (navigated.isCompleted) return;
+      if ((event as CoreNavigationEvent).error == null) {
+        _log?.call('  navigated to "${frame.url}"');
+      }
+      navigated.complete();
+    }
+
+    frame._emitter.on('navigation', onNavigation);
+    Future.any<void>([
+      navigated.future,
+      frame._detachedSignal.future,
+      frame.manager.disconnected,
+    ]).whenComplete(() {
+      frame._emitter.off('navigation', onNavigation);
+      release();
+    });
+  }
+
+  void retain() => ++_protectCount;
+
+  void release() {
+    --_protectCount;
+    if (_protectCount == 0 && !_done.isCompleted) _done.complete();
   }
 }

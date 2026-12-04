@@ -112,6 +112,13 @@ class WkBrowser extends EventEmitter implements CoreBrowser {
     final context = page?.browserContext as WkBrowserContext? ??
         (_contexts.length == 1 ? _contexts.first : null);
     if (context == null) return;
+    // wkBrowser.ts: abort the navigation that turned into download. Newer
+    // WebKit gives a fake frame id for it, which stands for the main frame.
+    if (page != null) {
+      final manager = page.frameManager;
+      (manager.frame('${params['frameId']}') ?? manager.mainFrame)
+          ?.onNavigationAborted('Download is starting');
+    }
     // WebKit is the one engine that does not know the filename yet; it
     // arrives later as Playwright.downloadFilenameSuggested.
     context.registerDownload(

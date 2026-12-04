@@ -84,6 +84,10 @@ class FfBrowser extends EventEmitter implements CoreBrowser {
     final context = _contextFor(params['browserContextId'] as String?);
     if (context == null) return;
     final page = _pagesByTarget[params['pageTargetId'] as String?];
+    // ffBrowser.ts: abort the navigation that turned into download.
+    page?.frameManager
+        .frame('${params['frameId']}')
+        ?.onNavigationAborted('Download is starting');
     context.registerDownload(
       CoreDownload(
         uuid: uuid,

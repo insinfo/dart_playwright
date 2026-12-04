@@ -143,7 +143,8 @@ class CrPage extends EventEmitter
       if (frame['parentId'] == null) clearWebSockets();
       frameManager.frameNavigated(
         frame['id'] as String,
-        frame['url'] as String,
+        // crPage.ts#_onFrameNavigated: the URL does not carry the fragment.
+        '${frame['url']}${frame['urlFragment'] ?? ''}',
         frame['name'] as String? ?? '',
         frame['loaderId'] as String? ?? '',
         parentId: frame['parentId'] as String?,
@@ -457,9 +458,14 @@ class CrPage extends EventEmitter
   }
 
   Future<void> _initialize() async {
-    // Enable essential domains
+    // Enable essential domains. The frame tree is asked for before the
+    // lifecycle events are enabled, as crPage.ts does: enabling them replays
+    // the current document's (`load` of a page that already loaded), which
+    // only count once the frames are known.
     await Future.wait(<Future<dynamic>>[
       session.send('Page.enable') as Future<dynamic>,
+      (session.send('Page.getFrameTree') as Future<dynamic>).then((result) =>
+          _handleFrameTree(result['frameTree'] as Map<String, dynamic>)),
       session.send('Page.setLifecycleEventsEnabled', {'enabled': true})
           as Future<dynamic>,
       session.send('Runtime.enable') as Future<dynamic>,
@@ -473,10 +479,8 @@ class CrPage extends EventEmitter
           as Future<dynamic>,
     ]);
     // Chromium only emits Page.frameAttached/frameNavigated for frames
-    // created after Page.enable. The main frame predates it, so seed the
-    // existing tree or waitForMainFrame() would never complete.
-    final result = await session.send('Page.getFrameTree');
-    _handleFrameTree(result['frameTree'] as Map<String, dynamic>);
+    // created after Page.enable. The main frame predates it, so the tree
+    // read above seeds it, or waitForMainFrame() would never complete.
     // Workers are sub-targets of the page, so the page session is where they
     // auto-attach; the browser-level auto-attach only sees page targets.
     //
@@ -506,7 +510,7 @@ class CrPage extends EventEmitter
     frameManager.frameAttached(frame['id'] as String, parentId);
     frameManager.frameNavigated(
       frame['id'] as String,
-      frame['url'] as String? ?? '',
+      '${frame['url'] ?? ''}${frame['urlFragment'] ?? ''}',
       frame['name'] as String? ?? '',
       frame['loaderId'] as String? ?? '',
       parentId: parentId,
@@ -518,6 +522,14 @@ class CrPage extends EventEmitter
 
   @override
   CoreFrame get mainFrame => frameManager.mainFrame!;
+
+  /// crPage.ts#inputActionEpilogue.
+  @override
+  Future<void> inputActionEpilogue() async {
+    try {
+      await session.send('Page.enable');
+    } catch (_) {}
+  }
 
   @override
   List<CoreFrame> get frames => frameManager.frames;
