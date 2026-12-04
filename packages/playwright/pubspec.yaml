@@ -21,7 +21,7 @@ resolution: workspace
 
 dependencies:
   playwright_core: ^0.1.5
-  playwright_protocol: ^0.1.1
+  playwright_protocol: ^0.1.2
   # The code generators the recorder feeds and the locator generators
   # behind `Locator.toString`. Upstream's `packages/isomorphic`; the trace
   # viewer packages do not depend on it.

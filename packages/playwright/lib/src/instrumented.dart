@@ -1,6 +1,12 @@
 import 'dart:async';
 
+import 'package:meta/meta.dart';
+import 'package:playwright_protocol/playwright_protocol.dart'
+    show PlaywrightException;
+
 import 'package:playwright_core/src/server/core_page.dart';
+
+import 'locator.dart' show ElementError, StrictModeViolation;
 import 'package:playwright_core/src/server/trace/instrumentation.dart';
 import 'package:playwright_core/src/server/trace/trace_events.dart';
 import 'package:playwright_core/src/server/trace/trace_utils.dart';
@@ -55,15 +61,15 @@ Future<T> instrumented<T>({
   String? title,
   required Future<T> Function() body,
 }) {
-  return _report(
-    page?.browserContext?.instrumentation,
-    page: page,
-    type: type,
-    method: method,
-    params: params,
-    title: title,
-    body: body,
-  );
+  return withApiName(() => _report(
+        page?.browserContext?.instrumentation,
+        page: page,
+        type: type,
+        method: method,
+        params: params,
+        title: title,
+        body: body,
+      ));
 }
 
 /// Same, for a call that has no page of its own (a context-level one).
@@ -75,15 +81,96 @@ Future<T> instrumentedOnContext<T>({
   String? title,
   required Future<T> Function() body,
 }) {
-  return _report(
-    instrumentation,
-    page: null,
-    type: type,
-    method: method,
-    params: params,
-    title: title,
-    body: body,
-  );
+  return withApiName(() => _report(
+        instrumentation,
+        page: null,
+        type: type,
+        method: method,
+        params: params,
+        title: title,
+        body: body,
+      ));
+}
+
+/// Zone key holding the name of the public API call running
+/// (`page.goto`), set by the outermost one.
+const _apiNameKey = #playwrightApiName;
+
+/// The errors already named after a call: an error shared by several waiters
+/// (a page that closed) must not collect one prefix per waiter.
+final Expando<bool> _named = Expando<bool>('playwright.apiName');
+
+/// channelOwner.ts#_wrapApiCall: the outermost public call names the
+/// errors that escape it, `page.goto: Timeout 30000ms exceeded.`. Inner
+/// calls (a `check` that clicks) leave the name to it.
+Future<T> withApiName<T>(Future<T> Function() body) {
+  if (Zone.current[_apiNameKey] != null) return body();
+  final apiName = apiNameFromStack(StackTrace.current);
+  if (apiName == null) return body();
+  return runZoned(() async {
+    try {
+      return await body();
+    } on PlaywrightException catch (error) {
+      if (_named[error] != true) {
+        _named[error] = true;
+        // Upstream's message of an error the page side raised starts with
+        // `Error: `, which these print in front instead.
+        final inner = error is ElementError || error is StrictModeViolation
+            ? 'Error: ${error.message}'
+            : error.message;
+        error.message = '$apiName: $inner';
+      }
+      rethrow;
+    }
+  }, zoneValues: {_apiNameKey: apiName});
+}
+
+/// The public call at the bottom of this library's frames in [stack], in
+/// upstream's notation: `PageImpl.goto` is `page.goto`, `continue_` is
+/// `continue`. Null when the frames carry no names (an obfuscated build).
+@visibleForTesting
+String? apiNameFromStack(StackTrace stack) {
+  String? outermost;
+  for (final line in stack.toString().split('\n')) {
+    final match = _frame.firstMatch(line);
+    if (match == null) continue;
+    final member = match.group(1)!;
+    final location = match.group(2)!;
+    if (location.startsWith('dart:')) continue;
+    if (!location.startsWith('package:playwright/')) {
+      if (outermost != null) break;
+      continue;
+    }
+    outermost = member;
+  }
+  if (outermost == null) return null;
+  // `PageImpl.goto.<anonymous closure>` and the like.
+  final parts = outermost.split('.');
+  if (parts.length < 2) return null;
+  var type = parts[0];
+  var method = parts[1];
+  if (type.startsWith('_') ||
+      method.startsWith('_') ||
+      method.startsWith('<')) {
+    return null;
+  }
+  if (type.endsWith('Impl')) type = type.substring(0, type.length - 4);
+  if (method.endsWith('_')) method = method.substring(0, method.length - 1);
+  return '${_lowerFirst(type)}.$method';
+}
+
+/// `#3      PageImpl.goto (package:playwright/src/page.dart:951:7)`.
+final _frame = RegExp(r'^#\d+\s+(\S+(?: \S+)*?) \((\S+?):\d+(?::\d+)?\)\s*$');
+
+String _lowerFirst(String name) {
+  // `APIRequestContext` is upstream's `apiRequestContext`, `JSHandle` its
+  // `jsHandle`: the leading capitals go down together.
+  final upper = RegExp('^[A-Z]+').firstMatch(name)?.group(0) ?? '';
+  if (upper.length <= 1 || upper.length == name.length) {
+    return name[0].toLowerCase() + name.substring(1);
+  }
+  final keep = upper.length - 1;
+  return name.substring(0, keep).toLowerCase() + name.substring(keep);
 }
 
 Future<T> _report<T>(

@@ -294,8 +294,8 @@ void main() {
       final error = await errorOf(page().fill('select', ''));
       expect(
           '$error',
-          contains('Error: Element is not an <input>, <textarea> or '
-              '[contenteditable] element'));
+          contains('page.fill: Error: Element is not an <input>, <textarea> '
+              'or [contenteditable] element\nCall log:'));
     });
 
     test('should retry on disabled element', () async {

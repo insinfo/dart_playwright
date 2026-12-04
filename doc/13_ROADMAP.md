@@ -1,8 +1,8 @@
 # Roadmap
 
 Última atualização: 2026-12-03. Versões no pub.dev: `playwright` 0.2.2 e
-`playwright_test` 0.2.0; `playwright_core` 0.1.5; `playwright_protocol`,
-`playwright_mcp` e `playwright_trace_viewer` 0.1.1; `playwright_isomorphic` e
+`playwright_test` 0.2.0; `playwright_core` 0.1.5; `playwright_protocol`
+0.1.2; `playwright_mcp` e `playwright_trace_viewer` 0.1.1; `playwright_isomorphic` e
 `playwright_trace_viewer_ui` 0.1.0.
 
 O que saiu em 2026-12-03:
@@ -28,7 +28,10 @@ O que saiu em 2026-12-03:
   `fulfill`, `statusText`). Na mesma versão, os 10 specs de navegação e
   espera: `click`/`press` esperam a navegação que disparam
   (`waitForSignalsCreatedBy`), `waitForNavigation(url:)`,
-  `waitForURL(waitUntil:)` e `waitForEvent` devolvendo os objetos públicos.
+  `waitForURL(waitUntil:)`, `waitForEvent` devolvendo os objetos públicos,
+  o prefixo com o nome da chamada nas mensagens de erro (`page.goto: `), a
+  página do WebKit entregue só depois do primeiro commit real e os contextos
+  reaproveitados do Firefox. `playwright_protocol` 0.1.2: `message` mutável.
 
 Este arquivo lista o que ficou em aberto e a ordem em que vale atacar. O
 detalhe da paridade com o upstream continua em
@@ -44,17 +47,7 @@ Regra de publicação: só publicar no pub.dev depois que o CI do GitHub
    `page-evaluate-*`, `page-add-init-script`, `page-expose-function`,
    `page-dialog`, `page-screenshot`, `jshandle-*`, `expect-*`...). Os casos
    que ainda falham estão marcados `skip: 'BUG: ...'` nos arquivos
-   portados. Navegação:
-   - WebKit: o popup é entregue antes do primeiro commit fora do
-     `about:blank` inicial (falta o `_firstNonInitialNavigationCommitted` do
-     `wkPage.ts`);
-   - Firefox: depois do `reload` que cancela um POST pendente, o script
-     injetado some do novo documento;
-   - Chromium: clique no meio de uma navegação que aborta trava;
-   - as mensagens de erro não levam o prefixo com o nome da API
-     (`page.goto: `).
-
-   Rede:
+   portados. Rede:
    - cabeçalhos crus e repetidos (`Network.requestWillBeSentExtraInfo`/
      `responseReceivedExtraInfo` no Chromium; `rawHeaders` como lista);
    - `sizes()` (tamanho dos cabeçalhos; corpo no Chromium; redirect);

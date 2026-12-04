@@ -21,6 +21,11 @@
   and `CoreFrame.waitForURL` takes `waitUntil`.
 - Chromium: the frame URL carries `urlFragment`, and the frame tree is read
   before the lifecycle events are enabled.
+- WebKit: `WkPage.waitForInitialNavigation` (upstream's
+  `_firstNonInitialNavigationCommitted`); the browser hands a page out after
+  it.
+- Firefox: a new execution context forgets the injected script of an old one
+  with the same id.
 
 ## 0.1.4
 

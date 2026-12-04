@@ -53,8 +53,7 @@ void main() {
       final url = '${t.server.PREFIX}/frames/child-redirect.html';
       final error =
           '${await errorOf(page().goto(url, timeout: const Duration(seconds: 5), waitUntil: WaitUntilState.networkidle))}';
-      // O porte nao prefixa as mensagens com o nome da API (`page.goto: `).
-      expect(error, contains('Timeout 5000ms exceeded.'));
+      expect(error, contains('page.goto: Timeout 5000ms exceeded.'));
       expect(
           error, contains('navigating to "$url", waiting until "networkidle"'));
     },

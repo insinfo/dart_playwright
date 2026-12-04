@@ -1,5 +1,8 @@
 import 'dart:async';
 
+import 'package:playwright_protocol/playwright_protocol.dart'
+    show PlaywrightException;
+
 /// The log of one API call: what the action machinery was doing while it
 /// waited, which upstream appends to the error as `Call log:`.
 ///
@@ -43,7 +46,19 @@ CallLog? get currentCallLog => Zone.current[_callLogKey] as CallLog?;
 /// Runs [body] with a call log of its own, unless one is already running.
 Future<T> runWithCallLog<T>(Future<T> Function() body) {
   if (currentCallLog != null) return body();
-  return runZoned(body, zoneValues: {_callLogKey: CallLog()});
+  final log = CallLog();
+  return runZoned(() async {
+    try {
+      return await body();
+    } on PlaywrightException catch (error) {
+      // connection.ts#formatCallLog: every failed call carries its log, not
+      // only the timeouts, which already wrote it.
+      if (!error.message.contains('\nCall log:')) {
+        error.message += log.format();
+      }
+      rethrow;
+    }
+  }, zoneValues: {_callLogKey: log});
 }
 
 /// Adds [line] to the log of the current call, when there is one.

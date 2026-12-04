@@ -108,6 +108,10 @@ class WkPage extends EventEmitter
         frame['loaderId'] as String? ?? frame['navigationId'] as String? ?? '',
         parentId: frame['parentId'] as String?,
       );
+      // wkPage.ts#_onFrameNavigated: the first real document has committed.
+      if (!_firstNonInitialNavigationCommitted.isCompleted) {
+        _firstNonInitialNavigationCommitted.complete();
+      }
     });
     session.on('Page.frameAttached', (params) {
       frameManager.frameAttached(
@@ -401,7 +405,24 @@ class WkPage extends EventEmitter
         ));
   }
 
+  final _firstNonInitialNavigationCommitted = Completer<void>();
+
+  /// Set once the browser has handed the page out; before that, a failed
+  /// initial load fails the page instead of a navigation.
+  bool reported = false;
+
+  /// wkPage.ts#_onTargetCreated: a page whose main frame still has the
+  /// initial empty document (url `''`) is only handed out once the first
+  /// real document (even `about:blank`) commits. Before that its lifecycle
+  /// is the empty document's, and a popup has no URL yet.
+  Future<void> waitForInitialNavigation() async {
+    if (frameManager.mainFrame?.url.isNotEmpty ?? true) return;
+    await _firstNonInitialNavigationCommitted.future;
+  }
+
   Future<void> initialize() async {
+    // Avoid an unhandled error on a close in the middle of initialization.
+    _firstNonInitialNavigationCommitted.future.ignore();
     await session.send('Dialog.enable');
     // wkPage.ts#_initializePageProxySession: the page behaves as the active,
     // focused window whatever the OS thinks. Without it a page in a window
@@ -568,6 +589,13 @@ class WkPage extends EventEmitter
   /// wkPage.ts#handleProvisionalLoadFailed: a cross-process navigation that
   /// failed before committing is reported here, not by the network.
   void handleProvisionalLoadFailed(Map<String, dynamic> params) {
+    if (!reported) {
+      if (!_firstNonInitialNavigationCommitted.isCompleted) {
+        _firstNonInitialNavigationCommitted
+            .completeError(PlaywrightException('Initial load failed'));
+      }
+      return;
+    }
     if (session.provisionalTargetId == null) return;
     var errorText = params['error'] as String? ?? 'Navigation failed';
     if (errorText.contains('cancelled')) {
@@ -893,6 +921,10 @@ class WkPage extends EventEmitter
   void _onClosed() {
     if (_isClosed) return;
     _isClosed = true;
+    if (!_firstNonInitialNavigationCommitted.isCompleted) {
+      _firstNonInitialNavigationCommitted.completeError(TargetClosedException(
+          'Target page, context or browser has been closed'));
+    }
     // Upstream closes the page's workers before the page itself reports
     // closed, so a `worker.on('close')` listener still fires.
     clearWorkers();

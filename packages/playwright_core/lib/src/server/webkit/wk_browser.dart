@@ -81,9 +81,13 @@ class WkBrowser extends EventEmitter implements CoreBrowser {
       // anyone can navigate it.
       page.browserContext = context;
       await context.initializePage(page);
+      // Known before it is handed out: a failed initial load reaches it.
+      _pagesByProxy[pageProxyId] = page;
+      // Handed out with its first real document, as upstream.
+      await page.waitForInitialNavigation();
+      page.reported = true;
 
       final openerId = params['openerId'] as String?;
-      _pagesByProxy[pageProxyId] = page;
       context.registerPage(page,
           opener: openerId == null ? null : _pagesByProxy[openerId]);
 

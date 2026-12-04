@@ -2,7 +2,10 @@ import 'dart:async' as async;
 
 /// Base exception for all Playwright errors.
 class PlaywrightException implements Exception {
-  final String message;
+  /// What went wrong. The public API prefixes it with the name of the call
+  /// that failed (`page.goto: ...`), as upstream's client does, so it is not
+  /// final.
+  String message;
   final String? stack;
 
   PlaywrightException(this.message, {this.stack});

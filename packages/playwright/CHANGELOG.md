@@ -68,6 +68,15 @@ Navigation and waits also follow upstream; the specs `frame-goto`,
   attached to it (a `noopener` popup, `context.newPage()`).
 - The page's `load` event fires before `waitForLoadState('load')` returns.
 - The `goto` timeout message says `waiting until "load"`, as upstream.
+- Error messages start with the name of the call that failed, as upstream's:
+  `page.goto: Timeout 30000ms exceeded.`, `locator.click: ...`. Code that
+  compared a whole message must expect the prefix.
+- WebKit: a new page or popup is handed out once its first real document
+  commits, as upstream; before, `waitForLoadState` could resolve on the
+  initial empty document and `popup.url()` be `''`.
+- Firefox: after a navigation that moves the page to another process (a
+  `reload` that cancels a pending POST), the selectors work again; the
+  execution context ids Juggler reuses no longer look already set up.
 
 ## 0.2.1
 

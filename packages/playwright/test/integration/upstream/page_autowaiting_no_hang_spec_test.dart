@@ -70,7 +70,10 @@ void main() {
       final stallPromise = Completer<void>();
 
       t.server.setRoute('/stall.html', (req, res) async {
-        stallPromise.complete();
+        // O Chromium refaz a requisicao numa conexao keep-alive que fechou
+        // sem resposta; o `stallCallback` do upstream aguenta ser chamado de
+        // novo.
+        if (!stallPromise.isCompleted) stallPromise.complete();
         await abortPromise.future;
         final socket = await res.detachSocket(writeHeaders: false);
         socket.destroy();
@@ -87,18 +90,17 @@ void main() {
       abortPromise.complete();
 
       await clickPromise;
-    },
-        skip: t.isChromium
-            ? 'BUG: com a navegacao pendente o evaluate trava; depois do abort '
-                'o click acha um <body> vazio invisivel e estoura o timeout'
-            : null);
+    });
 
     test('clicking in the middle of navigation that commits', () async {
       final commitPromise = Completer<void>();
       final stallPromise = Completer<void>();
 
       t.server.setRoute('/stall.html', (req, res) async {
-        stallPromise.complete();
+        // O Chromium refaz a requisicao numa conexao keep-alive que fechou
+        // sem resposta; o `stallCallback` do upstream aguenta ser chamado de
+        // novo.
+        if (!stallPromise.isCompleted) stallPromise.complete();
         await commitPromise.future;
         res.statusCode = 200;
         res.headers.set('Content-Type', 'text/html');
@@ -164,7 +166,10 @@ void main() {
       final stallPromise = Completer<void>();
 
       t.server.setRoute('/stall.html', (req, res) async {
-        stallPromise.complete();
+        // O Chromium refaz a requisicao numa conexao keep-alive que fechou
+        // sem resposta; o `stallCallback` do upstream aguenta ser chamado de
+        // novo.
+        if (!stallPromise.isCompleted) stallPromise.complete();
         await commitPromise.future;
         res.statusCode = 200;
         res.headers.set('Content-Type', 'text/html');

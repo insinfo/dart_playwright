@@ -88,10 +88,7 @@ void main() {
       // expect(popup.url(), t.server.EMPTY_PAGE);
       await popup.waitForLoadState();
       expect(popup.url(), t.server.EMPTY_PAGE);
-    },
-        skip: t.isWebKit
-            ? 'BUG: waitForLoadState do popup resolve no about:blank inicial, antes do commit da URL'
-            : null);
+    });
 
     test('should wait for load state of empty url popup', () async {
       final [popup as Page, readyState] = await Future.wait([
@@ -132,10 +129,7 @@ void main() {
       ]);
       await popup.waitForLoadState();
       expect(await popup.evaluate('() => document.readyState'), 'complete');
-    },
-        skip: t.isWebKit
-            ? 'BUG: waitForLoadState do popup resolve no documento inicial; o evaluate seguinte perde o contexto'
-            : null);
+    });
 
     test('should wait for load state of popup with network url ', () async {
       await page().goto(t.server.EMPTY_PAGE);

@@ -124,8 +124,13 @@ class FfPage extends EventEmitter
       if (frameId == null || (worldName != null && worldName.isNotEmpty)) {
         return;
       }
-      _contexts.contextCreated(frameId,
-          FfExecutionContext(session, params['executionContextId'] as String));
+      final id = params['executionContextId'] as String;
+      // Juggler numbers the contexts of each content process from `id-1`:
+      // a navigation that moves the page to another process reuses the ids
+      // of the old one, so a new context must not inherit the injected
+      // script of an old one with the same id.
+      forgetExecutionContext(id);
+      _contexts.contextCreated(frameId, FfExecutionContext(session, id));
     });
     session.on('Runtime.executionContextDestroyed', (params) {
       final id = params['executionContextId'] as String;

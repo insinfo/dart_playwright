@@ -169,7 +169,7 @@ class PageSpecsServer {
       // Um navegador que recusa o certificado derruba o handshake; o erro
       // e do cliente, nao do servidor (o `_onSocket` do upstream tambem o
       // ignora).
-      s.listen(server._onRequest, onError: (Object _) {});
+      s.listen(server._onRequestGuarded, onError: (Object _) {});
     }
     return server;
   }
@@ -233,6 +233,22 @@ class PageSpecsServer {
     for (final s in _servers) {
       await s.close(force: true);
     }
+  }
+
+  /// A handler that leaves a write in flight (an unawaited `close()`, an
+  /// SSE `flush()`) gets its socket error once the browser has hung up, after
+  /// the test that set it up ended; the test runner would pin it on
+  /// whatever runs then. A closed connection is not a test failure.
+  void _onRequestGuarded(HttpRequest request) {
+    runZonedGuarded(() => _onRequest(request), (error, stack) {
+      if (error is SocketException ||
+          error is OSError ||
+          error is HttpException) {
+        return;
+      }
+      // The handler runs in the zone that called runZonedGuarded.
+      Zone.current.handleUncaughtError(error, stack);
+    });
   }
 
   Future<void> _onRequest(HttpRequest request) async {

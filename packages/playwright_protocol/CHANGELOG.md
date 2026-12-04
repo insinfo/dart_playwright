@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.2
+
+- `PlaywrightException.message` is no longer final: `playwright` prefixes it
+  with the name of the call that failed (`page.goto: ...`), as upstream.
+
 ## 0.1.1
 
 - `PlaywrightTimeoutException`, the timeout error, implements the

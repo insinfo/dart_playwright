@@ -178,12 +178,7 @@ void main() {
       // Form submit should be canceled, and reload should eventually arrive
       // to the original one-style.html.
       await page().waitForSelector('text=hello');
-    },
-        skip: t.isFirefox
-            ? 'BUG: depois do reload que cancela o POST pendente, o script '
-                'injetado (__pwDart) nao existe no novo documento e o '
-                'waitForSelector nunca acha o elemento'
-            : null);
+    });
 
     test('page.reload should not resolve with same-document navigation',
         () async {
