@@ -3,7 +3,7 @@ description: >-
   Browser automation for Chromium, Firefox and WebKit, implemented natively in
   Dart. A port of Playwright that drives the browsers directly, with no Node.js
   runtime in the loop.
-version: 0.2.1
+version: 0.2.2
 repository: https://github.com/insinfo/dart_playwright
 issue_tracker: https://github.com/insinfo/dart_playwright/issues
 
@@ -20,7 +20,7 @@ environment:
 resolution: workspace
 
 dependencies:
-  playwright_core: ^0.1.4
+  playwright_core: ^0.1.5
   playwright_protocol: ^0.1.1
   # The code generators the recorder feeds and the locator generators
   # behind `Locator.toString`. Upstream's `packages/isomorphic`; the trace

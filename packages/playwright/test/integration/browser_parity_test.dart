@@ -358,6 +358,7 @@ void main() {
           await page.route('**/title', (route) async {
             await route.fulfill(
               status: 200,
+              contentType: 'text/html',
               body:
                   '<html><head><title>Intercepted</title></head><body></body></html>',
             );
@@ -390,6 +391,7 @@ void main() {
         test('Deve remover rota com unroute', () async {
           await page.route('**/title', (route) async {
             await route.fulfill(
+              contentType: 'text/html',
               body:
                   '<html><head><title>Intercepted</title></head><body></body></html>',
             );

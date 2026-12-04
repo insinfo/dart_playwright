@@ -342,12 +342,15 @@ mixin CoreBrowserContextBindings on EventEmitter {
     }
   }
 
-  /// Drops the context handlers registered for [pattern].
-  Future<void> unroute(Object pattern) async {
-    contextRoutes
-        .removeWhere((entry) => urlMatchesEqual(entry.pattern, pattern));
+  /// Drops the context handlers registered for [pattern], or only [handler]
+  /// among them when given.
+  Future<void> unroute(Object pattern,
+      {void Function(CoreRoute)? handler}) async {
+    contextRoutes.removeWhere((entry) =>
+        (handler == null || identical(entry.handler, handler)) &&
+        urlMatchesEqual(entry.pattern, pattern));
     for (final page in trackedPages) {
-      await page.unroute(pattern, fromContext: true);
+      await page.unroute(pattern, fromContext: true, handler: handler);
     }
   }
 

@@ -387,8 +387,9 @@ abstract class CoreBrowserContext extends EventEmitter {
   /// future. See [CoreBrowserContextBindings.route].
   Future<void> route(Object pattern, void Function(CoreRoute) handler);
 
-  /// Drops the context handlers registered for [pattern].
-  Future<void> unroute(Object pattern);
+  /// Drops the context handlers registered for [pattern], or only [handler]
+  /// among them when given.
+  Future<void> unroute(Object pattern, {void Function(CoreRoute)? handler});
 
   /// Drops every context handler.
   Future<void> unrouteAll();

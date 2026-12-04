@@ -647,8 +647,9 @@ class FfPage extends EventEmitter
   }
 
   @override
-  Future<void> unroute(Object urlPattern, {bool fromContext = false}) async {
-    removeRouteEntry(urlPattern, fromContext: fromContext);
+  Future<void> unroute(Object urlPattern,
+      {bool fromContext = false, void Function(CoreRoute)? handler}) async {
+    removeRouteEntry(urlPattern, fromContext: fromContext, handler: handler);
     if (!hasRoutes) {
       await session.send('Network.setRequestInterception', {'enabled': false});
     }
@@ -657,9 +658,11 @@ class FfPage extends EventEmitter
   void _onRequestWillBeSent(Map<String, dynamic> params) {
     if (params['isIntercepted'] != true) return;
     final requestId = params['requestId'] as String;
-    final url = params['url'] as String;
+    // The network manager heard this event first and holds the request the
+    // page's events carry; the route shares it (and its URL has no hash).
+    final request = networkManager.requestFor(requestId) ?? FfRequest(params);
 
-    if (!hasHandlerFor(url)) {
+    if (!hasHandlerFor(request.url)) {
       // Fire-and-forget: the page may be closing and the session already
       // gone; that must not surface as an unhandled async error.
       session.send('Network.resumeInterceptedRequest',
@@ -667,33 +670,7 @@ class FfPage extends EventEmitter
       return;
     }
 
-    dispatchRoute(FfRoute(
-      session,
-      requestId,
-      url,
-      method: params['method'] as String? ?? 'GET',
-      headers: _stringHeaders(params['headers']),
-      postData: _decodePostData(params['postData'] as String?),
-      resourceType: FfRequest(params).resourceType,
-      isNavigationRequest: params['cause'] == 'TYPE_DOCUMENT',
-      frame: params['frameId'],
-    ));
-  }
-
-  /// Juggler reports request bodies base64-encoded (upstream decodes with
-  /// Buffer.from(postData, 'base64')).
-  String? _decodePostData(String? base64Body) {
-    if (base64Body == null) return null;
-    try {
-      return utf8.decode(base64Decode(base64Body));
-    } catch (_) {
-      return base64Body;
-    }
-  }
-
-  Map<String, String> _stringHeaders(dynamic headers) {
-    if (headers is! Map) return const <String, String>{};
-    return headers.map((key, value) => MapEntry('$key', '$value'));
+    dispatchRoute(FfRoute(session, requestId, request));
   }
 
   /// Close the page.

@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.1.5
+
+- A route carries the request the network manager reported (Chromium matches
+  `Fetch.requestPaused` with `Network.requestWillBeSent`, as upstream), and
+  network idle is computed from the requests in flight; see `playwright`
+  0.2.2.
+- `CorePage.unroute` and `CoreBrowserContext.unroute` take the handler to
+  remove; `CorePage.removeRouteEntry` drops one without touching the engine's
+  interception.
+- `httpStatusText`, `isForbiddenHeader`, `applyHeadersOverrides` and
+  `mergeHeaders` (moved here from `core_page.dart`) are ported from upstream's
+  `network.ts`.
+
 ## 0.1.4
 
 - The registry knows the system packages each browser needs on Linux

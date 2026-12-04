@@ -3,7 +3,7 @@ import 'dart:convert';
 import 'package:playwright_core/playwright_core.dart';
 import 'package:playwright_core/src/server/core_page.dart' show CoreWorker;
 import 'package:playwright_protocol/playwright_protocol.dart'
-    show PlaywrightException;
+    show PlaywrightException, ProtocolException;
 import 'frame.dart';
 import 'page.dart';
 import 'worker.dart';
@@ -161,7 +161,7 @@ class RequestImpl implements Request {
 
   @override
   Map<String, String> headers() =>
-      _state?.overrideHeaders ?? _coreRequest.headers;
+      _lowerCased(_state?.overrideHeaders ?? _coreRequest.headers);
 
   Map<String, String> get _actualHeaders =>
       _state?.overrideHeaders ??
@@ -194,7 +194,17 @@ class RequestImpl implements Request {
   dynamic postDataJSON() {
     final data = postData();
     if (data == null || data.isEmpty) return null;
-    return jsonDecode(data);
+    // client/network.ts: a form body is read as its fields.
+    final contentType = headers()['content-type'];
+    if (contentType != null &&
+        contentType.contains('application/x-www-form-urlencoded')) {
+      return Uri.splitQueryString(data);
+    }
+    try {
+      return jsonDecode(data);
+    } on FormatException {
+      throw PlaywrightException('POST data is not a valid JSON object: $data');
+    }
   }
 
   @override
@@ -206,8 +216,11 @@ class RequestImpl implements Request {
   @override
   String? failure() => _coreRequest.failure;
 
+  /// network.ts#Request.response: waits for the response, which is null
+  /// when the request failed before one came.
   @override
   Future<Response?> response() async {
+    if (_coreRequest.response == null) await _coreRequest.finished();
     final response = _coreRequest.response;
     return response == null ? null : ResponseImpl(response);
   }
@@ -243,7 +256,10 @@ class RequestImpl implements Request {
   Future<ResourceSizes> sizes() async {
     // Sizes are only complete once the request ended, so wait for it rather
     // than answering with the zeroes the engine has so far.
-    await _coreRequest.finished();
+    final failure = await _coreRequest.finished();
+    if (failure != null) {
+      throw PlaywrightException('Unable to fetch sizes for failed request');
+    }
     final sizes = _coreRequest.sizes;
     return (
       requestBodySize: sizes.requestBodySize,
@@ -385,11 +401,16 @@ class ResponseImpl implements Response {
   @override
   String statusText() => _coreResponse.statusText;
 
+  /// client/network.ts: a status of 0 (a `file:` URL, an opaque response)
+  /// counts as ok.
   @override
-  bool ok() => _coreResponse.ok;
+  bool ok() {
+    final code = _coreResponse.status;
+    return code == 0 || (code >= 200 && code <= 299);
+  }
 
   @override
-  Map<String, String> headers() => _coreResponse.headers;
+  Map<String, String> headers() => _lowerCased(_coreResponse.headers);
 
   @override
   Future<Map<String, String>> allHeaders() async =>
@@ -452,7 +473,36 @@ class ResponseImpl implements Response {
   }
 
   @override
-  Future<List<int>> body() => _coreResponse.body();
+  Future<List<int>> body() =>
+      _bodies[_coreResponse] ??= _readBody(_coreResponse);
+
+  /// network.ts#Response.internalBody: the body is read once the request
+  /// finished, never for a redirect, and from what `route.fulfill` gave when
+  /// the route supplied it.
+  static Future<List<int>> _readBody(CoreResponse response) async {
+    await response.finished();
+    if (response.status >= 300 && response.status <= 399) {
+      throw PlaywrightException(
+          'Response body is unavailable for redirect responses');
+    }
+    final request = response.request;
+    final override = request is CoreRequestState
+        ? (request as CoreRequestState).responseBodyOverride
+        : null;
+    if (override != null) return override;
+    try {
+      return await response.body();
+    } on ProtocolException catch (error) {
+      throw ProtocolException(
+          '${error.message}\nResponse body is not available for a response '
+          'that was navigated away from. Read response.body() before '
+          'triggering any navigation.',
+          code: error.code);
+    }
+  }
+
+  static final Expando<Future<List<int>>> _bodies =
+      Expando<Future<List<int>>>('playwright.responseBody');
 
   @override
   Future<String> text() async => utf8.decode(await body());

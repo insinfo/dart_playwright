@@ -165,6 +165,10 @@ class WkNetworkManager extends EventEmitter {
     session.on('Network.loadingFailed', _onLoadingFailed);
   }
 
+  /// The live request WebKit reported under [requestId], which is the one a
+  /// route for it has to carry.
+  WkRequest? requestFor(String requestId) => _requests[requestId];
+
   void _onRequestWillBeSent(Map<String, dynamic> params) {
     // crNetworkManager.ts/wkPage.ts: data URLs fire no requests.
     final request = params['request'];

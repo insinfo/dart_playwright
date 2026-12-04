@@ -1,4 +1,7 @@
 import 'dart:convert';
+
+import 'package:playwright_protocol/playwright_protocol.dart';
+
 import '../core_route.dart';
 import '../core_request.dart';
 import 'wk_connection.dart';
@@ -11,32 +14,15 @@ import 'wk_connection.dart';
 class WkRoute implements CoreRoute {
   final WkPageProxySession session;
   final String requestId;
-  final String url;
-  final String method;
-  final Map<String, String> headers;
-  late final CoreRequest _request;
+  final CoreRequest _request;
 
   /// Called when the handler declines the route with [fallback].
   @override
   void Function()? onFallback;
 
-  WkRoute(this.session, this.requestId, this.url,
-      {this.method = 'GET',
-      this.headers = const <String, String>{},
-      String? postData,
-      String resourceType = 'other',
-      bool isNavigationRequest = false,
-      dynamic frame}) {
-    _request = BasicCoreRequest(
-        url: url,
-        method: method,
-        headers: headers,
-        postData: postData,
-        postDataBuffer: postData == null ? null : utf8.encode(postData),
-        resourceType: resourceType,
-        isNavigationRequest: isNavigationRequest,
-        frame: frame);
-  }
+  /// [request] is the network manager's, so the route and the page's network
+  /// events share one request, as upstream.
+  WkRoute(this.session, this.requestId, this._request);
 
   @override
   CoreRequest get request => _request;
@@ -79,19 +65,24 @@ class WkRoute implements CoreRoute {
       {int status = 200,
       Map<String, String>? headers,
       List<int>? bodyBytes}) async {
-    // WebKit derives the response's content type from `mimeType`, so it has
-    // to follow the header whatever its casing (upstream:
-    // `wkInterceptableRequest.ts`, which takes the part before `;`).
-    String? contentType;
-    headers?.forEach((name, value) {
-      if (name.toLowerCase() == 'content-type') contentType = value;
-    });
+    // wkInterceptableRequest.ts: WebKit cannot fulfill with a redirect.
+    if (300 <= status && status < 400) {
+      throw PlaywrightException('Cannot fulfill with redirect status: $status');
+    }
+    // WebKit derives the response's content type from `mimeType`, so it
+    // follows the header (the part before `;`); names go lower-cased, as
+    // upstream sends them.
+    final lowerCased = <String, String>{
+      for (final entry in (headers ?? const <String, String>{}).entries)
+        entry.key.toLowerCase(): entry.value,
+    };
+    final contentType = lowerCased['content-type'];
     await _sendMayFail('Network.interceptRequestWithResponse', {
       'requestId': requestId,
       'status': status,
-      'statusText': 'OK',
-      'mimeType': contentType?.split(';').first.trim() ?? 'text/html',
-      'headers': headers ?? <String, String>{},
+      'statusText': httpStatusText(status),
+      'mimeType': contentType?.split(';').first.trim() ?? 'text/plain',
+      'headers': lowerCased,
       'base64Encoded': true,
       'content': base64Encode(bodyBytes ?? const <int>[]),
     });

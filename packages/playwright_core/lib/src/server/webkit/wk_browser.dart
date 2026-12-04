@@ -5,6 +5,7 @@ import 'package:path/path.dart' as p;
 import 'package:playwright_protocol/playwright_protocol.dart';
 import '../core_browser.dart';
 import '../core_page.dart';
+import '../core_route.dart' show mergeHeaders;
 import 'wk_connection.dart';
 import 'wk_page.dart';
 

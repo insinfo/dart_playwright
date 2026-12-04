@@ -421,10 +421,12 @@ void main() {
         // ---------------------------------------------------------- route
 
         test('route.fallback com overrides chega ao servidor', () async {
-          await context.route('**/echo-headers', (route) {
+          // Each handler is matched against the URL the ones before it
+          // rewrote, so these also claim `echo-headers?mudou=1`.
+          await context.route('**/echo-headers*', (route) {
             route.continue_();
           });
-          await page.route('**/echo-headers', (route) async {
+          await page.route('**/echo-headers*', (route) async {
             final headers = await route.request().allHeaders();
             await route.fallback(headers: {...headers, 'x-fallback': 'sim'});
           });
@@ -552,15 +554,11 @@ void main() {
             await context.routeFromHAR(har, url: RegExp('har-'));
             await page.goto(server.url('/har-page'));
             expect(await page.title(), 'original');
-            // A redirected navigation serves the final document. Only
-            // Chromium also moves the document URL: Firefox skips
-            // interception after a fulfilled redirect and WebKit does not
-            // follow one, so there the content arrives under the asked URL.
+            // A redirected navigation serves the final document, under the
+            // asked URL: the engines do not intercept the request that
+            // follows a redirect.
             await page.goto(server.url('/har-redirect'));
-            expect(
-                await page.url(),
-                server.url(
-                    browserName == 'chromium' ? '/har-page' : '/har-redirect'));
+            expect(await page.url(), server.url('/har-redirect'));
             expect(await page.title(), 'original');
             final data = await page.evaluate(
                 '''async () => (await fetch('${server.url('/har-data')}')).json()''');

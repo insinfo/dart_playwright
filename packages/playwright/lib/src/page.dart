@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:playwright_core/src/server/core_events.dart' as core_events;
 import 'package:playwright_core/src/server/core_page.dart' hide Dialog;
 import 'package:playwright_core/src/server/dialog.dart' as core;
+import 'package:playwright_core/src/server/core_route.dart' show CoreRoute;
 // WaitForSelectorState is also declared by locator.dart, which is the one the
 // public API uses.
 import 'package:playwright_protocol/playwright_protocol.dart'
@@ -256,10 +257,14 @@ abstract class Page {
   ///
   /// Handlers run newest first; one that calls [Route.fallback] hands the
   /// route to the next. A page handler is consulted before the context's.
-  Future<void> route(Object urlPattern, void Function(Route) handler);
+  ///
+  /// [times] removes the handler after that many requests.
+  Future<void> route(Object urlPattern, void Function(Route) handler,
+      {int? times});
 
-  /// Remove the route handler registered for [urlPattern].
-  Future<void> unroute(Object urlPattern);
+  /// Remove the route handlers registered for [urlPattern], or only
+  /// [handler] among them when given.
+  Future<void> unroute(Object urlPattern, [void Function(Route)? handler]);
 
   /// Remove all route handlers.
   Future<void> unrouteAll();
@@ -800,13 +805,20 @@ abstract class Page {
 
   /// Wait for a request matching [url] — a glob [String], resolved against
   /// the context's `baseURL`, or a [RegExp] — and the [predicate].
+  ///
+  /// [predicate] may be async. [timeout] defaults to the page's default
+  /// timeout; [Duration.zero] waits without limit.
   Future<Request> waitForRequest(
-      {Object? url, bool Function(Request)? predicate, Duration? timeout});
+      {Object? url,
+      FutureOr<bool> Function(Request)? predicate,
+      Duration? timeout});
 
   /// Wait for a response matching [url] (see [waitForRequest]) and the
   /// [predicate].
   Future<Response> waitForResponse(
-      {Object? url, bool Function(Response)? predicate, Duration? timeout});
+      {Object? url,
+      FutureOr<bool> Function(Response)? predicate,
+      Duration? timeout});
 
   /// Event emitted when the page logs to the console.
   Stream<ConsoleMessage> get onConsole;
@@ -1175,19 +1187,64 @@ class PageImpl implements Page {
   final _routePatterns = <Object>[];
 
   @override
-  Future<void> route(Object urlPattern, void Function(Route) handler) async {
+  Future<void> route(Object urlPattern, void Function(Route) handler,
+      {int? times}) async {
     _routePatterns.add(urlPattern);
-    await _corePage.route(urlPattern, (crRoute) {
-      final routeImpl = RouteImpl(crRoute);
-      handler(routeImpl);
-    });
+    var handled = 0;
+    late final void Function(CoreRoute) wrapper;
+    wrapper = (coreRoute) {
+      // client/network.ts#RouteHandler.willExpire: the last use unregisters
+      // the handler before it runs, but interception is only updated once it
+      // is done (client/page.ts#_onRoute), so its route still answers.
+      final expiring = times != null && ++handled >= times;
+      if (expiring) {
+        _routeWrappers.removeWhere((entry) => identical(entry.core, wrapper));
+        _corePage.removeRouteEntry(urlPattern, handler: wrapper);
+      }
+      final Object? result = (handler as dynamic)(RouteImpl(coreRoute));
+      if (!expiring) return;
+      void update() => _corePage.unroute(urlPattern, handler: wrapper).ignore();
+      if (result is Future) {
+        result.then((_) => update(), onError: (Object error, StackTrace stack) {
+          update();
+          Zone.current.handleUncaughtError(error, stack);
+        });
+      } else {
+        update();
+      }
+    };
+    _routeWrappers.add((pattern: urlPattern, handler: handler, core: wrapper));
+    await _corePage.route(urlPattern, wrapper);
   }
 
+  /// The core handler each `route` installed, so `unroute` can remove one
+  /// handler of a pattern.
+  final _routeWrappers = <({
+    Object pattern,
+    void Function(Route) handler,
+    void Function(CoreRoute) core
+  })>[];
+
   @override
-  Future<void> unroute(Object urlPattern) async {
-    _routePatterns
-        .removeWhere((pattern) => urlMatchesEqual(pattern, urlPattern));
-    await _corePage.unroute(urlPattern);
+  Future<void> unroute(Object urlPattern,
+      [void Function(Route)? handler]) async {
+    if (handler == null) {
+      _routePatterns
+          .removeWhere((pattern) => urlMatchesEqual(pattern, urlPattern));
+      _routeWrappers
+          .removeWhere((entry) => urlMatchesEqual(entry.pattern, urlPattern));
+      await _corePage.unroute(urlPattern);
+      return;
+    }
+    final removed = _routeWrappers
+        .where((entry) =>
+            identical(entry.handler, handler) &&
+            urlMatchesEqual(entry.pattern, urlPattern))
+        .toList();
+    for (final entry in removed) {
+      _routeWrappers.remove(entry);
+      await _corePage.unroute(urlPattern, handler: entry.core);
+    }
   }
 
   @override
@@ -1853,24 +1910,88 @@ class PageImpl implements Page {
 
   @override
   Future<Request> waitForRequest(
-      {Object? url,
-      bool Function(Request)? predicate,
-      Duration? timeout}) async {
-    final stream = onRequest.where((request) =>
-        _urlMatches(url, request.url()) &&
-        (predicate == null || predicate(request)));
-    return timeout == null ? stream.first : stream.first.timeout(timeout);
-  }
+          {Object? url,
+          FutureOr<bool> Function(Request)? predicate,
+          Duration? timeout}) =>
+      _waitForNetworkEvent('request', onRequest, url, predicate,
+          (request) => request.url(), timeout);
 
   @override
   Future<Response> waitForResponse(
-      {Object? url,
-      bool Function(Response)? predicate,
-      Duration? timeout}) async {
-    final stream = onResponse.where((response) =>
-        _urlMatches(url, response.url()) &&
-        (predicate == null || predicate(response)));
-    return timeout == null ? stream.first : stream.first.timeout(timeout);
+          {Object? url,
+          FutureOr<bool> Function(Response)? predicate,
+          Duration? timeout}) =>
+      _waitForNetworkEvent('response', onResponse, url, predicate,
+          (response) => response.url(), timeout);
+
+  /// client/page.ts#waitForRequest/#waitForResponse: the first event whose
+  /// URL matches and that the (possibly async) predicate accepts, within the
+  /// page's timeout, failing with the URL in the log.
+  Future<T> _waitForNetworkEvent<T>(
+      String event,
+      Stream<T> source,
+      Object? url,
+      FutureOr<bool> Function(T)? predicate,
+      String Function(T) urlOf,
+      Duration? timeout) {
+    final effective = _timeouts.timeout(timeout);
+    final completer = Completer<T>();
+    final subscription = source.listen((value) async {
+      if (completer.isCompleted || !_urlMatches(url, urlOf(value))) return;
+      try {
+        if (predicate != null && !await predicate(value)) return;
+      } catch (error, stack) {
+        if (!completer.isCompleted) completer.completeError(error, stack);
+        return;
+      }
+      if (!completer.isCompleted) completer.complete(value);
+    });
+    final log = _trimmedUrl(url);
+    final timer = Timer(effective, () {
+      if (completer.isCompleted) return;
+      completer.completeError(PlaywrightTimeoutException(
+          'Timeout ${effective.inMilliseconds}ms exceeded while waiting for '
+          'event "$event"'
+          '${log == null ? '' : _formatLog(['waiting for $event $log'])}',
+          timeout: effective));
+    });
+    final aborts = [
+      for (final abort in _pageAborts)
+        abort.stream.listen((_) {
+          if (!completer.isCompleted) completer.completeError(abort.error());
+        }),
+    ];
+    return completer.future.whenComplete(() {
+      timer.cancel();
+      subscription.cancel();
+      for (final abort in aborts) {
+        abort.cancel();
+      }
+    });
+  }
+
+  /// client/page.ts#trimUrl.
+  static String? _trimmedUrl(Object? url) {
+    String trim(String text) =>
+        text.length > 50 ? '${text.substring(0, 49)}\u2026' : text;
+    if (url is RegExp) {
+      final flags = '${url.isCaseSensitive ? '' : 'i'}'
+          '${url.isMultiLine ? 'm' : ''}${url.isDotAll ? 's' : ''}'
+          '${url.isUnicode ? 'u' : ''}';
+      return '/${trim(url.pattern)}/$flags';
+    }
+    if (url is String) return '"${trim(url)}"';
+    return null;
+  }
+
+  /// utils/logUtils.ts#formatLogRecording.
+  static String _formatLog(List<String> log) {
+    const header = ' logs ';
+    const width = 60;
+    final left = (width - header.length) ~/ 2;
+    final right = width - header.length - left;
+    return '\n${'=' * left}$header${'=' * right}\n${log.join('\n')}'
+        '\n${'=' * width}';
   }
 
   @override
@@ -2024,6 +2145,18 @@ class PageImpl implements Page {
 
   @override
   Future<T> waitForEvent<T>(String event, {Duration? timeout}) {
+    // The network events carry the public objects, under upstream's names.
+    final Stream<Object?>? network = switch (event) {
+      'request' => onRequest,
+      'response' => onResponse,
+      'requestfinished' => onRequestFinished,
+      'requestfailed' => onRequestFailed,
+      _ => null,
+    };
+    if (network != null) {
+      return waitForStreamEvent<T>(event, network.cast<T>(),
+          timeout: _timeouts.timeout(timeout), abortOn: _pageAborts);
+    }
     final waiting = _corePage.waitForEvent<T>(event, timeout: timeout);
     if (event == 'crash' || event == 'close') return waiting;
     // page.ts#waitForEvent: a page that crashes or closes ends the wait.

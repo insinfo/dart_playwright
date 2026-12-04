@@ -79,7 +79,65 @@ class CoreFrame {
     required this.manager,
     required this.id,
     this.parentId,
-  });
+  }) {
+    startNetworkIdleTimer();
+  }
+
+  // --------------------------------------------------------- network idle
+
+  /// frames.ts#_inflightRequests: the requests of this frame still running.
+  /// `networkidle` fires 500ms after the last one ended, once every child
+  /// frame is idle too; the engines' own notions of it are not used, as
+  /// upstream does not use them.
+  final Set<CoreRequest> _inflightRequests = {};
+  Timer? _networkIdleTimer;
+  bool _firedNetworkIdleSelf = false;
+
+  void startNetworkIdleTimer() {
+    if (_networkIdleTimer != null) return;
+    // frames.ts: never for a detached frame, nor twice for a document.
+    if (_lifecycleEvents.contains('networkIdle') || _detached) return;
+    _networkIdleTimer = Timer(const Duration(milliseconds: 500), () {
+      _networkIdleTimer = null;
+      _firedNetworkIdleSelf = true;
+      manager.mainFrame?.recalculateNetworkIdle();
+    });
+  }
+
+  void stopNetworkIdleTimer() {
+    _networkIdleTimer?.cancel();
+    _networkIdleTimer = null;
+    _firedNetworkIdleSelf = false;
+  }
+
+  void inflightRequestStarted(CoreRequest request) {
+    _inflightRequests.add(request);
+    if (_inflightRequests.length == 1) stopNetworkIdleTimer();
+  }
+
+  void inflightRequestFinished(CoreRequest request) {
+    if (!_inflightRequests.remove(request)) return;
+    if (_inflightRequests.isEmpty) startNetworkIdleTimer();
+  }
+
+  /// frames.ts#_recalculateNetworkIdle: a frame is idle once it and its
+  /// whole subtree are; [allowRemoving] is the frame whose new document may
+  /// take the event back.
+  void recalculateNetworkIdle([CoreFrame? allowRemoving]) {
+    var idle = _firedNetworkIdleSelf;
+    for (final child in childFrames) {
+      child.recalculateNetworkIdle(allowRemoving);
+      if (!child._lifecycleEvents.contains('networkIdle')) idle = false;
+    }
+    if (idle && !_lifecycleEvents.contains('networkIdle')) {
+      manager.fireLifecycle(this, 'networkIdle');
+    }
+    if (!identical(allowRemoving, this) &&
+        _lifecycleEvents.contains('networkIdle') &&
+        !idle) {
+      _lifecycleEvents.remove('networkIdle');
+    }
+  }
 
   CoreFrame? get parentFrame =>
       parentId == null ? null : manager.frame(parentId!);
@@ -91,6 +149,7 @@ class CoreFrame {
   bool get isDetached => _detached;
 
   void markDetached() {
+    stopNetworkIdleTimer();
     _detached = true;
     if (!_detachedSignal.isCompleted) _detachedSignal.complete();
     _emitter.emit('detached');
@@ -218,6 +277,8 @@ class CoreFrame {
     if (eventName == 'networkidle') {
       eventName = 'networkIdle';
     }
+    // Ours, computed from the requests in flight (see recalculateNetworkIdle).
+    if (eventName == 'networkIdle' && !_computingNetworkIdle) return false;
     // Chromium can report the same lifecycle transition through both
     // Page.lifecycleEvent and its legacy Page.*EventFired counterpart.
     if (_lifecycleEvents.contains(eventName)) return false;
@@ -226,9 +287,17 @@ class CoreFrame {
     return true;
   }
 
-  /// frames.ts#_onClearLifecycle: a new document starts with only `commit`.
+  bool _computingNetworkIdle = false;
+
+  /// frames.ts#_onClearLifecycle: a new document starts with only `commit`,
+  /// and with only its own request in flight.
   void clearLifecycle() {
     _lifecycleEvents.clear();
+    final current = _currentDocument.request;
+    _inflightRequests.removeWhere((request) => !identical(request, current));
+    stopNetworkIdleTimer();
+    if (_inflightRequests.isEmpty) startNetworkIdleTimer();
+    manager.mainFrame?.recalculateNetworkIdle(this);
     onLifecycleEvent('commit');
   }
 
@@ -622,22 +691,42 @@ class CoreFrameManager {
     // what tells a frame which document it is about to commit, and their
     // failure is how most failed navigations are reported.
     page.on('request', (dynamic request) {
-      if (request is CoreRequest && request.isNavigationRequest) {
-        _frameOf(request)?.onRequestStarted(request);
+      if (request is! CoreRequest) return;
+      final frame = _frameOf(request);
+      if (!_excludedFromNetworkIdle(request)) {
+        frame?.inflightRequestStarted(request);
       }
+      if (request.isNavigationRequest) frame?.onRequestStarted(request);
     });
     page.on('requestFinished', (dynamic request) {
-      if (request is CoreRequest && request.isNavigationRequest) {
-        _frameOf(request)?.onRequestFinished(request);
-      }
+      if (request is! CoreRequest) return;
+      final frame = _frameOf(request);
+      frame?.inflightRequestFinished(request);
+      if (request.isNavigationRequest) frame?.onRequestFinished(request);
     });
     page.on('requestFailed', (dynamic request) {
-      if (request is CoreRequest && request.isNavigationRequest) {
-        _frameOf(request)?.onRequestFailed(request);
-      }
+      if (request is! CoreRequest) return;
+      final frame = _frameOf(request);
+      frame?.inflightRequestFinished(request);
+      if (request.isNavigationRequest) frame?.onRequestFailed(request);
     });
     page.on('crash', ([dynamic _]) => _disconnect(crashed: true));
     page.on('close', ([dynamic _]) => _disconnect(crashed: false));
+  }
+
+  /// frames.ts#_isExcludedFromNetworkIdle: an open EventSource never ends.
+  static bool _excludedFromNetworkIdle(CoreRequest request) =>
+      request.resourceType == 'eventsource';
+
+  /// Records [eventName] on [frame] and tells whoever waits, as an engine
+  /// lifecycle event would.
+  void fireLifecycle(CoreFrame frame, String eventName) {
+    frame._computingNetworkIdle = true;
+    try {
+      frameLifecycleEvent(frame.id, eventName);
+    } finally {
+      frame._computingNetworkIdle = false;
+    }
   }
 
   CoreFrame? _frameOf(CoreRequest request) {
@@ -786,6 +875,9 @@ class CoreFrameManager {
     }
     frame.markDetached();
     page.emit('frameDetached', frame);
+    // frames.ts#frameDetached: a subtree that went away may have been all
+    // that kept the rest from being idle.
+    mainFrame?.recalculateNetworkIdle();
   }
 
   void frameLifecycleEvent(String frameId, String eventName,

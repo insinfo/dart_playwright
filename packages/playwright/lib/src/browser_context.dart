@@ -8,7 +8,10 @@ import 'package:playwright_core/src/server/core_browser.dart';
 import 'package:playwright_core/src/server/core_events.dart' as core_events;
 import 'package:playwright_core/src/server/core_page.dart'
     show CoreDownload, CoreFrame, CorePage, CoreWorker, initScriptSource;
+import 'package:playwright_core/src/server/core_route.dart' show CoreRoute;
 import 'package:playwright_core/src/server/dialog.dart' as core;
+import 'package:playwright_isomorphic/playwright_isomorphic.dart'
+    show urlMatchesEqual;
 import 'package:playwright_protocol/playwright_protocol.dart';
 import 'api_request.dart';
 import 'binding_source.dart';
@@ -209,8 +212,9 @@ abstract class BrowserContext {
   Future<void> route(Object urlPattern, void Function(Route) handler,
       {int? times});
 
-  /// Remove the context handler registered for [urlPattern].
-  Future<void> unroute(Object urlPattern);
+  /// Remove the context handlers registered for [urlPattern], or only
+  /// [handler] among them when given.
+  Future<void> unroute(Object urlPattern, [void Function(Route)? handler]);
 
   /// Remove every context handler, the HAR routers included.
   ///
@@ -590,27 +594,71 @@ class BrowserContextImpl implements BrowserContext {
   Future<void> route(Object urlPattern, void Function(Route) handler,
       {int? times}) {
     var handled = 0;
-    return _coreContext.route(urlPattern, (coreRoute) {
+    late final void Function(CoreRoute) wrapper;
+    wrapper = (coreRoute) {
       final route = RouteImpl(coreRoute);
       if (times != null && handled >= times) {
-        // Expired: behave as if the handler were not registered.
+        // Expired while this request was on its way: as if unregistered.
         route.fallback();
         return;
       }
-      handled++;
+      // client/network.ts#RouteHandler.willExpire: the last use unregisters
+      // the handler, once it is done, so its route still answers.
+      final expiring = times != null && ++handled >= times;
+      if (expiring) {
+        _routeWrappers.removeWhere((entry) => identical(entry.core, wrapper));
+      }
+      void update() {
+        if (expiring) {
+          _coreContext.unroute(urlPattern, handler: wrapper).ignore();
+        }
+      }
+
       final Object? result = (handler as dynamic)(route);
       if (result is Future) {
         late final Future<void> tracked;
         tracked = result.then<void>((_) {}).catchError((Object error) {
           if (!_ignoreHandlerErrors) throw error;
-        }).whenComplete(() => _inFlight.remove(tracked));
+        }).whenComplete(() {
+          _inFlight.remove(tracked);
+          update();
+        });
         _inFlight.add(tracked);
+      } else {
+        update();
       }
-    });
+    };
+    _routeWrappers.add((pattern: urlPattern, handler: handler, core: wrapper));
+    return _coreContext.route(urlPattern, wrapper);
   }
 
+  /// The core handler each `route` installed, so `unroute` can remove one
+  /// handler of a pattern.
+  final _routeWrappers = <({
+    Object pattern,
+    void Function(Route) handler,
+    void Function(CoreRoute) core
+  })>[];
+
   @override
-  Future<void> unroute(Object urlPattern) => _coreContext.unroute(urlPattern);
+  Future<void> unroute(Object urlPattern,
+      [void Function(Route)? handler]) async {
+    if (handler == null) {
+      _routeWrappers
+          .removeWhere((entry) => urlMatchesEqual(entry.pattern, urlPattern));
+      await _coreContext.unroute(urlPattern);
+      return;
+    }
+    final removed = _routeWrappers
+        .where((entry) =>
+            identical(entry.handler, handler) &&
+            urlMatchesEqual(entry.pattern, urlPattern))
+        .toList();
+    for (final entry in removed) {
+      _routeWrappers.remove(entry);
+      await _coreContext.unroute(urlPattern, handler: entry.core);
+    }
+  }
 
   @override
   Future<void> unrouteAll({String behavior = 'default'}) async {

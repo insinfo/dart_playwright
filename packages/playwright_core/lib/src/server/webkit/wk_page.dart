@@ -722,8 +722,9 @@ class WkPage extends EventEmitter
   }
 
   @override
-  Future<void> unroute(Object urlPattern, {bool fromContext = false}) async {
-    removeRouteEntry(urlPattern, fromContext: fromContext);
+  Future<void> unroute(Object urlPattern,
+      {bool fromContext = false, void Function(CoreRoute)? handler}) async {
+    removeRouteEntry(urlPattern, fromContext: fromContext, handler: handler);
     if (!hasRoutes) {
       await session.sendToTarget('Network.removeInterception', {
         'url': '.*',
@@ -737,10 +738,13 @@ class WkPage extends EventEmitter
 
   void _onRequestIntercepted(Map<String, dynamic> params) {
     final requestId = params['requestId'] as String;
-    final request = params['request'] as Map<String, dynamic>? ?? {};
-    final url = request['url'] as String? ?? '';
-
-    if (!hasHandlerFor(url)) {
+    // wkPage.ts#_onRequestIntercepted: the request is the one
+    // `requestWillBeSent` reported, which the page's events carry too.
+    // Redirects are not intercepted, and a request nobody routes goes on.
+    final request = networkManager.requestFor(requestId);
+    if (request == null ||
+        request.redirectedFrom != null ||
+        !hasHandlerFor(request.url)) {
       // Fire-and-forget: the page may be closing and the session already
       // gone; that must not surface as an unhandled async error.
       session.sendToTarget('Network.interceptContinue', {
@@ -749,33 +753,7 @@ class WkPage extends EventEmitter
       }).catchError((_) => <String, dynamic>{});
       return;
     }
-
-    dispatchRoute(WkRoute(
-      session,
-      requestId,
-      url,
-      method: request['method'] as String? ?? 'GET',
-      headers: _stringHeaders(request['headers']),
-      postData: _decodePostData(request['postData'] as String?),
-      resourceType: WkRequest(params).resourceType,
-      isNavigationRequest: params['type'] == 'Document',
-      frame: params['frameId'],
-    ));
-  }
-
-  /// WebKit reports intercepted request bodies base64-encoded.
-  String? _decodePostData(String? base64Body) {
-    if (base64Body == null) return null;
-    try {
-      return utf8.decode(base64Decode(base64Body));
-    } catch (_) {
-      return base64Body;
-    }
-  }
-
-  Map<String, String> _stringHeaders(dynamic headers) {
-    if (headers is! Map) return const <String, String>{};
-    return headers.map((key, value) => MapEntry('$key', '$value'));
+    dispatchRoute(WkRoute(session, requestId, request));
   }
 
   Future<void> close({bool runBeforeUnload = false}) async {

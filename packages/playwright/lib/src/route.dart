@@ -96,6 +96,20 @@ class RouteImpl implements Route {
     _request = RequestImpl(_coreRoute.request);
   }
 
+  /// Whether this handler already decided the route's fate: client
+  /// network.ts#_checkNotHandled. Each handler gets a [RouteImpl] of its own,
+  /// so a `fallback` here leaves the next handler free to act.
+  bool _handled = false;
+
+  void _checkNotHandled() {
+    if (_handled) throw PlaywrightException('Route is already handled!');
+  }
+
+  CoreRequestState? get _state {
+    final request = _coreRoute.request;
+    return request is CoreRequestState ? request as CoreRequestState : null;
+  }
+
   /// The engine of the page the request belongs to (`chromium`, `firefox`
   /// or `webkit`), or null when the route has no page.
   String? get engineName {
@@ -115,22 +129,34 @@ class RouteImpl implements Route {
     Map<String, String>? headers,
     String? postData,
     List<int>? postDataBytes,
-  }) {
+  }) async {
     assert(postData == null || postDataBytes == null,
         'pass postData or postDataBytes, not both');
+    _checkNotHandled();
+    // network.ts#Route.continue: the scheme cannot change.
+    if (url != null &&
+        Uri.tryParse(url)?.scheme != Uri.tryParse(_request.url())?.scheme) {
+      throw PlaywrightException(
+          'New URL must have same protocol as overridden URL');
+    }
     // What earlier handlers rewrote with `fallback` still applies, under
-    // whatever this call rewrites itself — upstream's `_fallbackOverrides`.
-    final request = _coreRoute.request;
-    final state =
-        request is CoreRequestState ? request as CoreRequestState : null;
-    return _coreRoute.continue_(
-      url: url ?? state?.overrideUrl,
-      method: method ?? state?.overrideMethod,
-      headers: headers ?? state?.overrideHeaders,
-      postData: postDataBytes ??
-          (postData == null ? null : utf8.encode(postData)) ??
-          state?.overridePostData,
+    // whatever this call rewrites itself (upstream's `_fallbackOverrides`),
+    // and the request reports the result.
+    final state = _state;
+    final bytes =
+        postDataBytes ?? (postData == null ? null : utf8.encode(postData));
+    state?.applyFallbackOverrides(
+        url: url, method: method, headers: headers, postData: bytes);
+    final finalHeaders = state?.overrideHeaders ?? headers;
+    await _coreRoute.continue_(
+      url: state?.overrideUrl ?? url,
+      method: state?.overrideMethod ?? method,
+      headers: finalHeaders == null
+          ? null
+          : applyHeadersOverrides(_coreRoute.request.headers, finalHeaders),
+      postData: state?.overridePostData ?? bytes,
     );
+    _handled = true;
   }
 
   @override
@@ -140,7 +166,9 @@ class RouteImpl implements Route {
     Map<String, String>? headers,
     String? postData,
     List<int>? postDataBytes,
-  }) {
+  }) async {
+    _checkNotHandled();
+    _handled = true;
     final request = _coreRoute.request;
     if (request is CoreRequestState) {
       (request as CoreRequestState).applyFallbackOverrides(
@@ -151,7 +179,7 @@ class RouteImpl implements Route {
             postDataBytes ?? (postData == null ? null : utf8.encode(postData)),
       );
     }
-    return _coreRoute.fallback();
+    await _coreRoute.fallback();
   }
 
   @override
@@ -223,6 +251,7 @@ class RouteImpl implements Route {
       Object? json,
       String? path,
       APIResponse? response}) async {
+    _checkNotHandled();
     var finalStatus = status;
     var baseHeaders = headers;
     List<int>? finalBytes = bodyBytes;
@@ -266,15 +295,44 @@ class RouteImpl implements Route {
         !finalHeaders.containsKey('content-length')) {
       finalHeaders['content-length'] = '${finalBytes.length}';
     }
-    return _coreRoute.fulfill(
-        status: finalStatus ?? 200,
+    _maybeAddCorsHeaders(finalHeaders);
+    final code = finalStatus ?? 200;
+    // network.ts#Route.fulfill: the browser does not keep the body of a
+    // response outside 200-399, so `response.body()` answers from here.
+    if (finalBytes != null && (code < 200 || code >= 400)) {
+      _state?.responseBodyOverride = finalBytes;
+    }
+    await _coreRoute.fulfill(
+        status: code,
         headers: finalHeaders.isEmpty && headers == null && response == null
             ? null
             : finalHeaders,
         bodyBytes: finalBytes);
+    _handled = true;
+  }
+
+  /// network.ts#Route._maybeAddCorsHeaders: a cross-origin request answered
+  /// by a route is allowed by default, as long as the route did not say
+  /// otherwise (https://github.com/microsoft/playwright/issues/12929).
+  void _maybeAddCorsHeaders(Map<String, String> headers) {
+    String? origin;
+    _coreRoute.request.headers.forEach((name, value) {
+      if (name.toLowerCase() == 'origin') origin = value;
+    });
+    if (origin == null) return;
+    final requestUrl = Uri.tryParse(_request.url());
+    if (requestUrl == null || !requestUrl.scheme.startsWith('http')) return;
+    if (requestUrl.origin == origin!.trim()) return;
+    if (headers.containsKey('access-control-allow-origin')) return;
+    headers['access-control-allow-origin'] = origin!;
+    headers['access-control-allow-credentials'] = 'true';
+    headers['vary'] = 'Origin';
   }
 
   @override
-  Future<void> abort([String errorCode = 'failed']) =>
-      _coreRoute.abort(errorCode);
+  Future<void> abort([String errorCode = 'failed']) async {
+    _checkNotHandled();
+    await _coreRoute.abort(errorCode);
+    _handled = true;
+  }
 }

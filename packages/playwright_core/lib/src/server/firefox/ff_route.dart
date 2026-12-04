@@ -1,4 +1,5 @@
 import 'dart:convert';
+
 import '../core_route.dart';
 import '../core_request.dart';
 
@@ -6,32 +7,15 @@ import '../core_request.dart';
 class FfRoute implements CoreRoute {
   final dynamic session;
   final String requestId;
-  final String url;
-  final String method;
-  final Map<String, String> headers;
-  late final CoreRequest _request;
+  final CoreRequest _request;
 
   /// Called when the handler declines the route with [fallback].
   @override
   void Function()? onFallback;
 
-  FfRoute(this.session, this.requestId, this.url,
-      {this.method = 'GET',
-      this.headers = const <String, String>{},
-      String? postData,
-      String resourceType = 'other',
-      bool isNavigationRequest = false,
-      dynamic frame}) {
-    _request = BasicCoreRequest(
-        url: url,
-        method: method,
-        headers: headers,
-        postData: postData,
-        postDataBuffer: postData == null ? null : utf8.encode(postData),
-        resourceType: resourceType,
-        isNavigationRequest: isNavigationRequest,
-        frame: frame);
-  }
+  /// [request] is the one the network manager reported for [requestId], so
+  /// the route and the page's network events share one request, as upstream.
+  FfRoute(this.session, this.requestId, this._request);
 
   @override
   CoreRequest get request => _request;
@@ -70,7 +54,7 @@ class FfRoute implements CoreRoute {
     await _sendMayFail('Network.fulfillInterceptedRequest', {
       'requestId': requestId,
       'status': status,
-      'statusText': 'OK',
+      'statusText': httpStatusText(status),
       'headers': (headers ?? {})
           .entries
           .map((e) => {'name': e.key, 'value': e.value})

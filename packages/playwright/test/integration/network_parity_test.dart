@@ -129,8 +129,16 @@ void main() {
           await page.close();
           final route = routes.single;
           await route.fulfill(body: 'tarde demais');
-          await route.continue_();
-          await route.abort();
+          // As upstream, a route answers once: the protocol error of the
+          // closed page is swallowed, the second answer is refused.
+          await expectLater(
+              route.continue_(),
+              throwsA(predicate(
+                  (e) => '$e'.contains('Route is already handled!'))));
+          await expectLater(
+              route.abort(),
+              throwsA(predicate(
+                  (e) => '$e'.contains('Route is already handled!'))));
         });
 
         test('Deve expor sizes e timing apos o fim da requisicao', () async {
@@ -212,7 +220,9 @@ void main() {
           // Registered first, so it runs last.
           await page.route('**/hello', (route) {
             order.add('first');
-            route.fulfill(body: '<html><body id="who">first</body></html>');
+            route.fulfill(
+                contentType: 'text/html',
+                body: '<html><body id="who">first</body></html>');
           });
           await page.route('**/hello', (route) {
             order.add('second');

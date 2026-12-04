@@ -35,7 +35,7 @@ class CrServiceWorker extends CoreWorker {
 
   CrServiceWorker(this.context, this.session, this.targetId, String url)
       : super(url) {
-    networkManager = CrNetworkManager(session);
+    networkManager = CrNetworkManager(session, isServiceWorker: true);
     for (final event in const [
       'request',
       'response',

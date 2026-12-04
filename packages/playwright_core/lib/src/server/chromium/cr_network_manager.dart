@@ -1,8 +1,11 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:playwright_protocol/playwright_protocol.dart';
 import '../core_browser.dart' show CoreHttpCredentials;
 import '../core_request.dart';
 import '../core_response.dart';
+import '../core_route.dart' show applyHeadersOverrides, httpStatusText;
+import 'cr_route.dart';
 
 /// Answers a `Fetch.authRequired`, port of `crNetworkManager._onAuthRequired`.
 ///
@@ -38,11 +41,29 @@ void continueWithAuth(dynamic session, Map<String, dynamic> params,
 }
 
 class CrRequest with CoreRequestState implements CoreRequest {
+  /// The `Network.requestWillBeSent` event.
   final Map<String, dynamic> params;
-  CrRequest(this.params);
+
+  /// The `Fetch.requestPaused` event, when the request was intercepted.
+  /// crNetworkManager.ts#InterceptableRequest reads the request from it then,
+  /// since it is what the route continues.
+  final Map<String, dynamic>? paused;
+
+  /// The headers a continued request's redirect goes out with: Chromium
+  /// forgets the overrides at a redirect, so they are applied again here.
+  final Map<String, String>? headersOverride;
+
+  /// The route of this request, while it is the one a handler may act on.
+  CrRoute? route;
+
+  final dynamic _frameId;
+
+  CrRequest(this.params, {this.paused, this.headersOverride, dynamic frameId})
+      : _frameId = frameId ?? params['frameId'];
 
   Map<String, dynamic> get _request =>
-      params['request'] as Map<String, dynamic>? ?? const {};
+      (paused?['request'] ?? params['request']) as Map<String, dynamic>? ??
+      const {};
 
   @override
   String get url => _request['url'] as String? ?? '';
@@ -52,19 +73,42 @@ class CrRequest with CoreRequestState implements CoreRequest {
 
   @override
   Map<String, String> get headers {
+    final override = headersOverride;
+    if (override != null) return override;
     final h = _request['headers'];
     if (h is! Map) return const <String, String>{};
     return h.map((key, value) => MapEntry('$key', '$value'));
   }
 
-  @override
-  String? get postData => _request['postData'] as String?;
+  /// crNetworkManager.ts: the body is the concatenation of the
+  /// `postDataEntries` bytes, which, unlike `postData`, survive binary
+  /// content and file uploads.
+  late final List<int>? _postDataBuffer = () {
+    final entries = _request['postDataEntries'];
+    if (entries is List) {
+      final bytes = <int>[];
+      var any = false;
+      for (final entry in entries) {
+        final chunk = entry is Map ? entry['bytes'] : null;
+        if (chunk is String) {
+          any = true;
+          bytes.addAll(base64Decode(chunk));
+        }
+      }
+      if (any) return bytes;
+    }
+    final data = _request['postData'] as String?;
+    return data == null ? null : utf8.encode(data);
+  }();
 
   @override
-  List<int>? get postDataBuffer {
-    final data = postData;
-    return data == null ? null : utf8.encode(data);
+  String? get postData {
+    final bytes = _postDataBuffer;
+    return bytes == null ? null : utf8.decode(bytes, allowMalformed: true);
   }
+
+  @override
+  List<int>? get postDataBuffer => _postDataBuffer;
 
   @override
   String get resourceType => normalizeResourceType(params['type'] as String?);
@@ -84,7 +128,7 @@ class CrRequest with CoreRequestState implements CoreRequest {
   }
 
   @override
-  dynamic get frame => params['frameId'];
+  dynamic get frame => _frameId;
 }
 
 class CrResponse with CoreResponseState implements CoreResponse {
@@ -134,27 +178,131 @@ class CrResponse with CoreResponseState implements CoreResponse {
 }
 
 /// Tracks network requests and responses in Chromium.
+///
+/// While the Fetch domain is on, a request is announced twice, by
+/// `Network.requestWillBeSent` and by `Fetch.requestPaused`, in either order;
+/// it is reported once both arrived, carrying the route its handlers act on.
+/// That is crNetworkManager.ts, and it is what makes the request a route
+/// sees the same one the page's network events report.
 class CrNetworkManager extends EventEmitter {
   final dynamic session;
+
+  /// A service worker's manager: its requests have no frame and are kept.
+  final bool isServiceWorker;
+
   final _requests = <String, CrRequest>{};
 
-  CrNetworkManager(this.session) {
+  /// Whether the Fetch domain pauses requests (routes or credentials).
+  bool protocolInterception = false;
+
+  /// Whether route handlers want the paused requests; with credentials
+  /// alone they are continued straight away.
+  bool userInterception = false;
+
+  final _workerFrames = Expando<String>('crWorkerFrame');
+
+  final _willBeSent =
+      <String, ({dynamic session, Map<String, dynamic> event})>{};
+  final _paused = <String, ({dynamic session, Map<String, dynamic> event})>{};
+
+  CrNetworkManager(this.session, {this.isServiceWorker = false}) {
     addSession(session);
   }
 
   /// Listens to [s] too: an out-of-process iframe reports its requests on its
   /// own session, as upstream's `crNetworkManager.addSession`. Request ids
   /// are unique across the browser, so one table serves every session.
-  void addSession(dynamic s) {
+  ///
+  /// [workerFrameId] marks a dedicated worker's session: its requests carry
+  /// no frame, and are the frame's that runs the worker.
+  void addSession(dynamic s, {String? workerFrameId}) {
+    if (workerFrameId != null) _workerFrames[s] = workerFrameId;
     s.on('Network.requestWillBeSent',
         (Map<String, dynamic> p) => _onRequestWillBeSent(s, p));
     s.on('Network.responseReceived',
         (Map<String, dynamic> p) => _onResponseReceived(s, p));
     s.on('Network.loadingFinished', _onLoadingFinished);
-    s.on('Network.loadingFailed', _onLoadingFailed);
+    s.on('Network.loadingFailed', (Map<String, dynamic> p) {
+      _onLoadingFailed(s, p);
+    });
   }
 
   void _onRequestWillBeSent(dynamic session, Map<String, dynamic> params) {
+    final request = params['request'];
+    final url = request is Map ? '${request['url']}' : '';
+    final requestId = params['requestId'] as String?;
+    if (protocolInterception && !url.startsWith('data:') && requestId != null) {
+      final paused = _paused.remove(requestId);
+      if (paused != null) {
+        _onRequest(session, params, paused.session, paused.event);
+      } else {
+        _willBeSent[requestId] = (session: session, event: params);
+      }
+      return;
+    }
+    _onRequest(session, params, null, null);
+  }
+
+  /// crNetworkManager.ts#_onRequestPaused, for the `Fetch.requestPaused`
+  /// events the page hears on its sessions.
+  void onRequestPaused(dynamic session, Map<String, dynamic> event) {
+    final request = event['request'] as Map? ?? const {};
+    final networkId = event['networkId'] as String?;
+    if (networkId == null) {
+      // Unknown to the inspector: no requestWillBeSent will come. Upstream
+      // continues it; here that is also a dedicated worker's request made
+      // before its session's Network domain was on (this port does not
+      // pause new targets, see CrPage), so it is reported from this event.
+      if ('${request['url']}'.startsWith('data:')) {
+        _sendMayFail(session, 'Fetch.continueRequest',
+            {'requestId': event['requestId']});
+        return;
+      }
+      _onRequest(session, _willBeSentFromPaused(event['requestId'], event),
+          session, event);
+      return;
+    }
+    if ('${request['url']}'.startsWith('data:')) return;
+    final willBeSent = _willBeSent.remove(networkId);
+    if (willBeSent != null) {
+      _onRequest(willBeSent.session, willBeSent.event, session, event);
+      return;
+    }
+    // The network stack restarted a request that was already continued:
+    // continue it the same way again (but never a redirect, which shares
+    // the id).
+    final already = _requests[networkId]?.route?.alreadyContinuedParams;
+    if (already != null && event['redirectedRequestId'] == null) {
+      _sendMayFail(session, 'Fetch.continueRequest',
+          {...already, 'requestId': event['requestId']});
+      return;
+    }
+    _paused[networkId] = (session: session, event: event);
+    // A dedicated worker runs before its session's Network domain is on
+    // (this port does not pause new targets, see CrPage), so its first
+    // requests may never get a requestWillBeSent. Rather than leave such a
+    // request paused for good, report it from the paused event.
+    Timer(const Duration(seconds: 1), () {
+      final stale = _paused[networkId];
+      if (stale == null || !identical(stale.event, event)) return;
+      _paused.remove(networkId);
+      _onRequest(
+          session, _willBeSentFromPaused(networkId, event), session, event);
+    });
+  }
+
+  /// The `Network.requestWillBeSent` a paused request would have had.
+  static Map<String, dynamic> _willBeSentFromPaused(
+          Object? requestId, Map<String, dynamic> paused) =>
+      {
+        'requestId': requestId,
+        'request': paused['request'],
+        'frameId': paused['frameId'],
+        'type': paused['resourceType'],
+      };
+
+  void _onRequest(dynamic session, Map<String, dynamic> params,
+      dynamic pausedSession, Map<String, dynamic>? paused) {
     // crNetworkManager.ts: data URLs fire no requests.
     final request = params['request'];
     if (request is Map && '${request['url']}'.startsWith('data:')) return;
@@ -178,15 +326,122 @@ class CrNetworkManager extends EventEmitter {
       }
     }
 
-    final req = CrRequest(params);
+    // The CORS preflight comes from the network stack. With routes on,
+    // upstream accepts it outright rather than let it reach the server.
+    final initiator = params['initiator'];
+    final pausedRequest = paused?['request'] as Map? ?? const {};
+    if (paused != null &&
+        pausedRequest['method'] == 'OPTIONS' &&
+        initiator is Map &&
+        initiator['type'] == 'preflight' &&
+        userInterception) {
+      final requestHeaders = pausedRequest['headers'] as Map? ?? const {};
+      _sendMayFail(pausedSession, 'Fetch.fulfillRequest', {
+        'requestId': paused['requestId'],
+        'responseCode': 204,
+        'responsePhrase': httpStatusText(204),
+        'responseHeaders': [
+          {
+            'name': 'Access-Control-Allow-Origin',
+            'value': '${requestHeaders['Origin'] ?? '*'}',
+          },
+          {
+            'name': 'Access-Control-Allow-Methods',
+            'value':
+                '${requestHeaders['Access-Control-Request-Method'] ?? 'GET, POST, OPTIONS, DELETE'}',
+          },
+          {'name': 'Access-Control-Allow-Credentials', 'value': 'true'},
+          if (requestHeaders['Access-Control-Request-Headers'] != null)
+            {
+              'name': 'Access-Control-Allow-Headers',
+              'value': '${requestHeaders['Access-Control-Request-Headers']}',
+            },
+        ],
+        'body': '',
+      });
+      return;
+    }
+
+    // A page's request without a frame (the preflight, without routes) is
+    // the network stack's own: upstream pretends it never happened.
+    // A worker's requests lack a frame on its own session; the paused event,
+    // heard on the page's, names it.
+    final frameId =
+        params['frameId'] ?? paused?['frameId'] ?? _workerFrames[session];
+    if (frameId == null && !isServiceWorker) {
+      if (paused != null) {
+        _sendMayFail(pausedSession, 'Fetch.continueRequest',
+            {'requestId': paused['requestId']});
+      }
+      return;
+    }
+
+    Map<String, String>? headersOverride;
+    var routed = false;
+    if (paused != null) {
+      if (previous != null || !userInterception) {
+        // Redirects are not intercepted. Chromium does not keep header
+        // overrides across a redirect, so they are applied again.
+        final continued = previous?.route?.alreadyContinuedHeaders;
+        if (continued != null) {
+          final original = (pausedRequest['headers'] as Map? ?? const {})
+              .map((key, value) => MapEntry('$key', '$value'));
+          headersOverride = applyHeadersOverrides(original, continued)
+            ..removeWhere((name, _) => name.toLowerCase() == 'cookie');
+        }
+        _sendMayFail(pausedSession, 'Fetch.continueRequest', {
+          'requestId': paused['requestId'],
+          if (headersOverride != null)
+            'headers': [
+              for (final entry in headersOverride.entries)
+                {'name': entry.key, 'value': entry.value},
+            ],
+        });
+      } else {
+        routed = true;
+      }
+    }
+
+    final req = CrRequest(params,
+        paused: routed ? paused : null,
+        headersOverride: headersOverride,
+        frameId: frameId);
     if (previous != null) req.linkRedirect(previous);
     if (requestId != null) _requests[requestId] = req;
+    CrRoute? route;
+    if (routed) {
+      route = CrRoute(pausedSession, paused!['requestId'] as String, req);
+      req.route = route;
+      // No extra info comes for an intercepted request: the paused headers
+      // are what goes out, so allHeaders() can answer inside the handler.
+      req.rawHeaders = (pausedRequest['headers'] as Map? ?? const {})
+          .map((key, value) => MapEntry('$key', '$value'));
+    }
     emit('request', req);
+    if (route != null) emit('route', route);
+  }
+
+  static void _sendMayFail(
+      dynamic session, String method, Map<String, dynamic> params) {
+    (session.send(method, params) as Future<dynamic>)
+        .catchError((Object _) => <String, dynamic>{});
   }
 
   void _onResponseReceived(dynamic session, Map<String, dynamic> params) {
     final requestId = params['requestId'] as String?;
-    final req = requestId != null ? _requests[requestId] : null;
+    var req = requestId != null ? _requests[requestId] : null;
+    // A frame request a service worker answered is never paused: report it
+    // now (crNetworkManager.ts#_onResponseReceived).
+    final response0 = params['response'] as Map? ?? const {};
+    if (req == null &&
+        requestId != null &&
+        response0['fromServiceWorker'] == true) {
+      final willBeSent = _willBeSent.remove(requestId);
+      if (willBeSent != null) {
+        _onRequest(willBeSent.session, willBeSent.event, null, null);
+        req = _requests[requestId];
+      }
+    }
     if (req == null) return;
     final res = CrResponse(session, params, req);
     final response = params['response'] as Map<String, dynamic>? ?? const {};
@@ -254,8 +509,15 @@ class CrNetworkManager extends EventEmitter {
     emit('requestFinished', req);
   }
 
-  void _onLoadingFailed(Map<String, dynamic> params) {
+  void _onLoadingFailed(dynamic session, Map<String, dynamic> params) {
     final requestId = params['requestId'] as String?;
+    // Failed before it could be paused: report it, then its failure.
+    if (requestId != null && !_requests.containsKey(requestId)) {
+      final willBeSent = _willBeSent.remove(requestId);
+      if (willBeSent != null) {
+        _onRequest(willBeSent.session, willBeSent.event, null, null);
+      }
+    }
     final req = requestId != null ? _requests.remove(requestId) : null;
     if (req == null) return;
     req.markFinished(params['errorText'] as String? ??

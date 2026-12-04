@@ -7,33 +7,22 @@ import '../core_request.dart';
 class CrRoute implements CoreRoute {
   final dynamic session;
   final String fetchRequestId;
-  final String url;
-  final String method;
-  final Map<String, String> headers;
-  late final CoreRequest _request;
+  final CoreRequest _request;
+
+  /// What `continue_` sent, which a restarted request is continued with
+  /// again and whose headers a redirect carries on
+  /// (crNetworkManager.ts#RouteImpl._alreadyContinuedParams).
+  Map<String, dynamic>? alreadyContinuedParams;
+  Map<String, String>? alreadyContinuedHeaders;
 
   /// Called when the handler declines the route with [fallback], so the page
   /// can hand it to the next matching handler.
   @override
   void Function()? onFallback;
 
-  CrRoute(this.session, this.fetchRequestId, this.url,
-      {this.method = 'GET',
-      this.headers = const <String, String>{},
-      String? postData,
-      String resourceType = 'other',
-      bool isNavigationRequest = false,
-      dynamic frame}) {
-    _request = BasicCoreRequest(
-        url: url,
-        method: method,
-        headers: headers,
-        postData: postData,
-        postDataBuffer: postData == null ? null : utf8.encode(postData),
-        resourceType: resourceType,
-        isNavigationRequest: isNavigationRequest,
-        frame: frame);
-  }
+  /// [request] is the network manager's, so the route and the page's network
+  /// events share one request, as upstream.
+  CrRoute(this.session, this.fetchRequestId, this._request);
 
   @override
   CoreRequest get request => _request;
@@ -52,20 +41,24 @@ class CrRoute implements CoreRoute {
     Map<String, String>? headers,
     List<int>? postData,
   }) async {
-    await _catchDisallowedErrors(() => session.send('Fetch.continueRequest', {
-          'requestId': fetchRequestId,
-          if (url != null) 'url': url,
-          if (method != null) 'method': method,
-          // CDP takes an array of {name, value}. `cookie` is stripped because
-          // Chromium rejects it here (upstream does the same, crNetworkManager
-          // .ts:727).
-          if (headers != null)
-            'headers': headers.entries
-                .where((e) => e.key.toLowerCase() != 'cookie')
-                .map((e) => {'name': e.key, 'value': e.value})
-                .toList(),
-          if (postData != null) 'postData': base64Encode(postData),
-        }));
+    // CDP takes an array of {name, value}. `cookie` is stripped because
+    // Chromium would let it override the cookie store (upstream does the
+    // same, crNetworkManager.ts#removeCookieHeader).
+    final params = <String, dynamic>{
+      'requestId': fetchRequestId,
+      if (url != null) 'url': url,
+      if (method != null) 'method': method,
+      if (headers != null)
+        'headers': headers.entries
+            .where((e) => e.key.toLowerCase() != 'cookie')
+            .map((e) => {'name': e.key, 'value': e.value})
+            .toList(),
+      if (postData != null) 'postData': base64Encode(postData),
+    };
+    alreadyContinuedParams = params;
+    alreadyContinuedHeaders = headers;
+    await _catchDisallowedErrors(
+        () => session.send('Fetch.continueRequest', params));
   }
 
   @override
@@ -76,11 +69,19 @@ class CrRoute implements CoreRoute {
     final params = <String, dynamic>{
       'requestId': fetchRequestId,
       'responseCode': status,
+      'responsePhrase': httpStatusText(status),
     };
     if (headers != null) {
-      params['responseHeaders'] = headers.entries
-          .map((e) => {'name': e.key, 'value': e.value})
-          .toList();
+      // crNetworkManager.ts#splitSetCookieHeader: several cookies travel as
+      // one newline-joined value, and CDP wants one header per cookie.
+      params['responseHeaders'] = [
+        for (final e in headers.entries)
+          if (e.key.toLowerCase() == 'set-cookie')
+            for (final value in e.value.split('\n'))
+              {'name': e.key, 'value': value}
+          else
+            {'name': e.key, 'value': e.value},
+      ];
     }
     if (bodyBytes != null) {
       params['body'] = base64Encode(bodyBytes);

@@ -55,20 +55,10 @@ class HarRouter {
     );
 
     if (response.action == 'redirect') {
-      final engine = route is RouteImpl ? route.engineName : null;
-      if (engine == 'chromium') {
-        // Upstream restarts the navigation at the final URL. Answering with
-        // a redirect to it gets the same document URL without abandoning the
-        // navigation the caller is waiting on; Chromium then asks for the
-        // final URL, which the HAR answers like any other request.
-        await route
-            .fulfill(status: 302, headers: {'location': response.redirectURL!});
-        return;
-      }
-      // Firefox lets the request that follows a fulfilled redirect skip
-      // interception, and WebKit does not follow one at all, so there the
-      // final document is served under the URL that was asked for: the
-      // content is the recorded one, the document URL is not.
+      // Upstream restarts the navigation at the final URL. The engines do not
+      // intercept the request that follows a redirect, so the final document
+      // is served under the URL that was asked for: the content is the
+      // recorded one, the document URL is not.
       response = await _backend.lookup(
         url: response.redirectURL!,
         method: 'GET',

@@ -1,5 +1,50 @@
 # Changelog
 
+## 0.2.2
+
+Network interception and the network events now behave as upstream's; the
+upstream specs `page-route`, `page-request-continue`/`-fallback`/`-fulfill`/
+`-intercept`, `page-network-request`/`-response`/`-sizes`/`-idle`,
+`page-event-request`/`-network`, `interception`, `network-post-data`,
+`page-set-extra-http-headers` and `page-wait-for-request`/`-response` are
+ported and run on the three engines.
+
+- The `Request` a route handler gets is the same one the page's network events
+  report, so `route.request()` has its frame, `isNavigationRequest()`,
+  `response()`, `redirectedTo()` and the overrides of `continue_`/`fallback`.
+  On Firefox its headers are no longer empty.
+- `Request.headers()` and `Response.headers()` lower-case the header names,
+  as upstream. Code that read `headers()['User-Agent']` must read
+  `headers()['user-agent']`.
+- `networkidle` works on Firefox and WebKit, and on all engines it is
+  upstream's: 500ms without requests in the frame and its subframes, not
+  counting an open `EventSource`.
+- `Page.route` and `BrowserContext.route` take `times`, and `unroute` takes
+  the handler to remove. Each handler is matched against the URL that the
+  handlers before it rewrote with `fallback(url:)`.
+- A route method called a second time throws `Route is already handled!`;
+  `continue_` refuses a URL with another scheme and keeps the headers a page
+  cannot set (`cookie`, `host`, `sec-*`...); `fulfill` allows a cross-origin
+  request by default (`access-control-allow-origin`), uses the standard
+  status text, and keeps the body of an error response for `body()`.
+- Chromium: redirects of a routed request are no longer routed again, and
+  keep the headers `continue_` set; the CORS preflight of a routed request is
+  answered by Playwright; the preflight is not reported as a request; binary
+  and multipart post data is read whole; dedicated workers' requests are
+  reported and can be routed.
+- WebKit: `fulfill` with a redirect status throws, and the default content
+  type is `text/plain`.
+- `Response.body()` waits for the response to finish, throws for a redirect,
+  and says when the page navigated away; `Request.response()` waits for the
+  response; `Response.ok()` is true for status 0; `Request.sizes()` throws for
+  a failed request; `postDataJSON()` reads form bodies and throws upstream's
+  message for invalid JSON.
+- `waitForRequest`/`waitForResponse` use the page's default timeout
+  (`Duration.zero` waits forever), throw `PlaywrightTimeoutException` with the
+  URL in the log, and accept an async predicate. `page.waitForEvent` of
+  `request`, `response`, `requestfinished` and `requestfailed` returns the
+  public objects.
+
 ## 0.2.1
 
 - `dart run playwright install-deps [browsers]` installs the system packages

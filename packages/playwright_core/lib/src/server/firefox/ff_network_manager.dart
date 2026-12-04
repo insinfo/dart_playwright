@@ -184,6 +184,10 @@ class FfNetworkManager extends EventEmitter {
     session.on('Network.requestFailed', _onRequestFailed);
   }
 
+  /// The live request Juggler reported under [requestId], which is the one a
+  /// route for it has to carry.
+  FfRequest? requestFor(String requestId) => _requests[requestId];
+
   void _onRequestWillBeSent(Map<String, dynamic> params) {
     final requestIdRaw = params['requestId'] as String?;
     if (params['cause'] == 'TYPE_WEBSOCKET' && requestIdRaw != null) {
@@ -193,6 +197,11 @@ class FfNetworkManager extends EventEmitter {
         url: params['url'] as String? ?? '',
         headers: _headersArray(params['headers']),
       ));
+      return;
+    }
+    // ffNetworkManager.ts: Juggler reports the CORS preflight, which the
+    // page never sees unless a route intercepted it.
+    if (params['method'] == 'OPTIONS' && params['isIntercepted'] != true) {
       return;
     }
     final req = FfRequest(params);

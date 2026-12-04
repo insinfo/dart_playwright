@@ -1,7 +1,7 @@
 # Roadmap
 
-Última atualização: 2026-12-03. Versões no pub.dev: `playwright` 0.2.1 e
-`playwright_test` 0.2.0; `playwright_core` 0.1.4; `playwright_protocol`,
+Última atualização: 2026-12-03. Versões no pub.dev: `playwright` 0.2.2 e
+`playwright_test` 0.2.0; `playwright_core` 0.1.5; `playwright_protocol`,
 `playwright_mcp` e `playwright_trace_viewer` 0.1.1; `playwright_isomorphic` e
 `playwright_trace_viewer_ui` 0.1.0.
 
@@ -18,6 +18,14 @@ O que saiu em 2026-12-03:
 - `playwright` 0.2.1 e `playwright_core` 0.1.4: o interceptador de alvo do
   clique (`setupHitTargetInterceptor`), `install-deps` e
   `install --with-deps` no Linux, e o WebKit do macOS 14 na r2251.
+- `playwright` 0.2.2 e `playwright_core` 0.1.5: os 16 specs de rede do
+  upstream portados (cerca de 900 casos nos três motores). A rota passa a
+  carregar o mesmo `Request` dos eventos de rede (o Chromium casa
+  `Fetch.requestPaused` com `Network.requestWillBeSent`, como o upstream), o
+  `networkidle` é o do upstream nos três motores (antes não existia no
+  Firefox nem no WebKit), `route(times:)`, `unroute(handler)` e as regras do
+  `Route` do upstream (`already handled`, headers proibidos, CORS no
+  `fulfill`, `statusText`).
 
 Este arquivo lista o que ficou em aberto e a ordem em que vale atacar. O
 detalhe da paridade com o upstream continua em
@@ -28,13 +36,19 @@ Regra de publicação: só publicar no pub.dev depois que o CI do GitHub
 
 ## Próximos passos
 
-1. **Portar os specs de `tests/page` que faltam**, em lotes, rede primeiro:
-   `page-route`, `page-request-continue`, `-fulfill`, `-fallback`,
-   `-intercept`, `page-event-network`, `page-event-request`,
-   `page-network-request`, `-response`, `-sizes`, `page-network-idle`,
-   `page-set-extra-http-headers`, `network-post-data`, `interception`.
-   Depois navegação e espera, e o restante. O bug do favicon da 0.1.2 estava
-   num spec não portado.
+1. **Portar os specs de `tests/page` que faltam.** Os de rede estão portados;
+   seguem navegação e espera (`frame-goto`, `page-history`,
+   `page-wait-for-navigation`/`-load-state`/`-url`,
+   `page-click-during-navigation`) e o restante. Os casos de rede que ainda
+   falham estão marcados `skip: 'BUG: ...'` nos arquivos portados; os
+   principais:
+   - cabeçalhos crus e repetidos (`Network.requestWillBeSentExtraInfo`/
+     `responseReceivedExtraInfo` no Chromium; `rawHeaders` como lista);
+   - `sizes()` (tamanho dos cabeçalhos; corpo no Chromium; redirect);
+   - `fromServiceWorker()` no Firefox e no WebKit;
+   - `route.fetch`: timeout, `postData` num GET, caixa dos cabeçalhos;
+   - `requestfailed` da navegação abortada chega depois do erro do `goto`
+     no Firefox e no WebKit; glob com host IDN.
 2. **Viewport padrão de 1280x720**, como o upstream (ver abaixo). Muda
    comportamento: vai numa versão que quebra, com nota no CHANGELOG.
 3. **Mundo utilitário** (ver abaixo).

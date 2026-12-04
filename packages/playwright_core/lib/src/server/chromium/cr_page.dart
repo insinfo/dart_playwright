@@ -10,7 +10,6 @@ import 'cr_input.dart';
 import 'cr_network_manager.dart';
 import 'cr_route.dart';
 import '../context_registry.dart';
-import '../core_request.dart';
 import '../core_route.dart';
 import '../page_navigation.dart';
 import '../core_page.dart';
@@ -60,6 +59,7 @@ class CrPage extends EventEmitter
         modifiers: () => keyboard.modifiers);
     touchscreen = Touchscreen(CrRawTouchscreen(session));
     forwardNetworkEvents(networkManager, this);
+    networkManager.on('route', (dynamic route) => _onRoute(route as CrRoute));
 
     session.on('closed', () => _onClosed());
     session.on('Page.javascriptDialogOpening', _onDialogOpening);
@@ -361,9 +361,17 @@ class CrPage extends EventEmitter
       emit('pageerror', pageErrorFromCdpExceptionDetails(details));
     });
 
+    // crPage.ts#_onAttachedToTarget: the worker's requests are the page's
+    // too, reported on the worker's own session and attributed to the frame
+    // that runs it (the main frame, as upstream).
+    networkManager.addSession(workerSession, workerFrameId: mainFrame.id);
+
     // Best effort: the worker may be gone before any of this lands.
     await workerSession
         .send('Runtime.enable')
+        .catchError((Object _) => <String, dynamic>{});
+    await workerSession
+        .send('Network.enable')
         .catchError((Object _) => <String, dynamic>{});
     await workerSession
         .send('Runtime.runIfWaitingForDebugger')
@@ -1049,8 +1057,9 @@ class CrPage extends EventEmitter
   }
 
   @override
-  Future<void> unroute(Object urlPattern, {bool fromContext = false}) async {
-    removeRouteEntry(urlPattern, fromContext: fromContext);
+  Future<void> unroute(Object urlPattern,
+      {bool fromContext = false, void Function(CoreRoute)? handler}) async {
+    removeRouteEntry(urlPattern, fromContext: fromContext, handler: handler);
     await updateRequestInterception();
   }
 
@@ -1074,7 +1083,9 @@ class CrPage extends EventEmitter
       _wireRequestInterception(session);
     }
     final wanted = hasRoutes || browserContext?.httpCredentials != null;
+    networkManager.userInterception = hasRoutes;
     if (wanted == _fetchEnabled) return;
+    networkManager.protocolInterception = wanted;
     _fetchEnabled = wanted;
     for (final s in [session, ..._oopifSessions.values]) {
       final sent = wanted
@@ -1089,36 +1100,17 @@ class CrPage extends EventEmitter
     }
   }
 
-  void _onRequestPaused(dynamic s, Map<String, dynamic> params) {
-    final fetchRequestId = params['requestId'] as String;
-    final request = params['request'] as Map<String, dynamic>;
-    final url = request['url'] as String;
+  void _onRequestPaused(dynamic s, Map<String, dynamic> params) =>
+      networkManager.onRequestPaused(s, params);
 
-    if (!hasHandlerFor(url)) {
-      // Fire-and-forget: the page may be closing and the session already
-      // gone; that must not surface as an unhandled async error.
-      (s.send('Fetch.continueRequest', {'requestId': fetchRequestId})
-              as Future<Map<String, dynamic>>)
-          .catchError((_) => <String, dynamic>{});
+  /// A request the network manager reported with a route: the handlers that
+  /// claim its URL get it; with none, it goes out untouched.
+  void _onRoute(CrRoute route) {
+    if (!hasHandlerFor(route.request.url)) {
+      route.continue_().catchError((Object _) {});
       return;
     }
-
-    dispatchRoute(CrRoute(
-      s,
-      fetchRequestId,
-      url,
-      method: request['method'] as String? ?? 'GET',
-      headers: _stringHeaders(request['headers']),
-      postData: request['postData'] as String?,
-      resourceType: normalizeResourceType(params['resourceType'] as String?),
-      isNavigationRequest: params['resourceType'] == 'Document',
-      frame: params['frameId'],
-    ));
-  }
-
-  Map<String, String> _stringHeaders(dynamic headers) {
-    if (headers is! Map) return const <String, String>{};
-    return headers.map((key, value) => MapEntry('$key', '$value'));
+    dispatchRoute(route);
   }
 
   @override

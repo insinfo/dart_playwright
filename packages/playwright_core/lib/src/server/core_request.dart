@@ -222,6 +222,11 @@ mixin CoreRequestState {
   Map<String, String>? overrideHeaders;
   List<int>? overridePostData;
 
+  /// The body `route.fulfill` gave for a response the browser will not keep
+  /// (no status, or one outside 200-399), which is what `response.body()`
+  /// answers with: upstream's `_responseBodyOverride`.
+  List<int>? responseBodyOverride;
+
   /// Whether a `fallback` rewrote anything.
   bool get hasFallbackOverrides =>
       overrideUrl != null ||

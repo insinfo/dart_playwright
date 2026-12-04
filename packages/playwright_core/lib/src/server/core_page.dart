@@ -291,8 +291,15 @@ abstract class CorePage extends EventEmitter {
   Future<void> route(Object urlPattern, void Function(CoreRoute) handler,
       {bool fromContext});
 
-  /// Remove a route handler; disables interception when none remain.
-  Future<void> unroute(Object urlPattern, {bool fromContext});
+  /// Drops route handlers like [unroute], but leaves the engine's
+  /// interception as it is until the next [unroute] or [route].
+  void removeRouteEntry(Object? pattern,
+      {bool fromContext = false, void Function(CoreRoute)? handler});
+
+  /// Remove the route handlers of [urlPattern], or only [handler] among
+  /// them when given; disables interception when none remain.
+  Future<void> unroute(Object urlPattern,
+      {bool fromContext, void Function(CoreRoute)? handler});
 
   /// Click [selector] using trusted protocol-level input events.
   ///
@@ -717,18 +724,6 @@ mixin CorePageOwnership {
   /// case-insensitively; the later spelling wins.
   Map<String, String> mergedExtraHTTPHeaders() =>
       mergeHeaders([browserContext?.extraHTTPHeaders, pageExtraHTTPHeaders]);
-}
-
-/// Merges header maps, later ones winning; names compare case-insensitively.
-Map<String, String> mergeHeaders(Iterable<Map<String, String>?> sources) {
-  final merged = <String, MapEntry<String, String>>{};
-  for (final source in sources) {
-    if (source == null) continue;
-    for (final entry in source.entries) {
-      merged[entry.key.toLowerCase()] = entry;
-    }
-  }
-  return {for (final entry in merged.values) entry.key: entry.value};
 }
 
 /// Dialog dispatch shared by the engine pages.
@@ -1156,9 +1151,11 @@ mixin CorePageRoutes on CorePageOwnership {
         .add((pattern: pattern, handler: handler, fromContext: fromContext));
   }
 
-  void removeRouteEntry(Object? pattern, {bool fromContext = false}) {
+  void removeRouteEntry(Object? pattern,
+      {bool fromContext = false, void Function(CoreRoute)? handler}) {
     routeEntries.removeWhere((entry) =>
         entry.fromContext == fromContext &&
+        (handler == null || identical(entry.handler, handler)) &&
         urlMatchesEqual(entry.pattern, pattern));
   }
 
@@ -1190,38 +1187,47 @@ mixin CorePageRoutes on CorePageOwnership {
       state.page ??= this as CorePage;
       state.resolveFrame();
     }
-    final matching = routeEntries
-        .where((entry) => matchesPattern(entry.pattern, route.request.url,
-            baseURL: routeBaseURL))
-        .toList();
-    final handlers = [
-      ...matching.where((entry) => !entry.fromContext).toList().reversed,
-      ...matching.where((entry) => entry.fromContext).toList().reversed,
-    ].map((entry) => entry.handler).toList();
+    final state =
+        routed is CoreRequestState ? routed as CoreRequestState : null;
+    // client/page.ts#_onRoute: the order is fixed when the request arrives,
+    // but each handler is matched when its turn comes, against the URL the
+    // handlers before it may have rewritten with `fallback`, and only if it
+    // is still registered (a `times` handler that expired, an `unroute`).
+    final ordered = [
+      ...routeEntries.where((entry) => !entry.fromContext).toList().reversed,
+      ...routeEntries.where((entry) => entry.fromContext).toList().reversed,
+    ];
 
     var index = 0;
     void runNext() {
-      if (index >= handlers.length) {
-        route.onFallback = null;
-        // Nobody claimed it, so it goes out — with whatever the handlers that
-        // fell back rewrote. Fire-and-forget: the page may be closing and the
-        // session already gone, which must not surface as an unhandled error.
-        final request = route.request;
-        final overrides =
-            request is CoreRequestState ? request as CoreRequestState : null;
-        route
-            .continue_(
-              url: overrides?.overrideUrl,
-              method: overrides?.overrideMethod,
-              headers: overrides?.overrideHeaders,
-              postData: overrides?.overridePostData,
-            )
-            .catchError((Object _) {});
+      while (index < ordered.length) {
+        final entry = ordered[index++];
+        if (!routeEntries.any((e) => identical(e.handler, entry.handler))) {
+          continue;
+        }
+        final url = state?.overrideUrl ?? routed.url;
+        if (!matchesPattern(entry.pattern, url, baseURL: routeBaseURL)) {
+          continue;
+        }
+        route.onFallback = runNext;
+        entry.handler(route);
         return;
       }
-      final handler = handlers[index++];
-      route.onFallback = runNext;
-      handler(route);
+      route.onFallback = null;
+      // Nobody claimed it, so it goes out - with whatever the handlers that
+      // fell back rewrote. Fire-and-forget: the page may be closing and the
+      // session already gone, which must not surface as an unhandled error.
+      final overrideHeaders = state?.overrideHeaders;
+      route
+          .continue_(
+            url: state?.overrideUrl,
+            method: state?.overrideMethod,
+            headers: overrideHeaders == null
+                ? null
+                : applyHeadersOverrides(routed.headers, overrideHeaders),
+            postData: state?.overridePostData,
+          )
+          .catchError((Object _) {});
     }
 
     runNext();
