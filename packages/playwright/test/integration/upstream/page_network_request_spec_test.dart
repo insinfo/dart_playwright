@@ -491,12 +491,18 @@ void main() {
     test('should report raw headers', () async {
       // O `req.rawHeaders` do Node: o servidor de socket deste arquivo, que
       // serve a pagina e o /headers na mesma origem.
+      // O runner do upstream cria os contextos com `locale: 'en-US'`: so com
+      // ele o WebKit do Windows reporta o Accept-Language nos cabecalhos do
+      // pedido (e duplicado, dai o ajuste abaixo).
+      final context = await t.browser.newContext(locale: 'en-US');
+      addTearDown(() => context.close().catchError((Object _) {}));
+      final page = await context.newPage();
       final rawServer = await _RawHeadersServer.start();
       addTearDown(rawServer.close);
-      await page().goto('${rawServer.PREFIX}/empty.html');
+      await page.goto('${rawServer.PREFIX}/empty.html');
       final results = await Future.wait([
-        page().waitForRequest(url: '**/*'),
-        page().evaluate('''() => fetch('/headers', {
+        page.waitForRequest(url: '**/*'),
+        page.evaluate('''() => fetch('/headers', {
           headers: [
             ['header-a', 'value-a'],
             ['header-b', 'value-b'],

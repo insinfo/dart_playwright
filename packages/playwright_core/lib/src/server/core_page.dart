@@ -637,13 +637,16 @@ mixin CorePageEmulation {
 
   /// The page's media overrides merged over the context's options.
   CoreEmulatedMedia get emulatedMedia {
+    // page.ts#emulatedMedia: what the page did not override comes from the
+    // context, and what neither set is pinned to upstream's defaults.
     final options = browserContext?.options;
     return (
       media: _media ?? 'no-override',
-      colorScheme: _colorScheme ?? options?.colorScheme ?? 'no-override',
-      reducedMotion: _reducedMotion ?? options?.reducedMotion ?? 'no-override',
-      forcedColors: _forcedColors ?? options?.forcedColors ?? 'no-override',
-      contrast: _contrast ?? 'no-override',
+      colorScheme: _colorScheme ?? options?.colorScheme ?? 'light',
+      reducedMotion:
+          _reducedMotion ?? options?.reducedMotion ?? 'no-preference',
+      forcedColors: _forcedColors ?? options?.forcedColors ?? 'none',
+      contrast: _contrast ?? 'no-preference',
     );
   }
 
@@ -969,8 +972,19 @@ mixin CorePageScreenshot {
     ''');
     // screenshotter.ts: the fonts of the frame that owns the capture,
     // bounded by the call's own timeout (the caller's), not by one of ours.
+    // Upstream waits with `nonStallingEvaluateInExistingContext`: a document
+    // that navigates away ends the wait instead of holding it. Awaiting
+    // `document.fonts.ready` here could hang on the old document, so the
+    // status is polled, each look bounded, and a page that does not answer
+    // (it is navigating) counts as done.
     options.log?.call('waiting for fonts to load...');
-    await evaluate('() => document.fonts.ready').catchError((Object _) => null);
+    while (true) {
+      final status = await evaluate('() => document.fonts.status')
+          .timeout(const Duration(seconds: 1), onTimeout: () => null)
+          .catchError((Object _) => null);
+      if (status != 'loading') break;
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
     options.log?.call('fonts loaded');
   }
 

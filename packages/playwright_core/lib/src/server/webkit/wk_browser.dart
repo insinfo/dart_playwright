@@ -470,25 +470,22 @@ class WkBrowserContext extends EventEmitter
         throw PlaywrightException('Invalid timezone ID: ${options.timezoneId}');
       }
     }
-    if (options.colorScheme != null) {
-      await session.sendToTarget('Page.overrideUserPreference', {
-        'name': 'PrefersColorScheme',
-        // WebKit spells the values with a capital.
-        if (options.colorScheme != 'no-preference')
-          'value': options.colorScheme == 'dark' ? 'Dark' : 'Light',
-      });
-    }
-    if (options.reducedMotion != null) {
-      await session.sendToTarget('Page.overrideUserPreference', {
-        'name': 'PrefersReducedMotion',
-        'value': options.reducedMotion == 'reduce' ? 'Reduce' : 'NoPreference',
-      });
-    }
-    if (options.forcedColors != null) {
-      await session.sendToTarget('Page.setForcedColors', {
-        'forcedColors': options.forcedColors == 'active' ? 'Active' : 'None',
-      });
-    }
+    // page.ts#emulatedMedia: with nothing asked for, upstream still pins the
+    // defaults (light, no-preference, none) instead of the OS preference.
+    final colorScheme = options.colorScheme ?? 'light';
+    await session.sendToTarget('Page.overrideUserPreference', {
+      'name': 'PrefersColorScheme',
+      // WebKit spells the values with a capital.
+      if (colorScheme != 'no-preference')
+        'value': colorScheme == 'dark' ? 'Dark' : 'Light',
+    });
+    await session.sendToTarget('Page.overrideUserPreference', {
+      'name': 'PrefersReducedMotion',
+      'value': options.reducedMotion == 'reduce' ? 'Reduce' : 'NoPreference',
+    });
+    await session.sendToTarget('Page.setForcedColors', {
+      'forcedColors': options.forcedColors == 'active' ? 'Active' : 'None',
+    });
     await session.sendToTarget(
         'Page.setTouchEmulationEnabled', {'enabled': options.hasTouch});
     if (offline) {

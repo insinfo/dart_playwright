@@ -492,6 +492,7 @@ class CrPage extends EventEmitter
       {String? targetId,
       int browserMajorVersion = 0,
       CoreBrowserContext? browserContext,
+      Future<void> Function(CDPSession session)? beforeResume,
       void Function(CrPage page)? onCreated}) async {
     final page = CrPage._(session, targetId, browserMajorVersion);
     onCreated?.call(page);
@@ -499,11 +500,14 @@ class CrPage extends EventEmitter
     // requests of a page not yet reported go to the context
     // (forwardNetworkEvents), a popup's navigation among them.
     page.browserContext = browserContext;
-    await page._initialize();
+    await page._initialize(beforeResume);
     return page;
   }
 
-  Future<void> _initialize() async {
+  /// [beforeResume] sends the context's options to the page in the same
+  /// batch, before `Runtime.runIfWaitingForDebugger`, as crPage.ts does.
+  Future<void> _initialize(
+      [Future<void> Function(CDPSession session)? beforeResume]) async {
     // Enable essential domains. The frame tree is asked for before the
     // lifecycle events are enabled, as crPage.ts does: enabling them replays
     // the current document's (`load` of a page that already loaded), which
@@ -549,6 +553,7 @@ class CrPage extends EventEmitter
       // has not been resumed, the opener's renderer stays blocked inside the
       // `window.open` call, so the evaluate or the click that opened the
       // popup never returns.
+      if (beforeResume != null) beforeResume(session as CDPSession),
       session.send('Runtime.runIfWaitingForDebugger') as Future<dynamic>,
     ]);
   }

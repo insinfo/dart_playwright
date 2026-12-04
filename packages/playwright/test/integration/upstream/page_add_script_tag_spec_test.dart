@@ -39,11 +39,12 @@ void main() {
     late Directory assetsDir;
 
     /// O `asset()` do upstream: o caminho de um arquivo em `assets/`.
-    String asset(String name) => '${assetsDir.path}/$name';
+    String asset(String name) =>
+        '${assetsDir.path}${Platform.pathSeparator}$name';
 
     setUpAll(() async {
       final tmp = await Directory.systemTemp.createTemp('pw_script_tag');
-      assetsDir = Directory('${tmp.path}/assets');
+      assetsDir = Directory('${tmp.path}${Platform.pathSeparator}assets');
       File(asset('injectedfile.js'))
         ..createSync(recursive: true)
         ..writeAsStringSync(_injectedFile);

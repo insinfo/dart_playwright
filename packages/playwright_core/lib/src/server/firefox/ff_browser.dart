@@ -305,24 +305,20 @@ class FfBrowser extends EventEmitter implements CoreBrowser {
         'timezoneId': options.timezoneId,
       });
     }
-    if (options.colorScheme != null) {
-      await session.send('Browser.setColorScheme', {
-        ...ctx,
-        'colorScheme': options.colorScheme,
-      });
-    }
-    if (options.reducedMotion != null) {
-      await session.send('Browser.setReducedMotion', {
-        ...ctx,
-        'reducedMotion': options.reducedMotion,
-      });
-    }
-    if (options.forcedColors != null) {
-      await session.send('Browser.setForcedColors', {
-        ...ctx,
-        'forcedColors': options.forcedColors,
-      });
-    }
+    // page.ts#emulatedMedia: with nothing asked for, upstream still pins the
+    // defaults (light, no-preference, none) instead of the OS preference.
+    await session.send('Browser.setColorScheme', {
+      ...ctx,
+      'colorScheme': options.colorScheme ?? 'light',
+    });
+    await session.send('Browser.setReducedMotion', {
+      ...ctx,
+      'reducedMotion': options.reducedMotion ?? 'no-preference',
+    });
+    await session.send('Browser.setForcedColors', {
+      ...ctx,
+      'forcedColors': options.forcedColors ?? 'none',
+    });
     if (options.hasTouch) {
       await session.send('Browser.setTouchOverride', {
         ...ctx,

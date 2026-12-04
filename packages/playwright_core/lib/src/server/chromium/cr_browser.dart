@@ -173,8 +173,8 @@ class CrBrowser extends EventEmitter implements CoreBrowser {
           targetId: targetId,
           browserMajorVersion: majorVersion,
           browserContext: context,
+          beforeResume: context.applyContextOptions,
           onCreated: (page) => created = page);
-      await context.applyContextOptions(session);
       // The page must carry the context's init scripts and bindings before
       // anyone can navigate it.
       await context.initializePage(page);
@@ -640,100 +640,90 @@ class CrBrowserContext extends EventEmitter
   ///
   /// Chromium has no context-wide viewport or user agent, so both are set per
   /// page - including pages the context did not create, such as popups.
-  Future<void> applyContextOptions(CDPSession session) async {
-    if (options.ignoreHTTPSErrors) {
-      // Per page in Chromium, as upstream's FrameSession does it.
-      await session
-          .send('Security.setIgnoreCertificateErrors', {'ignore': true});
-    }
+  Future<void> applyContextOptions(CDPSession session) {
+    // Every command goes out right away, in this order, without waiting for
+    // the one before: the page may still be paused (crPage.ts sends these in
+    // the batch that ends with `Runtime.runIfWaitingForDebugger`), and once it
+    // runs it may be held by a dialog (`window.open('').alert(...)`), which
+    // would leave a command sent afterwards unanswered.
     final viewport = options.viewport;
-    if (viewport != null) {
-      final landscape = viewport.width > viewport.height;
-      await session.send('Emulation.setDeviceMetricsOverride', {
-        'width': viewport.width,
-        'height': viewport.height,
-        'screenWidth': viewport.width,
-        'screenHeight': viewport.height,
-        'deviceScaleFactor': options.deviceScaleFactor ?? 1,
-        'mobile': options.isMobile,
-        'screenOrientation': options.isMobile
-            ? (landscape
-                ? {'angle': 90, 'type': 'landscapePrimary'}
-                : {'angle': 0, 'type': 'portraitPrimary'})
-            : {'angle': 0, 'type': 'landscapePrimary'},
-      });
-    }
-    // The user agent and the Accept-Language header travel together in
-    // Chromium: there is no separate locale header here.
-    if (options.userAgent != null || options.locale != null) {
-      await session.send('Emulation.setUserAgentOverride', {
-        'userAgent': options.userAgent ?? '',
-        if (options.locale != null) 'acceptLanguage': options.locale,
-      });
-    }
-    if (options.locale != null) {
-      try {
-        await session
-            .send('Emulation.setLocaleOverride', {'locale': options.locale});
-      } catch (error) {
-        // Pages sharing a renderer share the locale override; a second one is
-        // refused and can be ignored.
-        if (!'$error'
-            .contains('Another locale override is already in effect')) {
-          rethrow;
-        }
-      }
-    }
-    if (options.timezoneId != null) {
-      try {
-        await session.send('Emulation.setTimezoneOverride',
-            {'timezoneId': options.timezoneId});
-      } catch (error) {
-        if ('$error'.contains('Timezone override is already in effect')) {
-          // Same story as the locale.
-        } else if ('$error'.contains('Invalid timezone')) {
-          throw PlaywrightException(
-              'Invalid timezone ID: ${options.timezoneId}');
-        } else {
-          rethrow;
-        }
-      }
-    }
-    if (options.colorScheme != null ||
-        options.reducedMotion != null ||
-        options.forcedColors != null) {
+    final headers = extraHTTPHeaders;
+    return Future.wait<void>([
+      if (options.ignoreHTTPSErrors)
+        // Per page in Chromium, as upstream's FrameSession does it.
+        session.send('Security.setIgnoreCertificateErrors', {'ignore': true}),
+      if (viewport != null)
+        session.send('Emulation.setDeviceMetricsOverride', {
+          'width': viewport.width,
+          'height': viewport.height,
+          'screenWidth': viewport.width,
+          'screenHeight': viewport.height,
+          'deviceScaleFactor': options.deviceScaleFactor ?? 1,
+          'mobile': options.isMobile,
+          'screenOrientation': options.isMobile
+              ? (viewport.width > viewport.height
+                  ? {'angle': 90, 'type': 'landscapePrimary'}
+                  : {'angle': 0, 'type': 'portraitPrimary'})
+              : {'angle': 0, 'type': 'landscapePrimary'},
+        }),
+      // The user agent and the Accept-Language header travel together in
+      // Chromium: there is no separate locale header here.
+      if (options.userAgent != null || options.locale != null)
+        session.send('Emulation.setUserAgentOverride', {
+          'userAgent': options.userAgent ?? '',
+          if (options.locale != null) 'acceptLanguage': options.locale,
+        }),
+      if (options.locale != null)
+        session.send('Emulation.setLocaleOverride',
+            {'locale': options.locale}).catchError((Object error) {
+          // Pages sharing a renderer share the locale override; a second one
+          // is refused and can be ignored.
+          if (!'$error'
+              .contains('Another locale override is already in effect')) {
+            throw error;
+          }
+          return <String, dynamic>{};
+        }),
+      if (options.timezoneId != null)
+        session.send('Emulation.setTimezoneOverride',
+            {'timezoneId': options.timezoneId}).catchError((Object error) {
+          if ('$error'.contains('Timezone override is already in effect')) {
+            // Same story as the locale.
+            return <String, dynamic>{};
+          }
+          if ('$error'.contains('Invalid timezone')) {
+            throw PlaywrightException(
+                'Invalid timezone ID: ${options.timezoneId}');
+          }
+          throw error;
+        }),
+      // page.ts#emulatedMedia: with nothing asked for, upstream still pins the
+      // defaults (light, no-preference, none) instead of the OS preference.
       // One command carries all the media features in Chromium.
-      await session.send('Emulation.setEmulatedMedia', {
+      session.send('Emulation.setEmulatedMedia', {
         'media': '',
         'features': [
           {
             'name': 'prefers-color-scheme',
-            'value': options.colorScheme ?? '',
+            'value': options.colorScheme ?? 'light',
           },
           {
             'name': 'prefers-reduced-motion',
-            'value': options.reducedMotion ?? '',
+            'value': options.reducedMotion ?? 'no-preference',
           },
-          {'name': 'forced-colors', 'value': options.forcedColors ?? ''},
+          {'name': 'forced-colors', 'value': options.forcedColors ?? 'none'},
         ],
-      });
-    }
-    if (options.hasTouch) {
-      await session
-          .send('Emulation.setTouchEmulationEnabled', {'enabled': true});
-    }
-    if (offline) {
-      await session.send(
-          'Network.emulateNetworkConditions', networkConditions(true));
-    }
-    final headers = extraHTTPHeaders;
-    if (headers.isNotEmpty) {
-      await session.send('Network.setExtraHTTPHeaders', {'headers': headers});
-    }
-    if (geolocation != null) {
-      await session.send(
-          'Emulation.setGeolocationOverride', geolocationOverride());
-    }
+      }),
+      if (options.hasTouch)
+        session.send('Emulation.setTouchEmulationEnabled', {'enabled': true}),
+      if (offline)
+        session.send(
+            'Network.emulateNetworkConditions', networkConditions(true)),
+      if (headers.isNotEmpty)
+        session.send('Network.setExtraHTTPHeaders', {'headers': headers}),
+      if (geolocation != null)
+        session.send('Emulation.setGeolocationOverride', geolocationOverride()),
+    ]).then<void>((_) {});
   }
 
   /// Grants [permissions] for [origin] (or every origin when it is `*`).

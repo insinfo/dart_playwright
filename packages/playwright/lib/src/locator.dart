@@ -2140,20 +2140,36 @@ class LocatorImpl extends Locator {
           logToCall('  waiting for element to be stable');
           final resolved = await _resolveFrames(strict);
           final parts = resolved.parts;
-          // The stable check compares the box with the previous animation
-          // frame's, so it is asked again until it can answer.
-          while (true) {
-            final result = await resolved.frame.evaluateInjected('''
-              () => window.__pwDart.run(${jsonEncode(parts)}, $strict,
-                  ['stable'], (el) => null)
-            ''');
-            try {
-              _unwrap(result, parts);
-              break;
-            } on _NotResolved catch (error) {
-              if ('${error.reason}' != 'element is not stable') rethrow;
-            }
-            await Future<void>.delayed(const Duration(milliseconds: 16));
+          // Resolution and its errors (not found, strict) come from `run`.
+          _unwrap(await resolved.frame.evaluateInjected('''
+                () => window.__pwDart.run(${jsonEncode(parts)}, $strict, [],
+                    (el) => null)
+              '''), parts);
+          // injectedScript.ts#_checkElementIsStable: the box is the same on two
+          // consecutive animation frames. Comparing looks taken at arbitrary
+          // moments could match an element animated back and forth.
+          final stable = await resolved.frame.evaluateInjected('''
+            () => new Promise(resolve => {
+              const el = window.__pwDart.query(${jsonEncode(parts)}, $strict);
+              if (!el || !el.isConnected)
+                return resolve('detached');
+              let last = null;
+              const step = () => {
+                if (!el.isConnected)
+                  return resolve('detached');
+                const b = el.getBoundingClientRect();
+                const rect = [b.left, b.top, b.width, b.height].join();
+                if (rect === last)
+                  return resolve('stable');
+                last = rect;
+                requestAnimationFrame(step);
+              };
+              requestAnimationFrame(step);
+            })
+          ''');
+          if (stable == 'detached') {
+            if (_isHandleOnly) throw ElementNotAttachedError();
+            throw _NotResolved('element is not attached to the DOM');
           }
           final handle = await resolved.frame
               .evaluateHandleInjected('() => ${_resolverJs(parts, strict)}');

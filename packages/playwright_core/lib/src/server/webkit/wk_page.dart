@@ -760,6 +760,8 @@ class WkPage extends EventEmitter
     // re-encode it. The re-encoding is always lossless (upstream goes lossy
     // below quality 100).
     final recodePngToWebp = options.type == 'webp' && Platform.isMacOS;
+    _validateScreenshotDimension(rect.width, options.scale == 'css');
+    _validateScreenshotDimension(rect.height, options.scale == 'css');
     final result = await session.sendToTarget('Page.snapshotRect', {
       'x': rect.x,
       'y': rect.y,
@@ -774,6 +776,20 @@ class WkPage extends EventEmitter
     final dataUrl = result['dataURL'] as String;
     final bytes = base64Decode(dataUrl.substring(dataUrl.indexOf(',') + 1));
     return recodePngToWebp ? pngToLosslessWebp(bytes) : bytes;
+  }
+
+  /// wkPage.ts#validateScreenshotDimension: the Cairo based ports (Linux and
+  /// Windows) cannot draw a surface larger than 32767 pixels on a side
+  /// (microsoft/playwright#16727); macOS has no such limit.
+  void _validateScreenshotDimension(double side, bool omitDeviceScaleFactor) {
+    if (Platform.isMacOS) return;
+    final scale = browserContext?.options.deviceScaleFactor;
+    if (!omitDeviceScaleFactor && scale != null)
+      side = (side * scale).ceilToDouble();
+    if (side > 32767) {
+      throw PlaywrightException(
+          'Cannot take screenshot larger than 32767 pixels on any dimension');
+    }
   }
 
   @override
