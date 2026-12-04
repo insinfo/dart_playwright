@@ -34,7 +34,13 @@
 - `CoreRequest`/`CoreResponse` keep the headers as a list (`CoreHeader`) and
   report raw headers and sizes asynchronously, as upstream's `RawHeaders` and
   `_sizes`; the HAR tracer reads them.
-- Screenshots: upstream's `validate()` messages, the call log of the font
+- Every context pins upstream's media defaults (light, no-preference,
+  none); Chromium sends the context's options in the batch that resumes a new
+  page, so a popup held by a dialog is still set up.
+- WebKit off macOS refuses a screenshot larger than 32767 pixels on a side,
+  as upstream's `validateScreenshotDimension`.
+- Screenshots: the font wait cannot hang on a navigating document;
+  upstream's `validate()` messages, the call log of the font
   wait, metrics read across navigations and returned as a string (Firefox
   with `window.Array` deleted).
 

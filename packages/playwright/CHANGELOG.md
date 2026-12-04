@@ -38,6 +38,9 @@ port bugs they found are fixed.
 - `Page.screenshot` takes `timeout` and reports the font wait in its call
   log; `type` defaults from the path's extension (`.jpg`, `.webp`) and
   upstream's validation messages are used.
+- Media emulation defaults to upstream's values when nothing is asked for:
+  `prefers-color-scheme: light`, `prefers-reduced-motion: no-preference`
+  and `forced-colors: none`, instead of the operating system's preference.
 - `emulateMedia` validates its values; `page.title()` during a navigation
   answers instead of failing; `waitForEvent('dialog')` works on the context;
   `waitForFileChooser` follows the default timeout and gives every watcher the
