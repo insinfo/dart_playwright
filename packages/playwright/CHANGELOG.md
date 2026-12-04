@@ -28,6 +28,9 @@ port bugs they found are fixed.
   element to be stable and laid out, fails for a detached element and scrolls
   `display: contents` elements; `Locator.scrollIntoViewIfNeeded` does the
   same.
+- Actions wait for the element to keep the same box over two consecutive
+  animation frames, as upstream's stable check, instead of comparing two
+  polls: a slow machine no longer lets a moving element pass as stable.
 - Clicking a `display: contents` element works; on Firefox the click scrolls
   once, to a whole pixel; retries after a hit-target miss wait upstream's
   backoff and log `retrying click action` / `waiting 500ms`.
