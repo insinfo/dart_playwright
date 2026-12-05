@@ -8,10 +8,22 @@ import 'package:playwright_core/src/accessibility.dart';
 import 'package:playwright_core/src/server/core_js_handle.dart';
 import 'package:playwright_core/src/server/core_element_handle.dart';
 import 'package:playwright_core/src/server/core_page.dart';
+import 'package:playwright_core/src/server/evaluation_serializer.dart'
+    show
+        argumentExpression,
+        kEvaluationSerializerSource,
+        parseEvaluationResult,
+        serializeArgument;
 import 'package:playwright_core/src/server/selectors.dart';
 import 'package:playwright_isomorphic/playwright_isomorphic.dart'
-    show asLocator, asLocatorDescription, Languages;
+    show
+        asLocator,
+        asLocatorDescription,
+        constructURLBasedOnBaseURL,
+        Languages,
+        renderAriaSnapshotAsYaml;
 
+import 'abort_signal.dart';
 import 'action_test_hooks.dart';
 import 'call_log.dart';
 import 'element_handle.dart';
@@ -36,6 +48,20 @@ const Duration kDefaultLocatorTimeout = kDefaultTimeout;
 
 /// The element states a locator can wait for.
 enum WaitForSelectorState { attached, detached, visible, hidden }
+
+/// What an aria snapshot is for: upstream's `mode` option of
+/// [Page.ariaSnapshot] and [Locator.ariaSnapshot].
+enum AriaSnapshotMode {
+  /// Upstream's `default`: the tree `toMatchAriaSnapshot` compares against.
+  defaultMode,
+
+  /// Upstream's `ai`: the snapshot an agent reads. Generic containers are
+  /// listed, every node that can be clicked carries a `[ref=e2]` that
+  /// `aria-ref=e2` locates, `[active]` marks the focused element and
+  /// `[cursor=pointer]` the click targets, and the content of the iframes is
+  /// stitched in, its refs prefixed by the frame (`f1e2`).
+  ai,
+}
 
 /// A rectangle in the top-level viewport's coordinates.
 class BoundingBox {
@@ -593,7 +619,40 @@ abstract class Locator with LocatorFactory {
   /// The element itself is the root of the snapshot, so the first line is the
   /// element's own role. See [Page.ariaSnapshot] for the format and for what
   /// this port leaves out.
-  Future<String> ariaSnapshot({Duration? timeout, bool strict = true});
+  ///
+  /// [depth] limits how deep the tree goes: nodes at that depth keep a single
+  /// text child but drop their other children. [boxes] adds each node's
+  /// rounded client rect as `[box=x,y,width,height]`.
+  ///
+  /// [mode] picks upstream's `ai` snapshot instead; see [AriaSnapshotMode].
+  /// That one does not wait for the element: a locator that matches nothing
+  /// fails at once.
+  Future<String> ariaSnapshot(
+      {Duration? timeout,
+      bool strict = true,
+      int? depth,
+      bool boxes = false,
+      AriaSnapshotMode mode = AriaSnapshotMode.defaultMode});
+
+  /// The same snapshot as [ariaSnapshot], as upstream's `AriaSnapshotJSON`:
+  /// a list whose items are nodes (maps with `role`, `name`, `level`, `url`,
+  /// `text`, `children`, `box`, ...) and, inside `children`, plain strings
+  /// for text.
+  Future<List<Object>> ariaSnapshotJSON(
+      {Duration? timeout,
+      bool strict = true,
+      int? depth,
+      bool boxes = false,
+      AriaSnapshotMode mode = AriaSnapshotMode.defaultMode});
+
+  /// A new locator for the element this one matches, written the way upstream
+  /// recommends: test ids, roles and other user-facing attributes rather than
+  /// CSS. The element is looked up once, without waiting; with no match this
+  /// throws `No element matching <selector>`.
+  ///
+  /// This is how an `aria-ref=e5` from an `ai` aria snapshot becomes a
+  /// locator a test can keep, through any iframes on the way.
+  Future<Locator> normalize();
 
   /// The element's subtree as an accessibility tree.
   ///
@@ -952,6 +1011,7 @@ class LocatorImpl extends Locator {
     var frame = start;
     for (var i = 0; i < groups.length - 1; i++) {
       final group = groups[i];
+      frame = _jumpToAriaRefFrameIfNeeded(group, frame);
       final probe = _unwrapGuard(
           await frame.evaluateInjected('() => window.__pwDart.guard(() => {'
               ' const e = ${_resolverJs(group, strict)};'
@@ -982,8 +1042,230 @@ class LocatorImpl extends Locator {
       }
       frame = child;
     }
+    frame = _jumpToAriaRefFrameIfNeeded(groups.last, frame);
     return (frame: frame, parts: groups.last);
   }
+
+  /// frameSelectors.ts#_jumpToAriaRefFrameIfNeeded: a ref minted in a child
+  /// frame (`f3e2`) names that frame, so its group is resolved there,
+  /// wherever the selector started.
+  CoreFrame _jumpToAriaRefFrameIfNeeded(
+      List<Map<String, dynamic>> group, CoreFrame frame) {
+    if (group.isEmpty || group.first['engine'] != 'ariaRef') return frame;
+    final match = RegExp(r'^f(\d+)e\d+$').firstMatch('${group.first['body']}');
+    if (match == null) return frame;
+    final seq = int.parse(match[1]!);
+    for (final candidate in frame.manager.frames) {
+      if (candidate.seq == seq) return candidate;
+    }
+    throw InvalidSelectorError(
+        'Invalid frame in aria-ref selector "${_selector.description}"');
+  }
+
+  /// frames.ts#ariaSnapshotJSON for the `ai` mode: page.ts's
+  /// `ariaSnapshotJSONForFrame` from this locator, with the snapshots of the
+  /// rendered iframes stitched into their `iframe` nodes.
+  ///
+  /// [frameRoot] is upstream's call without a selector, which this locator
+  /// (`body,frameset`) stands for: the root is waited for instead of failing
+  /// when it is not there yet.
+  Future<List<Object?>> ariaSnapshotJsonWithFrames(
+      {required AriaSnapshotMode mode,
+      int? depth,
+      bool boxes = false,
+      Duration? timeout,
+      bool strict = true,
+      bool frameRoot = false}) {
+    final effectiveTimeout = timeout ?? _defaultTimeout;
+    final deadline = effectiveTimeout > Duration.zero
+        ? DateTime.now().add(effectiveTimeout)
+        : null;
+    return _ariaSnapshotJsonForFrame(
+        _frame.coreFrame,
+        _selector.parts,
+        {
+          'mode': mode == AriaSnapshotMode.ai ? 'ai' : 'default',
+          'depth': depth,
+          'boxes': boxes,
+        },
+        strict: strict,
+        frameRoot: frameRoot,
+        deadline: deadline,
+        timeout: effectiveTimeout);
+  }
+
+  /// page.ts#ariaSnapshotJSONForFrame. Retried like upstream's
+  /// `retryWithProgressAndTimeouts`, except when the selector matches
+  /// nothing: upstream's `NonRecoverableDOMError`.
+  Future<List<Object?>> _ariaSnapshotJsonForFrame(CoreFrame frame,
+      List<Map<String, dynamic>> parts, Map<String, Object?> options,
+      {required bool strict,
+      required bool frameRoot,
+      required DateTime? deadline,
+      required Duration timeout}) async {
+    final description = ParsedSelector(parts).description;
+    Never noMatch() => throw PlaywrightException(
+        'Selector "$description" does not match any element');
+    const waits = [0, 1000, 2000, 4000, 8000];
+    var attempt = 0;
+    Map? snapshot;
+    late CoreFrame resolvedFrame;
+    while (snapshot == null) {
+      final wait = waits[attempt < waits.length ? attempt : waits.length - 1];
+      attempt++;
+      Duration? left = deadline?.difference(DateTime.now());
+      if (wait > 0) {
+        final delay = Duration(milliseconds: wait);
+        await Future<void>.delayed(left != null && left < delay ? left : delay);
+        left = deadline?.difference(DateTime.now());
+      }
+      if (left != null && left <= Duration.zero) {
+        throw PlaywrightTimeoutException(
+            'Timeout ${timeout.inMilliseconds}ms exceeded.',
+            timeout: timeout);
+      }
+      if (frame.isDetached) throw PlaywrightException('Frame was detached');
+      final ({CoreFrame frame, List<Map<String, dynamic>> parts}) resolved;
+      try {
+        resolved = await _resolveFramesFrom(frame, parts, strict);
+      } on _NotResolved {
+        if (!frameRoot) noMatch();
+        continue;
+      }
+      final arg = jsonEncode({...options, 'frameSeq': resolved.frame.seq});
+      final Object? result;
+      try {
+        final pending = resolved.frame.evaluateInjected('''
+          () => window.__pwDart.guard(() => {
+            const parts = ${jsonEncode(resolved.parts)};
+            const elements = window.__pwDart.queryAll(parts);
+            if (${strict && !frameRoot} && elements.length > 1)
+              window.__pwDart.query(parts, true);
+            if (!elements.length)
+              return null;
+            return window.__pwDart.ariaSnapshotForFrames(elements[0], $arg);
+          })
+        ''');
+        result = await (left != null ? pending.timeout(left) : pending);
+      } on dart_async.TimeoutException {
+        continue;
+      } catch (error) {
+        // A page that is gone will not come back; anything else (the
+        // document navigating away mid-evaluation) is retried.
+        if (error is PlaywrightException &&
+            (error.message == 'Target crashed' ||
+                error.message ==
+                    'Target page, context or browser has been closed')) {
+          rethrow;
+        }
+        continue;
+      }
+      final value = _unwrapGuard(result, resolved.parts);
+      if (value == null) {
+        if (!frameRoot) noMatch();
+        continue;
+      }
+      snapshot = value as Map;
+      resolvedFrame = resolved.frame;
+    }
+
+    final json = List<Object?>.from(snapshot['json'] as List);
+    final iframeRefs = List<String>.from(snapshot['iframeRefs'] as List);
+    final iframeDepths = (snapshot['iframeDepths'] as Map).cast<String, num>();
+    // Only fetch child snapshots for iframes that were actually rendered (not
+    // filtered by depth).
+    final renderedIframeRefs =
+        iframeRefs.where(iframeDepths.containsKey).toList();
+    final depth = options['depth'] as int?;
+    final childSnapshots = await Future.wait(renderedIframeRefs.map((ref) {
+      final childDepth = depth != null && depth != 0
+          ? depth - iframeDepths[ref]!.toInt() - 1
+          : null;
+      // Non-strict, because child frameset documents have multiple
+      // "frameset" elements.
+      final childParts = Selectors.parse(
+              'aria-ref=$ref >> internal:control=enter-frame >> body,frameset')
+          .parts;
+      return _ariaSnapshotJsonForFrame(
+              resolvedFrame, childParts, {...options, 'depth': childDepth},
+              strict: false,
+              frameRoot: false,
+              deadline: deadline,
+              timeout: timeout)
+          .catchError((Object _) => <Object?>[]);
+    }));
+
+    void mergeIframeChildren(Object? node) {
+      if (node is! Map) return;
+      if (node['role'] == 'iframe' && node['ref'] is String) {
+        final index = renderedIframeRefs.indexOf(node['ref'] as String);
+        final childSnapshot = index == -1 ? null : childSnapshots[index];
+        if (childSnapshot != null && childSnapshot.isNotEmpty) {
+          node['children'] = childSnapshot;
+        }
+        return;
+      }
+      for (final child in (node['children'] as List?) ?? const []) {
+        mergeIframeChildren(child);
+      }
+    }
+
+    json.forEach(mergeIframeChildren);
+    return json;
+  }
+
+  @override
+  Future<Locator> normalize() =>
+      _call('resolveSelector', {'selector': _selector.description}, () async {
+        // frames.ts#resolveSelector: the element, found once and not
+        // strictly, named by the selector generator, then each frame on the
+        // way up named by its frame element in the parent.
+        final description = _selector.description;
+        Never noMatch() =>
+            throw PlaywrightException('No element matching $description');
+        final ({CoreFrame frame, List<Map<String, dynamic>> parts}) resolved;
+        try {
+          resolved = await _resolveFrames(false);
+        } on _NotResolved {
+          noMatch();
+        }
+        final generated = _unwrapGuard(await resolved.frame.evaluateInjected('''
+              () => window.__pwDart.guard(() => {
+                const element = window.__pwDart.query(
+                    ${jsonEncode(resolved.parts)}, false);
+                return element ? window.__pwDart.generateSelectorSimple(element) : null;
+              })
+            '''), resolved.parts);
+        if (generated == null) noMatch();
+        if (generated is! String || generated.isEmpty) {
+          throw PlaywrightException(
+              'Unable to generate locator for $description');
+        }
+        final result = [generated];
+        var frame = resolved.frame;
+        while (frame.parentFrame != null) {
+          final parent = frame.parentFrame!;
+          final frameElement =
+              await FrameImpl(frame, _frame.page()).frameElement();
+          if (frameElement != null) {
+            // The handle lives in the parent's main world, where the engine
+            // is installed once anything was evaluated there.
+            await parent.evaluateInjected('() => 0');
+            final selector = await frameElement
+                .evaluate('(e) => window.__pwDart.generateSelectorSimple(e)');
+            await frameElement.dispose();
+            if (selector is! String || selector.isEmpty) {
+              throw PlaywrightException(
+                  'Unable to generate locator for $description');
+            }
+            result.add(selector);
+          }
+          frame = parent;
+        }
+        final resolvedSelector =
+            result.reversed.join(' >> internal:control=enter-frame >> ');
+        return LocatorImpl(_frame, Selectors.parse(resolvedSelector));
+      });
 
   /// What the call log says this locator is waiting for: upstream's
   /// `waiting for locator(...)`. A handle's own locator has nothing to name
@@ -2384,10 +2666,49 @@ class LocatorImpl extends Locator {
   }
 
   @override
-  Future<String> ariaSnapshot({Duration? timeout, bool strict = true}) async {
-    final result = await _run('return window.__pwDart.ariaSnapshot(el, {});',
-        timeout: timeout, strict: strict);
+  Future<String> ariaSnapshot(
+      {Duration? timeout,
+      bool strict = true,
+      int? depth,
+      bool boxes = false,
+      AriaSnapshotMode mode = AriaSnapshotMode.defaultMode}) async {
+    if (mode == AriaSnapshotMode.ai) {
+      return renderAriaSnapshotAsYaml(await ariaSnapshotJsonWithFrames(
+          mode: mode,
+          depth: depth,
+          boxes: boxes,
+          timeout: timeout,
+          strict: strict));
+    }
+    final options = jsonEncode({'depth': depth, 'boxes': boxes});
+    final result = await _run(
+        'return window.__pwDart.ariaSnapshot(el, $options);',
+        timeout: timeout,
+        strict: strict);
     return result?.toString() ?? '';
+  }
+
+  @override
+  Future<List<Object>> ariaSnapshotJSON(
+      {Duration? timeout,
+      bool strict = true,
+      int? depth,
+      bool boxes = false,
+      AriaSnapshotMode mode = AriaSnapshotMode.defaultMode}) async {
+    if (mode == AriaSnapshotMode.ai) {
+      return List<Object>.from(await ariaSnapshotJsonWithFrames(
+          mode: mode,
+          depth: depth,
+          boxes: boxes,
+          timeout: timeout,
+          strict: strict));
+    }
+    final options = jsonEncode({'depth': depth, 'boxes': boxes});
+    final result = await _run(
+        'return window.__pwDart.ariaSnapshotJSON(el, $options);',
+        timeout: timeout,
+        strict: strict);
+    return List<Object>.from(result as List);
   }
 
   @override
@@ -2590,6 +2911,474 @@ class LocatorImpl extends Locator {
             return;
         }
       });
+
+  // ----------------------------------------------------------------- expect
+
+  /// Set by [frameExpect]: the expect is the frame's own (`frame._expect`
+  /// without a selector), checked on `:root`.
+  bool _expectWithoutSelector = false;
+
+  /// Upstream's `locator._expect` (client frame.ts#_expect), with the server
+  /// side of the call (frames.ts#expect and #_expectInternal) run here.
+  ///
+  /// [options] are upstream's FrameExpectParams other than `expression`,
+  /// `isNot` and `timeout`, with the same names (`expectedText`,
+  /// `expectedNumber`, `expectedValue`, `expressionArg`, `useInnerText`).
+  /// [title] is the matcher's step title (`Expect "not toBeChecked"`), which
+  /// opens the call log as upstream's frameDispatcher does. A zero [timeout]
+  /// waits forever, as upstream's.
+  ///
+  /// An aborted [signal] ends the wait as a timeout would, with
+  /// `operation was aborted: <reason>` in the call log; one that is already
+  /// aborted fails at once, without touching the page (client
+  /// frame.ts#_expect's AbortError).
+  Future<ExpectResult> expectImpl(String expression,
+      {required bool isNot,
+      required Duration timeout,
+      String? title,
+      AbortSignal? signal,
+      Map<String, Object?> options = const {}}) {
+    if (signal != null && signal.aborted) {
+      return Future.value(ExpectResult(
+          matches: isNot,
+          errorMessage: 'Error: ${assertionAbortedMessage(signal.reason)}'));
+    }
+    return instrumented(
+      page: _corePage,
+      type: 'Frame',
+      method: 'expect',
+      params: {
+        'selector': _selector.description,
+        'expression': expression,
+        'isNot': isNot,
+      },
+      body: () => runWithCallLog(() async {
+        final callLog = currentCallLog!;
+        final firstLine = callLog.lines.length;
+        final params = <String, Object?>{
+          ...options,
+          'expression': expression,
+          'isNot': isNot,
+        };
+        final outcome = await _expectLoop(
+            params, isNot, timeout, title ?? 'expect', signal);
+        if (outcome.passed) return ExpectResult(matches: !isNot);
+        return ExpectResult(
+          matches: isNot,
+          hasReceived: outcome.hasReceived,
+          received: outcome.received,
+          ariaSnapshot: outcome.ariaSnapshot,
+          log: compressCallLog(callLog.lines.sublist(firstLine)),
+          timedOut: outcome.timedOut,
+          errorMessage: outcome.customErrorMessage == null
+              ? null
+              : 'Error: ${outcome.customErrorMessage}',
+        );
+      }),
+    );
+  }
+
+  /// Upstream's `progress.race` for an expect: [future], unless the
+  /// deadline passes or [signal] is aborted first, which throw
+  /// [_ExpectStopped]. What [future] does after that is ignored.
+  static Future<T> _expectRace<T>(
+      Future<T> future, DateTime? deadline, AbortSignal? signal) {
+    if (signal != null && signal.aborted) {
+      future.ignore();
+      throw _ExpectStopped(aborted: true, reason: signal.reason);
+    }
+    if (deadline == null && signal == null) return future;
+    final racers = <Future<T>>[future];
+    if (deadline != null) {
+      final left = deadline.difference(DateTime.now());
+      racers.add(Future<T>.delayed(left.isNegative ? Duration.zero : left,
+          () => throw const _ExpectStopped()));
+    }
+    if (signal != null) {
+      racers.add(signal.whenAborted.then<T>(
+          (reason) => throw _ExpectStopped(aborted: true, reason: reason)));
+    }
+    return Future.any(racers);
+  }
+
+  /// frames.ts#expect: the locator handlers checkpoint, a one-shot check
+  /// that ignores the timeout (so `timeout: 1` still passes on a page that
+  /// already matches), then retries with upstream's backoff until the
+  /// deadline. What the last unsuccessful check received is what the
+  /// failure reports.
+  Future<_ExpectOutcome> _expectLoop(Map<String, Object?> params, bool isNot,
+      Duration timeout, String title, AbortSignal? signal) async {
+    final last = _ExpectIntermediate();
+    final noTimeout = timeout <= Duration.zero;
+    // A page-level expect (toHaveTitle, toHaveURL) has no selector: its
+    // title names no locator and nothing is waited for.
+    logToCall('$title${_expectWithoutSelector ? '' : ' $this'}'
+        '${noTimeout ? '' : ' with timeout ${timeout.inMilliseconds}ms'}');
+    final deadline = noTimeout ? null : DateTime.now().add(timeout);
+
+    _ExpectOutcome failure(Object error, {bool timedOut = false}) {
+      String? custom;
+      if (error is InvalidSelectorError) {
+        // Upstream's message carries no call log of its own.
+        final message = error.message;
+        final cut = message.indexOf('\nCall log:');
+        custom = cut == -1 ? message : message.substring(0, cut);
+      } else if (error is _ExpectFatal) {
+        custom = error.message.startsWith('Error: ')
+            ? error.message.substring('Error: '.length)
+            : error.message;
+      } else if (last.isSet) {
+        return _ExpectOutcome(false,
+            hasReceived: last.hasReceived,
+            received: last.received,
+            ariaSnapshot: last.ariaSnapshot,
+            timedOut: timedOut,
+            customErrorMessage: last.errorMessage);
+      }
+      return _ExpectOutcome(false,
+          timedOut: timedOut, customErrorMessage: custom);
+    }
+
+    // The deadline passed or the signal was aborted: upstream's progress
+    // rejects (logging the abort), and frames.ts#expect reports what the last
+    // check saw.
+    _ExpectOutcome stopped(_ExpectStopped stop) {
+      if (stop.aborted) {
+        logToCall('operation was aborted: ${abortReasonText(stop.reason)}');
+      }
+      return failure(stop, timedOut: !stop.aborted);
+    }
+
+    // Upstream's isNonRetriableError: these end the wait at once.
+    bool nonRetriable(Object error) =>
+        error is InvalidSelectorError ||
+        error is _ExpectFatal ||
+        _frame.coreFrame.isDetached;
+
+    // Steps 1 and 2: the checkpoint and the one-shot check.
+    try {
+      if (!_expectWithoutSelector) logToCall('waiting for $this');
+      // The checkpoint is bounded by the deadline and the signal; the
+      // one-shot check is not, so `timeout: 1` still looks at the page once.
+      await _expectRace(_actionPreChecks(), deadline, signal);
+      final oneShot = await _expectInternal(params, isNot, last);
+      if (oneShot != isNot) return const _ExpectOutcome(true);
+    } on _ExpectStopped catch (stop) {
+      return stopped(stop);
+    } catch (error) {
+      if (_isClosedError(error)) {
+        logToCall(error is PlaywrightException ? error.message : '$error');
+        return failure(error);
+      }
+      if (nonRetriable(error)) return failure(error);
+    }
+
+    // Step 3: frames.ts#retryWithProgressAndBackoff.
+    final backoff = [20, 50, 100, 100, 500];
+    if (!noTimeout) {
+      while (backoff.isNotEmpty && backoff.last > timeout.inMilliseconds / 5) {
+        backoff.removeLast();
+      }
+    }
+    final delays = [0, ...backoff];
+    var attempt = 0;
+    while (true) {
+      final delay =
+          delays[attempt < delays.length ? attempt : delays.length - 1];
+      attempt++;
+      try {
+        if (deadline != null && !DateTime.now().isBefore(deadline)) {
+          throw const _ExpectStopped();
+        }
+        if (delay > 0) {
+          await _expectRace(Future<void>.delayed(Duration(milliseconds: delay)),
+              deadline, signal);
+        }
+        final matches = await _expectRace(() async {
+          await _actionPreChecks();
+          return _expectInternal(params, isNot, last);
+        }(), deadline, signal);
+        if (matches != isNot) return const _ExpectOutcome(true);
+      } on _ExpectStopped catch (stop) {
+        return stopped(stop);
+      } catch (error) {
+        if (_isClosedError(error)) {
+          logToCall(error is PlaywrightException ? error.message : '$error');
+          return failure(error);
+        }
+        if (nonRetriable(error)) return failure(error);
+      }
+    }
+  }
+
+  static bool _isClosedError(Object error) =>
+      error is PlaywrightException &&
+      (error.message == 'Target crashed' ||
+          error.message == 'Target page, context or browser has been closed');
+
+  /// frames.ts#_expectInternal: one check on the page. Returns whether it
+  /// matched; when it did not match the way the caller wants, [last] keeps
+  /// what was received for the failure message.
+  Future<bool> _expectInternal(
+      Map<String, Object?> params, bool isNot, _ExpectIntermediate last) async {
+    final expression = params['expression'] as String;
+    final isArray =
+        expression == 'to.have.count' || expression.endsWith('.array');
+
+    Map? result;
+    try {
+      final resolved = await _resolveFrames(!isArray);
+      // `expectedValue` travels as an evaluation argument, so a [DateTime]
+      // arrives as a `Date` and `undefined` as `undefined`; a received JS
+      // property comes back through the evaluation serializer for the same
+      // reason (dispatcher's parseArgument and serializeResult upstream).
+      final jsonParams = {...params}..remove('expectedValue');
+      final expectedValueJs = params.containsKey('expectedValue')
+          ? argumentExpression(serializeArgument(params['expectedValue']))
+          : 'undefined';
+      result = await resolved.frame.evaluateInjected('() => { '
+          'const r = window.__pwDart.expectOnSelector('
+          '${jsonEncode(resolved.parts)}, Object.assign('
+          '${jsonEncode(jsonParams)}, { expectedValue: $expectedValueJs })); '
+          "if (r && r.hasReceived && ${jsonEncode(expression)} === 'to.have.property') "
+          'r.received = ($kEvaluationSerializerSource)(r.received); '
+          'return r; }') as Map?;
+      switch (result?['error']) {
+        case 'invalid':
+          throw _invalidSelector(result!);
+        case 'strict':
+          // Upstream's strict check throws in the page, an error in evaluate.
+          throw _ExpectFatal(_strictViolation(result!, resolved.parts).message);
+        case 'fatal':
+          throw _ExpectFatal('${result!['message']}');
+        case 'detached':
+          throw _NotResolved('element is not attached');
+      }
+      if (result?['notfound'] == true) result = null;
+    } on _NotResolved {
+      // The frame the elements would live in is not there: nor are they.
+      result = null;
+    } on ElementError catch (error) {
+      throw _ExpectFatal(error.message);
+    } on StrictModeViolation catch (error) {
+      throw _ExpectFatal(error.message);
+    }
+
+    Object? received;
+    var hasReceived = false;
+    bool matches;
+    var missingReceived = false;
+    String? ariaSnapshot;
+    if (result != null) {
+      hasReceived = result['hasReceived'] == true;
+      received = hasReceived ? result['received'] : null;
+      if (hasReceived && expression == 'to.have.property') {
+        received = parseEvaluationResult(received);
+      }
+      matches = result['matches'] == true;
+      ariaSnapshot = result['ariaSnapshot'] as String?;
+      final log = result['log'];
+      if (log is String && log.isNotEmpty) logToCall(log);
+    } else {
+      // When no elements matched the selector, some assertions can still
+      // pass.
+      if (expression == 'to.have.count') {
+        logToCall('  locator resolved to 0 elements');
+        hasReceived = true;
+        received = 0;
+        matches = params['expectedNumber'] == 0;
+      } else if (expression.endsWith('.array')) {
+        logToCall('  locator resolved to 0 elements');
+        hasReceived = true;
+        received = const <Object?>[];
+        matches = ((params['expectedText'] as List?)?.length ?? 0) == 0;
+      } else if (!isNot && expression == 'to.be.hidden') {
+        matches = true;
+      } else if (isNot && expression == 'to.be.visible') {
+        matches = false;
+      } else if (!isNot && expression == 'to.be.detached') {
+        matches = true;
+      } else if (isNot && expression == 'to.be.attached') {
+        matches = false;
+      } else if (isNot && expression == 'to.be.in.viewport') {
+        matches = false;
+      } else {
+        matches = isNot;
+        missingReceived = true;
+      }
+      // Nothing to snapshot but the page itself.
+      // A page that cannot answer (navigating, detached) only goes without
+      // the snapshot: the failure itself is what the check found.
+      if (matches == isNot && !isArray) {
+        try {
+          ariaSnapshot = await _frame.coreFrame.evaluateInjected(
+                  '() => window.__pwDart.ariaSnapshotForExpectFailure()')
+              as String?;
+        } catch (_) {}
+      }
+    }
+
+    // missingReceived avoids `unexpected value "undefined"` when the element
+    // was not found.
+    if (matches == isNot) {
+      last
+        ..errorMessage = missingReceived ? 'element(s) not found' : null
+        ..hasReceived = hasReceived
+        ..received = received
+        ..ariaSnapshot = ariaSnapshot
+        ..isSet = true;
+      if (!missingReceived && received is! List) {
+        logToCall('  unexpected value '
+            '"${renderExpectValue(received, hasReceived: hasReceived)}"');
+      }
+    }
+    return matches;
+  }
+}
+
+/// What upstream's `frame._expect` answers a matcher with (client
+/// frame.ts#ExpectResult).
+class ExpectResult {
+  /// Whether the condition held, before `isNot` is applied: a passing
+  /// `.not` assertion answers `false`.
+  final bool matches;
+
+  /// Whether the page reported a value; upstream's `received` is undefined
+  /// otherwise (an element that was never found, for instance).
+  final bool hasReceived;
+
+  /// The last value the page reported, as JSON.
+  final Object? received;
+
+  /// The call log, already compressed (`9 × ...`) and bulleted.
+  final List<String>? log;
+
+  /// Whether the assertion ran out of time, rather than failing at once.
+  final bool timedOut;
+
+  /// `Error: ...` when the check could not run (a bad selector, an element
+  /// of the wrong kind, nothing found).
+  final String? errorMessage;
+
+  /// The aria snapshot of what the failed check looked at (client
+  /// frame.ts#ExpectReceived's `ariaSnapshot`): the element, or the page
+  /// when the element was hidden or missing. None for the matchers about
+  /// every match (`toHaveCount`, the list forms) and `toMatchAriaSnapshot`.
+  final String? ariaSnapshot;
+
+  const ExpectResult({
+    required this.matches,
+    this.hasReceived = false,
+    this.received,
+    this.ariaSnapshot,
+    this.log,
+    this.timedOut = false,
+    this.errorMessage,
+  });
+}
+
+/// Upstream's `${received}` in the `unexpected value "..."` log line: the
+/// value as JavaScript turns it into a string.
+String renderExpectValue(Object? value, {bool hasReceived = true}) {
+  if (!hasReceived) return 'undefined';
+  if (value == null) return 'null';
+  if (value is num) {
+    if (value is double &&
+        value == value.truncateToDouble() &&
+        value.isFinite) {
+      return value.toInt().toString();
+    }
+    return '$value';
+  }
+  if (value is List) {
+    return value.map((v) => v == null ? '' : renderExpectValue(v)).join(',');
+  }
+  if (value is Map) return '[object Object]';
+  return '$value';
+}
+
+/// Runs upstream's `locator._expect(expression, options)`: see
+/// [LocatorImpl.expectImpl]. For package:playwright_test's matchers.
+Future<ExpectResult> locatorExpect(Locator locator, String expression,
+        {required bool isNot,
+        required Duration timeout,
+        String? title,
+        AbortSignal? signal,
+        Map<String, Object?> options = const {}}) =>
+    (locator as LocatorImpl).expectImpl(expression,
+        isNot: isNot,
+        timeout: timeout,
+        title: title,
+        signal: signal,
+        options: options);
+
+/// Runs upstream's `frame._expect(expression, options)` without a selector,
+/// as the page matchers (`toHaveTitle`, `toHaveURL`) do: the check runs on
+/// the document's `:root`, and the call log names no locator.
+Future<ExpectResult> frameExpect(Frame frame, String expression,
+    {required bool isNot,
+    required Duration timeout,
+    String? title,
+    AbortSignal? signal,
+    Map<String, Object?> options = const {}}) {
+  final root = frame.locator(':root') as LocatorImpl
+    .._expectWithoutSelector = true;
+  return root.expectImpl(expression,
+      isNot: isNot,
+      timeout: timeout,
+      title: title,
+      signal: signal,
+      options: options);
+}
+
+/// matchers.ts#toHaveURL: a string expectation is resolved against the
+/// context's `baseURL` first.
+String expectedURLFor(Page page, String expected) => constructURLBasedOnBaseURL(
+    (page.mainFrame() as FrameImpl)
+        .coreFrame
+        .page
+        .browserContext
+        ?.options
+        .baseURL,
+    expected);
+
+/// An error in the page that ends an expect at once: upstream's JavaScript
+/// error in evaluate, or a NonRecoverableDOMError.
+class _ExpectFatal implements Exception {
+  final String message;
+  _ExpectFatal(this.message);
+}
+
+/// frames.ts's `lastIntermediateResult`.
+class _ExpectIntermediate {
+  bool isSet = false;
+  bool hasReceived = false;
+  Object? received;
+  String? ariaSnapshot;
+  String? errorMessage;
+}
+
+/// The expect's deadline passed, or its signal was aborted with [reason].
+class _ExpectStopped implements Exception {
+  final bool aborted;
+  final Object? reason;
+  const _ExpectStopped({this.aborted = false, this.reason});
+}
+
+class _ExpectOutcome {
+  final bool passed;
+  final bool hasReceived;
+  final Object? received;
+  final String? ariaSnapshot;
+  final bool timedOut;
+  final String? customErrorMessage;
+
+  const _ExpectOutcome(this.passed,
+      {this.hasReceived = false,
+      this.received,
+      this.ariaSnapshot,
+      this.timedOut = false,
+      this.customErrorMessage});
 }
 
 /// Signals "not there yet": the poll loop retries until its deadline.

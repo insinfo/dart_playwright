@@ -138,7 +138,8 @@ void main() {
         // The point of putting the real snapshot in the message: it is what
         // you paste back into the template.
         expect(error.toString(), contains('button "Salvar" [disabled]'));
-        expect(error.toString(), contains('match the aria snapshot'));
+        expect(error.toString(),
+            contains('expect(page).toMatchAriaSnapshot(expected) failed'));
       }
     }, options: allBrowsers, timeout: const Timeout(Duration(minutes: 1)));
 
@@ -146,8 +147,11 @@ void main() {
         (t) async {
       await t.page.setContent(page);
       final started = DateTime.now();
-      expect(() => expectPage(t.page).toMatchAriaSnapshot('- button [nope]'),
-          throwsA(isA<AriaTemplateParseException>()));
+      // As upstream, the parse error is the assertion's failure message.
+      await expectLater(
+          expectPage(t.page).toMatchAriaSnapshot('- button [nope]'),
+          throwsA(isA<AssertionFailure>().having((e) => '$e', 'message',
+              contains('Error: Unsupported attribute [nope]'))));
       // A parse error is the author's bug; retrying it for the full timeout
       // would report "the page never matched", which is a lie.
       expect(DateTime.now().difference(started).inSeconds, lessThan(2));

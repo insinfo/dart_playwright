@@ -711,8 +711,7 @@ void main() {
       await _routePage(page(), 'a.html', '<button>inside</button>');
       await page().goto(t.server.EMPTY_PAGE);
       await _waitForAllFrames(page(), 2, 'button');
-      // Upstream: page.ariaSnapshot({ mode: 'ai' }).
-      final snapshot = await page().ariaSnapshot();
+      final snapshot = await page().ariaSnapshot(mode: AriaSnapshotMode.ai);
       // Refs are unique across frames, so every starting frame resolves them to the same element.
       final insideMatch =
           RegExp(r'button "inside" \[ref=(.*?)\]').firstMatch(snapshot);
@@ -720,7 +719,7 @@ void main() {
       await expectLocator(
               _anyFrame(page()).locator('aria-ref=${insideMatch.group(1)}'))
           .toHaveText('inside');
-    }, skip: "API: Page.ariaSnapshot nao tem a opcao mode ('ai')");
+    });
 
     test('should click while another iframe is stalled', () async {
       await _routePage(page(), 'empty.html',

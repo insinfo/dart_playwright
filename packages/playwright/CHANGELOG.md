@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.2.4
+
+The upstream `expect-*` and aria snapshot specs are ported
+(`expect-boolean`, `expect-misc`, `expect-to-have-text`, `expect-timeout`,
+`expect-matcher-result`, `page-aria-snapshot`, `page-aria-snapshot-json`,
+`page-aria-snapshot-ai`, `to-match-aria-snapshot`...) and run on the three
+engines; the port bugs they found are fixed.
+
+- Locator and page assertions run as upstream's `frame.expect`: one check
+  that ignores the deadline, then the `[0, 20, 50, 100, 100, 500]` backoff,
+  with upstream's call log; locator handlers run within the deadline.
+- `AbortController` / `AbortSignal`, which an assertion can be aborted with.
+- `ariaSnapshot` and the new `ariaSnapshotJSON` on `Page` and `Locator` take
+  `depth`, `boxes` and `mode` (`AriaSnapshotMode.ai`); `page.ariaSnapshot()`
+  waits for the body until its timeout. The `ai` snapshot merges the iframes.
+- `Locator.normalize()`.
+- `aria-ref=` selectors resolve, also in child frames (`f3e2`).
+- `APIResponse` keeps upstream's fetch log, which `toBeOK` prints.
+
 ## 0.2.3
 
 The remaining upstream `tests/page` specs are ported (page-basic, evaluate,

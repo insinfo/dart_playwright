@@ -23,6 +23,7 @@ export 'package:playwright/playwright.dart';
 export 'package:test/test.dart';
 
 export 'src/assertions.dart';
+export 'src/matcher_hint.dart' show ExpectError, MatcherResult;
 export 'src/fixture.dart';
 export 'src/fixtures.dart';
 export 'src/comparators.dart'

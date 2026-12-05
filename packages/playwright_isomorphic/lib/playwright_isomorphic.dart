@@ -20,6 +20,7 @@
 /// ```
 library playwright_isomorphic;
 
+export 'src/aria_snapshot_renderer.dart';
 export 'src/codegen/actions.dart';
 export 'src/codegen/csharp.dart';
 export 'src/codegen/dart.dart';

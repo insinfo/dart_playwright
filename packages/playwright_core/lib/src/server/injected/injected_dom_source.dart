@@ -106,19 +106,21 @@ function computeBox(element) {
   const style = getElementComputedStyle(element);
   if (!style)
     return { visible: true, inline: false };
+  const cursor = style.cursor;
   if (style.display === 'contents') {
     for (let child = element.firstChild; child; child = child.nextSibling) {
       if (child.nodeType === 1 && isElementVisible(child))
-        return { visible: true, inline: false };
+        return { visible: true, inline: false, cursor };
       if (child.nodeType === 3 && isVisibleTextNode(child))
-        return { visible: true, inline: true };
+        return { visible: true, inline: true, cursor };
     }
-    return { visible: false, inline: false };
+    return { visible: false, inline: false, cursor };
   }
   if (!isElementStyleVisibilityVisible(element, style))
-    return { visible: false, inline: false };
+    return { cursor, visible: false, inline: false };
   const rect = element.getBoundingClientRect();
   return {
+    cursor,
     visible: rect.width > 0 && rect.height > 0,
     inline: style.display === 'inline',
   };
@@ -126,6 +128,20 @@ function computeBox(element) {
 
 function isElementVisible(element) {
   return computeBox(element).visible;
+}
+
+// roleUtils.ts#receivesPointerEvents, without upstream's per-snapshot cache:
+// the nearest element up the tree with a computed `pointer-events` decides.
+function receivesPointerEvents(element) {
+  for (let e = element; e; e = parentElementOrShadowHost(e)) {
+    const style = getElementComputedStyle(e);
+    if (!style)
+      return true;
+    const value = style.pointerEvents;
+    if (value)
+      return value !== 'none';
+  }
+  return true;
 }
 
 function normalizeWhiteSpace(text) {
@@ -689,26 +705,34 @@ function insideTargetElement(options) {
   return options.embeddedInTargetElement === 'self' || options.embeddedInTargetElement === 'descendant';
 }
 
-// Upstream's `AccessibleName`, minus the contributing elements: the text plus
-// whether it came from the element's own content. The selector generator needs
-// the flag to drop a role name that merely repeats the text it was told not to
-// use.
-function getElementAccessibleNameComposite(element, includeHidden) {
+// Upstream's `AccessibleName`: the text, whether it came from the element's own
+// content and, with [collectElements], the elements it was computed from. The
+// selector generator needs the flag to drop a role name that merely repeats
+// the text it was told not to use.
+function getElementAccessibleNameComposite(element, includeHidden, collectElements) {
   const elementProhibitsNaming = ['caption', 'code', 'definition', 'deletion', 'emphasis', 'generic', 'insertion', 'mark', 'paragraph', 'presentation', 'strong', 'subscript', 'suggestion', 'superscript', 'term', 'time'].includes(getAriaRole(element) || '');
   if (elementProhibitsNaming)
-    return { text: '', derivedFromContent: false };
+    return { ...emptyCompositeString(), derivedFromContent: false };
   const outDerivedFromContent = { value: false };
-  const text = asFlatString(getTextAlternativeInternal(element, {
+  const result = getTextAlternativeInternal(element, {
     includeHidden,
+    collectElements,
     visitedElements: new Set(),
     embeddedInTargetElement: 'self',
     outDerivedFromContent,
-  }));
-  return { text, derivedFromContent: outDerivedFromContent.value };
+  });
+  return { text: asFlatString(result.text), elements: result.elements, derivedFromContent: outDerivedFromContent.value };
 }
 
 function getElementAccessibleName(element, includeHidden) {
-  return getElementAccessibleNameComposite(element, includeHidden).text;
+  return getElementAccessibleNameComposite(element, includeHidden, false).text;
+}
+
+// Upstream's `getElementAccessibleName`, which also collects the elements that
+// contributed to the name - the `ai` aria snapshot drops names that merely
+// repeat rendered content.
+function getElementAccessibleNameWithElements(element, includeHidden) {
+  return getElementAccessibleNameComposite(element, includeHidden, true);
 }
 
 function getElementAccessibleDescriptionComposite(element, includeHidden) {
@@ -719,7 +743,7 @@ function getElementAccessibleDescriptionComposite(element, includeHidden) {
         includeHidden,
         visitedElements: new Set(),
         embeddedInDescribedBy: { element: ref, hidden: isElementHiddenForAria(ref) },
-      })).join(' ')),
+      }).text).join(' ')),
       derivedFromContent: describedBy.some(ref => ref === element || element.contains(ref)),
     };
   }
@@ -732,20 +756,38 @@ function getElementAccessibleDescription(element, includeHidden) {
   return getElementAccessibleDescriptionComposite(element, includeHidden).text;
 }
 
+// Ports roleUtils.ts#getElementAccessibleErrorMessage: the text of the
+// `aria-errormessage` targets, only while the element is invalid, by
+// `aria-invalid` or by its own validity state.
+function getElementAccessibleErrorMessage(element) {
+  const isAriaInvalid = getAriaInvalid(element) !== 'false';
+  const isValidityInvalid = 'validity' in element && !!element.validity && element.validity.valid === false;
+  if (!isAriaInvalid && !isValidityInvalid)
+    return '';
+  const errorMessages = getIdRefs(element, element.getAttribute('aria-errormessage'));
+  const parts = errorMessages.map(errorMessage => asFlatString(
+      getTextAlternativeInternal(errorMessage, {
+        visitedElements: new Set(),
+        embeddedInDescribedBy: { element: errorMessage, hidden: isElementHiddenForAria(errorMessage) },
+      }).text
+  ));
+  return parts.join(' ').trim();
+}
+
 function getAccessibleNameFromAssociatedLabels(labels, options) {
-  return [...labels].map(label => getTextAlternativeInternal(label, {
+  return joinCompositeString([...labels].map(label => getTextAlternativeInternal(label, {
     ...options,
     embeddedInLabel: { element: label, hidden: isElementHiddenForAria(label) },
     embeddedInNativeTextAlternative: undefined,
     embeddedInLabelledBy: undefined,
     embeddedInDescribedBy: undefined,
     embeddedInTargetElement: undefined,
-  })).filter(name => !!name).join(' ');
+  })).filter(accessibleName => !!accessibleName.text), ' ', options.collectElements);
 }
 
 function getTextAlternativeInternal(element, options) {
   if (options.visitedElements.has(element))
-    return '';
+    return emptyCompositeString();
 
   const childOptions = {
     ...options,
@@ -762,7 +804,7 @@ function getTextAlternativeInternal(element, options) {
     if (isElementIgnoredForAria(element) ||
         (!isEmbeddedInHiddenReferenceTraversal && isElementHiddenForAria(element))) {
       options.visitedElements.add(element);
-      return '';
+      return emptyCompositeString();
     }
   }
 
@@ -770,15 +812,15 @@ function getTextAlternativeInternal(element, options) {
 
   // step 2b.
   if (!options.embeddedInLabelledBy) {
-    const accessibleName = (labelledBy || []).map(ref => getTextAlternativeInternal(ref, {
+    const accessibleName = joinCompositeString((labelledBy || []).map(ref => getTextAlternativeInternal(ref, {
       ...options,
       embeddedInLabelledBy: { element: ref, hidden: isElementHiddenForAria(ref) },
       embeddedInDescribedBy: undefined,
       embeddedInTargetElement: undefined,
       embeddedInLabel: undefined,
       embeddedInNativeTextAlternative: undefined,
-    })).join(' ');
-    if (accessibleName) {
+    })), ' ', options.collectElements);
+    if (accessibleName.text) {
       if (options.outDerivedFromContent && insideTargetElement(options) && (labelledBy || []).some(ref => ref === element || element.contains(ref)))
         options.outDerivedFromContent.value = true;
       return accessibleName;
@@ -796,8 +838,8 @@ function getTextAlternativeInternal(element, options) {
       if (role === 'textbox') {
         options.visitedElements.add(element);
         if (tagName === 'INPUT' || tagName === 'TEXTAREA')
-          return element.value || '';
-        return element.textContent || '';
+          return compositeString(element.value || '', element, options.collectElements);
+        return compositeString(element.textContent || '', element, options.collectElements);
       }
       if (['combobox', 'listbox'].includes(role)) {
         options.visitedElements.add(element);
@@ -813,20 +855,20 @@ function getTextAlternativeInternal(element, options) {
           selectedOptions = listbox ? queryInAriaOwned(listbox, '[aria-selected="true"]').filter(e => getAriaRole(e) === 'option') : [];
         }
         if (!selectedOptions.length && tagName === 'INPUT')
-          return element.value || '';
-        return selectedOptions.map(option => getTextAlternativeInternal(option, childOptions)).join(' ');
+          return compositeString(element.value || '', element, options.collectElements);
+        return joinCompositeString(selectedOptions.map(option => getTextAlternativeInternal(option, childOptions)), ' ', options.collectElements);
       }
       if (['progressbar', 'scrollbar', 'slider', 'spinbutton', 'meter'].includes(role)) {
         options.visitedElements.add(element);
         if (element.hasAttribute('aria-valuetext'))
-          return element.getAttribute('aria-valuetext') || '';
+          return compositeString(element.getAttribute('aria-valuetext') || '', element, options.collectElements);
         if (element.hasAttribute('aria-valuenow'))
-          return element.getAttribute('aria-valuenow') || '';
-        return element.getAttribute('value') || '';
+          return compositeString(element.getAttribute('aria-valuenow') || '', element, options.collectElements);
+        return compositeString(element.getAttribute('value') || '', element, options.collectElements);
       }
       if (role === 'menu') {
         options.visitedElements.add(element);
-        return '';
+        return emptyCompositeString();
       }
     }
   }
@@ -835,7 +877,7 @@ function getTextAlternativeInternal(element, options) {
   const ariaLabel = element.getAttribute('aria-label') || '';
   if (trimFlatString(ariaLabel)) {
     options.visitedElements.add(element);
-    return ariaLabel;
+    return compositeString(ariaLabel, element, options.collectElements);
   }
 
   // step 2e.
@@ -844,12 +886,12 @@ function getTextAlternativeInternal(element, options) {
       options.visitedElements.add(element);
       const value = element.value || '';
       if (trimFlatString(value))
-        return value;
+        return compositeString(value, element, options.collectElements);
       if (element.type === 'submit')
-        return 'Submit';
+        return compositeString('Submit', element, options.collectElements);
       if (element.type === 'reset')
-        return 'Reset';
-      return element.getAttribute('title') || '';
+        return compositeString('Reset', element, options.collectElements);
+      return compositeString(element.getAttribute('title') || '', element, options.collectElements);
     }
 
     if (tagName === 'INPUT' && element.type === 'file') {
@@ -857,7 +899,7 @@ function getTextAlternativeInternal(element, options) {
       const labels = element.labels || [];
       if (labels.length && !options.embeddedInLabelledBy)
         return getAccessibleNameFromAssociatedLabels(labels, options);
-      return 'Choose File';
+      return compositeString('Choose File', element, options.collectElements);
     }
 
     if (tagName === 'INPUT' && element.type === 'image') {
@@ -867,11 +909,11 @@ function getTextAlternativeInternal(element, options) {
         return getAccessibleNameFromAssociatedLabels(labels, options);
       const alt = element.getAttribute('alt') || '';
       if (trimFlatString(alt))
-        return alt;
+        return compositeString(alt, element, options.collectElements);
       const title = element.getAttribute('title') || '';
       if (trimFlatString(title))
-        return title;
-      return 'Submit';
+        return compositeString(title, element, options.collectElements);
+      return compositeString('Submit', element, options.collectElements);
     }
 
     if (!labelledBy && tagName === 'BUTTON') {
@@ -887,7 +929,7 @@ function getTextAlternativeInternal(element, options) {
       const labels = element.labels || [];
       if (labels.length)
         return getAccessibleNameFromAssociatedLabels(labels, options);
-      return element.getAttribute('title') || '';
+      return compositeString(element.getAttribute('title') || '', element, options.collectElements);
     }
 
     if (!labelledBy && (tagName === 'TEXTAREA' || tagName === 'SELECT' || tagName === 'INPUT')) {
@@ -899,8 +941,8 @@ function getTextAlternativeInternal(element, options) {
       const placeholder = element.getAttribute('placeholder') || '';
       const title = element.getAttribute('title') || '';
       if (!usePlaceholder || title)
-        return title;
-      return placeholder;
+        return compositeString(title, element, options.collectElements);
+      return compositeString(placeholder, element, options.collectElements);
     }
 
     if (!labelledBy && tagName === 'FIELDSET') {
@@ -913,7 +955,7 @@ function getTextAlternativeInternal(element, options) {
           });
         }
       }
-      return element.getAttribute('title') || '';
+      return compositeString(element.getAttribute('title') || '', element, options.collectElements);
     }
 
     if (!labelledBy && tagName === 'FIGURE') {
@@ -926,15 +968,15 @@ function getTextAlternativeInternal(element, options) {
           });
         }
       }
-      return element.getAttribute('title') || '';
+      return compositeString(element.getAttribute('title') || '', element, options.collectElements);
     }
 
     if (tagName === 'IMG') {
       options.visitedElements.add(element);
       const alt = element.getAttribute('alt') || '';
       if (trimFlatString(alt))
-        return alt;
-      return element.getAttribute('title') || '';
+        return compositeString(alt, element, options.collectElements);
+      return compositeString(element.getAttribute('title') || '', element, options.collectElements);
     }
 
     if (tagName === 'TABLE') {
@@ -949,15 +991,15 @@ function getTextAlternativeInternal(element, options) {
       }
       const summary = element.getAttribute('summary') || '';
       if (summary)
-        return summary;
+        return compositeString(summary, element, options.collectElements);
     }
 
     if (tagName === 'AREA') {
       options.visitedElements.add(element);
       const alt = element.getAttribute('alt') || '';
       if (trimFlatString(alt))
-        return alt;
-      return element.getAttribute('title') || '';
+        return compositeString(alt, element, options.collectElements);
+      return compositeString(element.getAttribute('title') || '', element, options.collectElements);
     }
 
     if (tagName === 'SVG' || element.ownerSVGElement) {
@@ -975,7 +1017,7 @@ function getTextAlternativeInternal(element, options) {
       const title = element.getAttribute('xlink:title') || '';
       if (trimFlatString(title)) {
         options.visitedElements.add(element);
-        return title;
+        return compositeString(title, element, options.collectElements);
       }
     }
   }
@@ -989,10 +1031,13 @@ function getTextAlternativeInternal(element, options) {
       !!options.embeddedInLabel || !!options.embeddedInNativeTextAlternative) {
     options.visitedElements.add(element);
     const accessibleName = innerAccumulatedElementText(element, childOptions);
-    const maybeTrimmed = options.embeddedInTargetElement === 'self' ? trimFlatString(accessibleName) : accessibleName;
+    const maybeTrimmed = options.embeddedInTargetElement === 'self' ? trimFlatString(accessibleName.text) : accessibleName.text;
     if (maybeTrimmed) {
-      if (options.outDerivedFromContent && insideTargetElement(options) && trimFlatString(accessibleName))
+      if (options.outDerivedFromContent && insideTargetElement(options) && trimFlatString(accessibleName.text))
         options.outDerivedFromContent.value = true;
+      // This element owns the accumulated content - record it alongside the descendants it was computed from.
+      if (accessibleName.elements)
+        accessibleName.elements.add(element);
       return accessibleName;
     }
   }
@@ -1002,22 +1047,28 @@ function getTextAlternativeInternal(element, options) {
     options.visitedElements.add(element);
     const title = element.getAttribute('title') || '';
     if (trimFlatString(title))
-      return title;
+      return compositeString(title, element, options.collectElements);
   }
 
   options.visitedElements.add(element);
-  return '';
+  return emptyCompositeString();
 }
 
 function innerAccumulatedElementText(element, options) {
   const tokens = [];
+  const elements = options.collectElements ? new Set() : undefined;
   const visit = (node, skipSlotted) => {
     if (skipSlotted && node.assignedSlot)
       return;
     if (node.nodeType === 1) {
       const style = getElementComputedStyle(node);
       const display = (style && style.display) || 'inline';
-      let token = getTextAlternativeInternal(node, options);
+      const childComposite = getTextAlternativeInternal(node, options);
+      let token = childComposite.text;
+      for (const contributor of childComposite.elements || []) {
+        if (elements)
+          elements.add(contributor);
+      }
       if (display !== 'inline' || node.nodeName === 'BR')
         token = ' ' + token + ' ';
       tokens.push(token);
@@ -1046,7 +1097,30 @@ function innerAccumulatedElementText(element, options) {
     }
   }
   tokens.push(getCSSContent(element, '::after') || '');
-  return tokens.join('');
+  return { text: tokens.join(''), elements };
+}
+
+// Upstream's `CompositeString`: a text plus, when collecting, the elements it
+// was computed from.
+function emptyCompositeString() {
+  return { text: '' };
+}
+
+function compositeString(text, element, collectElements) {
+  const elements = text && collectElements ? new Set([element]) : undefined;
+  return { text: text || '', elements };
+}
+
+function joinCompositeString(parts, separator, collectElements) {
+  let elements;
+  if (collectElements) {
+    elements = new Set();
+    for (const part of parts) {
+      for (const element of part.elements || [])
+        elements.add(element);
+    }
+  }
+  return { text: parts.map(part => part.text).join(separator), elements };
 }
 
 const kAriaSelectedRoles = ['gridcell', 'option', 'row', 'tab', 'rowheader', 'columnheader', 'treeitem'];

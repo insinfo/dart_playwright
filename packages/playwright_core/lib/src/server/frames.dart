@@ -72,6 +72,13 @@ class CoreFrame {
   /// ids ([id]) are not usable there: they are per-engine and are reused.
   final String guid = 'frame@${createGuid()}';
 
+  /// frames.ts#seq: this frame's number within the page, in the order the
+  /// frames were attached. The refs of an `ai` aria snapshot of the frame
+  /// carry it (`f3e2`), so `aria-ref=f3e2` finds its way back here; the main
+  /// frame starts at 0 and gets a new number when it navigates away from a
+  /// real document (see [onNavigated]).
+  int seq;
+
   final EventEmitter _emitter = EventEmitter();
 
   CoreFrame({
@@ -79,7 +86,7 @@ class CoreFrame {
     required this.manager,
     required this.id,
     this.parentId,
-  }) {
+  }) : seq = manager.allocateFrameSeq() {
     startNetworkIdleTimer();
   }
 
@@ -354,6 +361,7 @@ class CoreFrame {
 
   /// frames.ts#frameCommittedNewDocumentNavigation.
   void onNavigated(String newUrl, String newName, String newLoaderId) {
+    final previousUrl = url;
     url = newUrl;
     name = newName;
     // The same document reported twice (the frame tree read at startup after
@@ -387,6 +395,14 @@ class CoreFrame {
       _currentDocument = CoreDocumentInfo(documentId, null);
     }
     currentLoaderId = documentId ?? '';
+    // Re-number the main frame when it navigates away from a real document,
+    // so that aria refs (f<seq>e<n>) minted against the previous document do
+    // not accidentally resolve to elements in the new one.
+    if (identical(manager.mainFrame, this) &&
+        previousUrl.isNotEmpty &&
+        previousUrl != 'about:blank') {
+      seq = manager.allocateFrameSeq();
+    }
     clearLifecycle();
     _fireNavigation(
         CoreNavigationEvent(url, name, newDocument: _currentDocument));
@@ -704,6 +720,10 @@ class CoreFrame {
 class CoreFrameManager {
   final CorePage page;
   final _frames = <String, CoreFrame>{};
+  int _nextFrameSeq = 0;
+
+  /// frames.ts#_allocateFrameSeq.
+  int allocateFrameSeq() => _nextFrameSeq++;
   String? _mainFrameId;
   final _mainFrameCompleter = Completer<CoreFrame>();
 

@@ -99,7 +99,7 @@ AriaTemplateNode parseAriaTemplate(String text) {
   try {
     doc = loadYamlNode(text);
   } on YamlException catch (error) {
-    throw AriaTemplateParseException(error.message);
+    throw AriaTemplateParseException(_yamlErrorMessage(text, error));
   }
 
   final fragment = AriaTemplateRole('fragment');
@@ -109,7 +109,7 @@ AriaTemplateNode parseAriaTemplate(String text) {
   }
   if (doc is! YamlList) {
     throw const AriaTemplateParseException(
-        'Aria snapshot must be a YAML sequence, elements starting with "-"');
+        'Aria snapshot must be a YAML sequence, elements starting with " -"');
   }
   _convertSeq(fragment, doc);
 
@@ -207,6 +207,119 @@ String _scalarString(YamlNode node, String message) {
   throw AriaTemplateParseException(message);
 }
 
+// ------------------------------------------------------------- yaml errors
+
+/// The message upstream's `yaml` package gives for [error], as its
+/// `prettyErrors` option prints it (`... at line 1, column 12:` and the line
+/// with a caret).
+///
+/// The parser here is package:yaml, not the npm `yaml` upstream uses, and
+/// the two word their errors differently. The ones package:yaml words its own
+/// way for a case the npm package names are translated, at the position the
+/// npm package reports; the rest keep package:yaml's wording, in the same
+/// layout.
+String _yamlErrorMessage(String src, YamlException error) {
+  final span = error.span;
+  var message = error.message;
+  if (span == null) return message;
+  var start = span.start.offset;
+  var end = span.end.offset;
+  final lineStart = start == 0 ? 0 : src.lastIndexOf('\n', start - 1) + 1;
+
+  if (message.startsWith('Mapping values are not allowed here')) {
+    // `- heading: a:`: a mapping as the value of a compact mapping. The npm
+    // package points at where that value starts, after the outer `: `.
+    final before = src.substring(lineStart, start);
+    final indicator = RegExp(r':[ \t]').allMatches(before).lastOrNull;
+    if (indicator != null) {
+      var value = lineStart + indicator.start + 1;
+      while (value < start && (src[value] == ' ' || src[value] == '\t')) {
+        value++;
+      }
+      message = 'Nested mappings are not allowed in compact mappings';
+      start = value;
+      end = value + 1;
+    }
+  } else if (message.startsWith('Only expected one document')) {
+    // Content after the document's node ended, such as a sequence item
+    // indented less than the ones before it.
+    final indicator = switch (start < src.length ? src[start] : '') {
+      '-' => 'seq-item-ind',
+      '?' => 'explicit-key-ind',
+      ':' => 'map-value-ind',
+      _ => null,
+    };
+    final next = start + 1 < src.length ? src[start + 1] : ' ';
+    if (indicator != null && RegExp(r'\s').hasMatch(next)) {
+      message = 'Unexpected $indicator at node end';
+      end = start + 1;
+    }
+  }
+  return _prettifyYamlError(src, message, start, end);
+}
+
+/// Port of the npm `yaml` package's `prettifyError` (errors.ts).
+String _prettifyYamlError(String src, String message, int start, int end) {
+  final lineStarts = <int>[0];
+  for (var i = 0; i < src.length; i++) {
+    if (src[i] == '\n') lineStarts.add(i + 1);
+  }
+  // LineCounter.linePos: one-based line and column.
+  ({int line, int col}) linePos(int offset) {
+    var low = 0;
+    var high = lineStarts.length;
+    while (low < high) {
+      final mid = (low + high) >> 1;
+      if (lineStarts[mid] < offset) {
+        low = mid + 1;
+      } else {
+        high = mid;
+      }
+    }
+    if (low < lineStarts.length && lineStarts[low] == offset) {
+      return (line: low + 1, col: 1);
+    }
+    if (low == 0) return (line: 0, col: offset);
+    return (line: low, col: offset - lineStarts[low - 1] + 1);
+  }
+
+  String lineAt(int line) => src
+      .substring(lineStarts[line - 1],
+          line < lineStarts.length ? lineStarts[line] : src.length)
+      .replaceAll(RegExp(r'[\n\r]+$'), '');
+
+  final (:line, :col) = linePos(start);
+  var result = '$message at line $line, column $col';
+  if (line < 1) return result;
+  var ci = col - 1;
+  var lineStr = lineAt(line);
+  // Trim to max 80 chars, keeping col position near the middle.
+  if (ci >= 60 && lineStr.length > 80) {
+    final trimStart =
+        ci - 39 < lineStr.length - 79 ? ci - 39 : lineStr.length - 79;
+    lineStr = '…${lineStr.substring(trimStart)}';
+    ci -= trimStart - 1;
+  }
+  if (lineStr.length > 80) lineStr = '${lineStr.substring(0, 79)}…';
+  // Include previous line in context if pointing at line start.
+  if (line > 1 &&
+      RegExp(r'^ *$')
+          .hasMatch(lineStr.substring(0, ci.clamp(0, lineStr.length)))) {
+    var prev = src.substring(lineStarts[line - 2], lineStarts[line - 1]);
+    if (prev.length > 80) prev = '${prev.substring(0, 79)}…\n';
+    lineStr = prev + lineStr;
+  }
+  if (RegExp(r'[^ ]').hasMatch(lineStr)) {
+    var count = 1;
+    final endPos = linePos(end);
+    if (endPos.line == line && endPos.col > col) {
+      count = (endPos.col - col).clamp(1, 80 - ci < 1 ? 1 : 80 - ci);
+    }
+    result += ':\n\n$lineStr\n${' ' * ci}${'^' * count}\n';
+  }
+  return result;
+}
+
 // --------------------------------------------------------------- key parser
 
 /// Port of upstream's `KeyParser`: reads `role "name" [state=value]`.
@@ -232,7 +345,7 @@ class _KeyParser {
 
   Never _throw(String message, [int? offset]) {
     final at = offset ?? _pos;
-    throw AriaTemplateParseException('$message:\n\n$_input\n${' ' * at}^');
+    throw AriaTemplateParseException('$message:\n\n$_input\n${' ' * at}^\n');
   }
 
   String _readIdentifier(String type) {
@@ -474,6 +587,9 @@ bool _matchesNode(
   final children = node.children;
   final templateChildren = template.children ?? const <AriaTemplateNode>[];
   switch (template.containerMode) {
+    // An explicit `contain` restores containment inside a `deep-equal`.
+    case 'contain':
+      return _containsList(children, templateChildren);
     case 'equal':
       return _listEqual(children, templateChildren, false);
     case 'deep-equal':

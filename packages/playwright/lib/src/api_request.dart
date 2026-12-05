@@ -102,6 +102,11 @@ class APIResponseImpl implements APIResponse {
   final SecurityDetails? _securityDetails;
   final APIResponseTiming? _timing;
 
+  /// Upstream's fetch log (server/fetch.ts#_sendRequest): `→ GET <url>` and
+  /// the request headers, then `← 404 Not Found` and the response headers,
+  /// for every hop of the request. `expect(response).toBeOK()` prints it.
+  final List<String> fetchLog;
+
   APIResponseImpl({
     required String url,
     required int status,
@@ -111,6 +116,7 @@ class APIResponseImpl implements APIResponse {
     RemoteAddr? serverAddr,
     SecurityDetails? securityDetails,
     APIResponseTiming? timing,
+    this.fetchLog = const [],
   })  : _url = url,
         _status = status,
         _statusText = statusText,
@@ -583,6 +589,7 @@ class APIRequestContextImpl implements APIRequestContext {
     var authenticated = false;
     final startTime = DateTime.now().millisecondsSinceEpoch.toDouble();
     final clock = Stopwatch()..start();
+    final fetchLog = <String>[];
 
     while (true) {
       final credentials = _httpCredentials();
@@ -628,6 +635,12 @@ class APIRequestContextImpl implements APIRequestContext {
             'Basic ${base64Encode(utf8.encode('${matchingCredentials.username}:'
                 '${matchingCredentials.password}'))}');
       }
+      fetchLog.add('→ $method $uri');
+      request.headers.forEach((name, values) {
+        for (final value in values) {
+          fetchLog.add('  $name: $value');
+        }
+      });
       final requestStart = clock.elapsedMicroseconds / 1000;
       if (bytes != null) {
         // server/fetch.ts sets content-length from the body. `HttpClient`
@@ -644,6 +657,10 @@ class APIRequestContextImpl implements APIRequestContext {
           headerEntries.add((name: name, value: value));
         }
       });
+      fetchLog.add('← ${response.statusCode} ${response.reasonPhrase}');
+      for (final entry in headerEntries) {
+        fetchLog.add('  ${entry.name}: ${entry.value}');
+      }
       final body = <int>[];
       await for (final chunk in response) {
         body.addAll(chunk);
@@ -691,6 +708,7 @@ class APIRequestContextImpl implements APIRequestContext {
         statusText: response.reasonPhrase,
         headers: headerEntries,
         body: body,
+        fetchLog: fetchLog,
         serverAddr: connection == null
             ? null
             : (

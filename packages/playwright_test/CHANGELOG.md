@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.3.0
+
+- Requires `playwright` 0.2.4.
+- Breaking: `toHaveAttribute(name, value)` takes the value as a required
+  positional argument, `null` meaning "the attribute is present", so that
+  `timeout` and `ignoreCase` can be passed per call as upstream does:
+  `toHaveAttribute('disabled')` becomes `toHaveAttribute('disabled', null)`.
+- The matchers are upstream's: failures are formatted by
+  `formatMatcherMessage` (`expect(locator).toHaveText(expected) failed`,
+  expected/received, diff, `Timeout:` and the call log), and each takes the
+  options upstream's does (`timeout`, `ignoreCase`, `useInnerText`,
+  `checked`, `indeterminate`, `visible`, `attached`, `enabled`, `editable`,
+  `ratio`, `signal`...).
+- New: `toHaveAccessibleErrorMessage`, `toContainClass`; `toHaveText`,
+  `toContainText` and `toHaveClass` take lists; `toHaveURL` takes a
+  predicate.
+- `toMatchAriaSnapshot` is upstream's (`toMatchAriaSnapshot.ts`): the template
+  is unshifted, a parse error fails at once, and the failure shows the diff
+  and the call log.
+- `ExpectError.matcherResult` (`MatcherResult`: name, expected, actual,
+  message, pass, log, timeout, ariaSnapshot, diff, attachments), also on
+  `toHaveScreenshot` failures.
+
 ## 0.2.1
 
 - Requires `playwright` 0.2.3.

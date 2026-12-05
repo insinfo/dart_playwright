@@ -107,8 +107,8 @@ class AccessibilityNode {
   ///
   /// It is an index into one snapshot, not a handle on an element: it does not
   /// survive a new snapshot of a changed page, and it is not upstream's
-  /// `[ref=e12]`, which only its `ai` mode assigns and which this port does
-  /// not compute.
+  /// `[ref=e12]`, which only its `ai` mode assigns (see
+  /// `AriaSnapshotMode.ai`).
   final String ref;
 
   AccessibilityNode({

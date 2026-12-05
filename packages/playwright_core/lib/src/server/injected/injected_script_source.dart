@@ -13,8 +13,8 @@
 // that the Dart port needs: `packages/injected/src/domUtils.ts`,
 // `selectorUtils.ts`, `roleUtils.ts`, `roleSelectorEngine.ts`,
 // `layoutSelectorUtils.ts`, `selectorEvaluator.ts`, the `internal:*` engines
-// of `injectedScript.ts`, the aria tree of `ariaSnapshot.ts` with the
-// `normalizePlugins` of `ariaSnapshotDistiller.ts`, plus
+// of `injectedScript.ts` (and its `aria-ref` engine), the aria tree of
+// `ariaSnapshot.ts` with the distiller of `ariaSnapshotDistiller.ts`, plus
 // `packages/isomorphic/stringUtils.ts#normalizeWhiteSpace`, the
 // `cssTokenizer.ts`/`cssParser.ts` pair and the `yamlEscape*` helpers of
 // `packages/isomorphic/yaml.ts`.
@@ -43,14 +43,11 @@
 // * `getCSSContent` parses `content:` with a small hand-rolled scanner instead
 //   of the CSS tokenizer; it handles quoted strings, `attr()` and the
 //   `/ "alt text"` form, which is what the property is used for in practice.
-// * Accessible-name computation returns plain text; upstream also collects the
-//   contributing elements, which only the `ai` mode of its aria snapshots
-//   needs (to drop names that merely repeat rendered content).
-// * The aria tree ports upstream's `default` mode only, and holds no element
-//   references, so there are no `ref=` handles, no `box`/`cursor`, no
-//   `[active]` marker and no descent into iframes. Upstream's per-call aria
-//   caches are not ported either: the tree is built for a test page, not for
-//   an editor's live outline.
+// * The aria tree ports upstream's `default` and `ai` modes (not `codegen` nor
+//   `autoexpect`). The iframes of an `ai` snapshot are stitched in by the Dart
+//   side, as upstream's server does. Upstream's per-call aria caches are not
+//   ported: the tree is built for a test page, not for an editor's live
+//   outline.
 library;
 
 import 'injected_css_engine_source.dart';
@@ -345,8 +342,18 @@ function queryEngine(cache, scope, part) {
     case 'testid': return queryTestId(scope, part.names, part.text);
     case 'role': return queryRole(scope, part);
     case 'custom': return queryCustom(scope, part);
+    case 'ariaRef': return queryAriaRef(part.body);
     default: throw new Error('Unknown selector engine: ' + part.engine);
   }
+}
+
+// injectedScript.ts#_createAriaRefEngine: the element the last aria snapshot
+// of this document gave the ref, wherever the query starts.
+let lastAriaSnapshotForQuery;
+
+function queryAriaRef(ref) {
+  const info = lastAriaSnapshotForQuery && lastAriaSnapshotForQuery.info.get(ref);
+  return info && info.element.isConnected ? [info.element] : [];
 }
 
 // A `selectors.register` engine. The part carries the engine's source, so
@@ -528,6 +535,7 @@ function describeSelector(parts) {
       case 'attr': return 'internal:attr=[' + part.name + '=' + describeText(part.text) + ']';
       case 'testid': return 'internal:testid=[' + part.names.join(',') + '=' + describeText(part.text) + ']';
       case 'custom': return part.name + '=' + part.body;
+      case 'ariaRef': return 'aria-ref=' + part.body;
       case 'role': return 'internal:role=' + part.role + (part.name ? '[name=' + describeText(part.name) + ']' : '');
       case 'nth': return 'nth=' + part.index;
       case 'visible': return 'visible=' + part.value;
@@ -1325,14 +1333,14 @@ function selectText(node) {
 // ------------------------------------------------------------ aria snapshot
 //
 // Hand port of upstream `packages/injected/src/ariaSnapshot.ts` (tree building
-// and YAML rendering), `ariaSnapshotDistiller.ts` (the two `normalizePlugins`)
-// and `yamlEscapeKeyIfNeeded`/`yamlEscapeValueIfNeeded` from
+// and YAML rendering), `ariaSnapshotDistiller.ts` (`normalizePlugins` and
+// `aiPlugins`) and `yamlEscapeKeyIfNeeded`/`yamlEscapeValueIfNeeded` from
 // `packages/isomorphic/yaml.ts`.
 //
-// Only upstream's `default` mode is ported - the tree that
-// `toMatchAriaSnapshot` compares against. The `ai`, `codegen` and `autoexpect`
-// modes, element refs, `box`/`cursor`/`active`, iframe descent and the five
-// extra `aiPlugins` of the distiller are not.
+// The `default` mode - the tree that `toMatchAriaSnapshot` compares against -
+// and the `ai` mode, with its element refs, `cursor`/`active` markers, iframe
+// refs and the `aiPlugins` of the distiller. The `codegen` and `autoexpect`
+// modes are not ported.
 
 // https://www.w3.org/TR/wai-aria-1.2/#aria-invalid
 const kAriaInvalidRoles = ['application', 'checkbox', 'columnheader', 'combobox', 'gridcell', 'listbox', 'radiogroup', 'rowheader', 'searchbox', 'slider', 'spinbutton', 'switch', 'textbox', 'tree'];
@@ -1356,22 +1364,82 @@ function truncateDataUrl(url) {
   return url.slice(0, comma + 1) + '…';
 }
 
-function toAriaNode(element, options) {
-  if (element.nodeName === 'IFRAME' || element.nodeName === 'FRAME')
-    return { role: 'iframe', name: '', children: [], props: {} };
+// Upstream keeps the element of each aria node under a symbol, out of the
+// node's JSON: the `box` of `renderAriaTreeAsJSON` is measured on it.
+const kAriaNodeElementSymbol = Symbol('element');
+
+function ariaNodeElement(ariaNode) {
+  return ariaNode[kAriaNodeElementSymbol];
+}
+
+function setAriaNodeElement(ariaNode, element) {
+  ariaNode[kAriaNodeElementSymbol] = element;
+}
+
+// `ariaSnapshot.ts#lastRef`: the last `e<n>` handed out in this document.
+let lastAriaRef = 0;
+
+// ariaSnapshot.ts#computeAriaRef: an element keeps its ref for as long as its
+// role and name stay the same.
+function computeAriaRef(ariaNode, options) {
+  if (options.refs === 'none')
+    return;
+  if (options.refs === 'interactable' && (!ariaNode.box.visible || !ariaNode.receivesPointerEvents))
+    return;
+
+  const element = ariaNodeElement(ariaNode);
+  let ariaRef = element._ariaRef;
+  if (!ariaRef || ariaRef.role !== ariaNode.role || ariaRef.name !== ariaNode.name) {
+    ariaRef = { role: ariaNode.role, name: ariaNode.name, ref: (options.refPrefix || '') + 'e' + (++lastAriaRef) };
+    element._ariaRef = ariaRef;
+  }
+  ariaNode.ref = ariaRef.ref;
+}
+
+// `nameSourceElements` collects, per node, the elements its accessible name
+// was computed from; only the `ai` mode's distiller reads it.
+function toAriaNode(element, options, nameSourceElements) {
+  const active = element.ownerDocument.activeElement === element && element.ownerDocument.hasFocus();
+  if (element.nodeName === 'IFRAME' || element.nodeName === 'FRAME') {
+    const ariaNode = {
+      role: 'iframe',
+      name: '',
+      children: [],
+      props: {},
+      box: computeBox(element),
+      receivesPointerEvents: true,
+      active,
+    };
+    setAriaNodeElement(ariaNode, element);
+    computeAriaRef(ariaNode, options);
+    return ariaNode;
+  }
 
   const defaultRole = options.includeGenericRole ? 'generic' : null;
   const role = getAriaRole(element) || defaultRole;
   if (!role || role === 'presentation' || role === 'none')
     return null;
 
-  const name = normalizeWhiteSpace(getElementAccessibleName(element, false));
+  const accessibleName = getElementAccessibleNameWithElements(element, false);
+  const receivesEvents = receivesPointerEvents(element);
   const box = computeBox(element);
   if (role === 'generic' && box.inline && element.childNodes.length === 1 &&
       element.childNodes[0].nodeType === 3)
     return null;
 
-  const result = { role, name, children: [], props: {} };
+  const result = {
+    role,
+    name: normalizeWhiteSpace(accessibleName.text),
+    children: [],
+    props: {},
+    box,
+    receivesPointerEvents: receivesEvents,
+    active,
+  };
+  setAriaNodeElement(result, element);
+  if (nameSourceElements)
+    nameSourceElements.set(result, accessibleName.elements);
+  computeAriaRef(result, options);
 
   if (kAriaCheckedRoles.includes(role))
     result.checked = getAriaChecked(element);
@@ -1413,18 +1481,56 @@ function toAriaNode(element, options) {
   return result;
 }
 
+// ariaSnapshot.ts#toInternalOptions. `includeGenericRole` is also honoured
+// outside the `ai` mode: the port's `accessibilitySnapshot` asks for it.
+function toAriaInternalOptions(options) {
+  const renderBoxes = options.boxes;
+  if (options.mode === 'ai') {
+    // For AI consumption.
+    return {
+      visibility: 'ariaOrVisible',
+      refs: 'interactable',
+      refPrefix: options.refPrefix,
+      includeGenericRole: true,
+      renderActive: !options.doNotRenderActive,
+      renderCursorPointer: true,
+      renderBoxes,
+    };
+  }
+  if (options.mode === 'autoexpect') {
+    // To auto-generate assertions on visible elements.
+    return { visibility: 'ariaAndVisible', refs: 'none', renderBoxes, includeGenericRole: options.includeGenericRole };
+  }
+  // To match aria snapshot.
+  return { visibility: 'aria', refs: 'none', renderBoxes, includeGenericRole: options.includeGenericRole };
+}
+
 // Builds upstream's aria tree rooted at `rootElement`. Returns the `fragment`
 // root whose children are the real nodes; string children are text.
 function generateAriaTree(rootElement, options) {
-  const visited = new Set();
-  const root = { role: 'fragment', name: '', children: [], props: {} };
+  return generateAriaSnapshot(rootElement, options).root;
+}
 
-  const visit = (ariaNode, node) => {
+// ariaSnapshot.ts#generateAriaTree: the tree plus, in the `ai` mode, the
+// element behind each ref (`info`), the ref of each element (`refs`) and the
+// refs of the iframes, whose content the caller stitches in.
+function generateAriaSnapshot(rootElement, publicOptions) {
+  const options = toAriaInternalOptions(publicOptions);
+  const visited = new Set();
+  // For each node, the elements that contributed to its accessible name.
+  const nameSourceElements = new Map();
+  const root = { role: 'fragment', name: '', children: [], props: {}, box: computeBox(rootElement), receivesPointerEvents: true };
+  setAriaNodeElement(root, rootElement);
+  const snapshot = { root, info: new Map(), refs: new Map(), iframeRefs: [] };
+
+  const visit = (ariaNode, node, parentElementVisible) => {
     if (visited.has(node))
       return;
     visited.add(node);
 
     if (node.nodeType === 3 && node.nodeValue) {
+      if (!parentElementVisible)
+        return;
       const text = node.nodeValue;
       // <textarea>AAA</textarea> should not report AAA as a child of the textarea.
       if (ariaNode.role !== 'textbox' && text)
@@ -1436,11 +1542,16 @@ function generateAriaTree(rootElement, options) {
       return;
 
     const element = node;
-    // Upstream's `visibility: 'aria'`: a subtree hidden for aria has no aria
-    // nodes at all, so it can be skipped whole - and so `parentElementVisible`
-    // is always true here, unlike in the modes that keep visually visible but
-    // aria-hidden nodes.
-    if (isElementHiddenForAria(element))
+    const isElementVisibleForAria = !isElementHiddenForAria(element);
+    let visible = isElementVisibleForAria;
+    if (options.visibility === 'ariaOrVisible')
+      visible = isElementVisibleForAria || isElementVisible(element);
+    if (options.visibility === 'ariaAndVisible')
+      visible = isElementVisibleForAria && isElementVisible(element);
+
+    // Optimization: if we only consider aria visibility, we can skip child
+    // elements because they will not be visible for aria as well.
+    if (options.visibility === 'aria' && !visible)
       return;
 
     const ariaChildren = [];
@@ -1453,13 +1564,35 @@ function generateAriaTree(rootElement, options) {
       }
     }
 
-    const childAriaNode = toAriaNode(element, options);
-    if (childAriaNode)
+    const childAriaNode = visible ? toAriaNode(element, options, nameSourceElements) : null;
+    if (childAriaNode && (element.getAttribute('aria-hidden') || '').toLowerCase() === 'true')
+      childAriaNode.props['aria-hidden'] = 'true';
+    let elementInfo;
+    if (childAriaNode) {
+      if (childAriaNode.ref) {
+        elementInfo = { element, nameFromContentRefs: [] };
+        snapshot.info.set(childAriaNode.ref, elementInfo);
+        snapshot.refs.set(element, childAriaNode.ref);
+        if (childAriaNode.role === 'iframe')
+          snapshot.iframeRefs.push(childAriaNode.ref);
+      }
       ariaNode.children.push(childAriaNode);
-    processElement(childAriaNode || ariaNode, element, ariaChildren);
+    }
+    processElement(childAriaNode || ariaNode, element, ariaChildren, visible);
+
+    // Now that the subtree is processed, every descendant that contributed to
+    // this node's accessible name has its ref assigned, so we can resolve
+    // those refs as the name's origins.
+    if (elementInfo) {
+      for (const contributor of nameSourceElements.get(childAriaNode) || []) {
+        const ref = snapshot.refs.get(contributor);
+        if (ref && ref !== childAriaNode.ref)
+          elementInfo.nameFromContentRefs.push(ref);
+      }
+    }
   };
 
-  function processElement(ariaNode, element, ariaChildren) {
+  function processElement(ariaNode, element, ariaChildren, parentElementVisible) {
     // Surround every element with spaces for the sake of concatenated text nodes.
     const style = getElementComputedStyle(element);
     const display = (style && style.display) || 'inline';
@@ -1471,20 +1604,20 @@ function generateAriaTree(rootElement, options) {
     const assignedNodes = element.nodeName === 'SLOT' ? element.assignedNodes() : [];
     if (assignedNodes.length) {
       for (const child of assignedNodes)
-        visit(ariaNode, child);
+        visit(ariaNode, child, parentElementVisible);
     } else {
       for (let child = element.firstChild; child; child = child.nextSibling) {
         if (!child.assignedSlot)
-          visit(ariaNode, child);
+          visit(ariaNode, child, parentElementVisible);
       }
       if (element.shadowRoot) {
         for (let child = element.shadowRoot.firstChild; child; child = child.nextSibling)
-          visit(ariaNode, child);
+          visit(ariaNode, child, parentElementVisible);
       }
     }
 
     for (const child of ariaChildren)
-      visit(ariaNode, child);
+      visit(ariaNode, child, parentElementVisible);
 
     ariaNode.children.push(getCSSContent(element, '::after') || '');
 
@@ -1502,9 +1635,12 @@ function generateAriaTree(rootElement, options) {
       ariaNode.props['placeholder'] = element.getAttribute('placeholder');
   }
 
-  visit(root, rootElement);
-  distillAriaNode(root);
-  return root;
+  visit(root, rootElement, true);
+  if (publicOptions.mode === 'ai')
+    runAriaDistillerPlugins(snapshot, kAiDistillerPlugins, publicOptions);
+  else
+    distillAriaNode(root);
+  return snapshot;
 }
 
 // The `mergeStringChildren` plugin: the tree builder emits raw text tokens -
@@ -1562,6 +1698,197 @@ function distillAriaNode(node) {
   node.children = children;
   mergeStringChildren(node);
 }
+
+// ariaSnapshotDistiller.ts, the `ai` preset. Distillation makes the snapshot
+// less verbose without losing information: after the full tree is built, a
+// single traversal applies the chained plugins below, babel-style. Each plugin
+// is a visitor: `enter` runs pre-order, `exit` runs post-order after the
+// children were traversed - and possibly removed, unwrapped or inlined. Either
+// hook can detach the node by returning 'remove' (from `enter`, the subtree is
+// then not traversed and no further hooks run for it), or replace the node
+// with its children by returning 'unwrap' (from `enter`, the hoisted children
+// are re-visited in the node's place; from `exit`, they were already traversed
+// and are spliced in as is). Plugins mutate the tree in place;
+// `snapshot.info` and `snapshot.refs` are left intact, so refs of removed
+// nodes still resolve through the aria-ref selector engine.
+//
+// The `default` mode keeps `distillAriaNode` above, the same two
+// `normalizePlugins` as one hand-written traversal.
+function runAriaDistillerPlugins(snapshot, plugins, options) {
+  const ctx = { snapshot, depth: -1, maxDepth: options.depth, ancestors: [], pendingContentRefs: new Set() };
+  const traverse = (node, depth) => {
+    const children = [];
+    const visitChild = child => {
+      if (typeof child === 'string') {
+        children.push(child);
+        return;
+      }
+      ctx.depth = depth + 1;
+      for (const plugin of plugins) {
+        const result = plugin.enter ? plugin.enter(child, ctx) : undefined;
+        if (result === 'remove')
+          return;
+        if (result === 'unwrap') {
+          child.children.forEach(visitChild);
+          return;
+        }
+      }
+      traverse(child, depth + 1);
+      ctx.depth = depth + 1;
+      for (const plugin of plugins) {
+        const result = plugin.exit ? plugin.exit(child, ctx) : undefined;
+        if (result === 'remove')
+          return;
+        if (result === 'unwrap') {
+          children.push(...child.children);
+          return;
+        }
+      }
+      children.push(child);
+    };
+    ctx.ancestors.push(node);
+    node.children.forEach(visitChild);
+    ctx.ancestors.pop();
+    node.children = children;
+  };
+  // Hooks run on the root as well, but the root cannot be removed or unwrapped.
+  for (const plugin of plugins) {
+    if (plugin.enter)
+      plugin.enter(snapshot.root, ctx);
+  }
+  traverse(snapshot.root, -1);
+  ctx.depth = -1;
+  for (const plugin of plugins) {
+    if (plugin.exit)
+      plugin.exit(snapshot.root, ctx);
+  }
+}
+
+// A generic node whose only content is text - it carries no structure of its own.
+function isLeafGenericAriaNode(node) {
+  return node.role === 'generic' && node.children.every(child => typeof child === 'string');
+}
+
+// Removing the click target root would hide an actionable element from the snapshot.
+function isClickTargetRoot(node, ctx) {
+  return !!node.ref && hasPointerCursor(node) && !ctx.ancestors.some(ancestor => !!ancestor.ref && hasPointerCursor(ancestor));
+}
+
+// Only unwrap a generic that encloses at most one element, logical grouping
+// still makes sense, even if it is not ref-able. The decision is made on
+// `exit`, so nested wrappers collapse bottom-up. A generic emptied by the
+// other plugins is dropped, unless it is the click target root, for example
+// an icon-only button.
+const kUnwrapSingleChildGenericsPlugin = {
+  name: 'unwrapSingleChildGenerics',
+  exit(node, ctx) {
+    if (node.role !== 'generic' || node.name || node.children.length > 1 || !node.children.every(child => typeof child !== 'string' && !!child.ref))
+      return;
+    if (!node.children.length && isClickTargetRoot(node, ctx))
+      return;
+    return 'unwrap';
+  },
+};
+
+// A decorative image - role `img` with no accessible name and no content -
+// carries no information. A clickable image outside of any clickable
+// container is not decorative though - e.g. a bare svg icon acting as a
+// button - and is kept.
+const kRemoveNamelessImagesPlugin = {
+  name: 'removeNamelessImages',
+  exit(node, ctx) {
+    if (node.role === 'img' && !node.name && !node.children.length && !isClickTargetRoot(node, ctx))
+      return 'remove';
+  },
+};
+
+// The node's accessible name is derived from content; when every node that
+// contributed to it is represented in the output anyway, the name would just
+// repeat that content and is dropped. Single-pass bookkeeping over the shared
+// `pendingContentRefs` set: entering a node clears its own ref - it is now
+// represented - except for leaf generics, which only exist to supply text and
+// are dropped by `removeNameRepeatingChild` once a kept name shows it. On
+// exit, either every contributor was cleared and the name goes, or the kept
+// name now represents its contributors, so they are cleared for the benefit
+// of the ancestors.
+const kRemoveRedundantNamesPlugin = {
+  name: 'removeRedundantNames',
+  enter(node, ctx) {
+    if (!node.ref)
+      return;
+    const info = ctx.snapshot.info.get(node.ref);
+    for (const ref of (info && info.nameFromContentRefs) || [])
+      ctx.pendingContentRefs.add(ref);
+    const beyondDepth = !!ctx.maxDepth && ctx.depth > ctx.maxDepth;
+    if (!beyondDepth && !isLeafGenericAriaNode(node))
+      ctx.pendingContentRefs.delete(node.ref);
+  },
+  exit(node, ctx) {
+    if (!node.ref)
+      return;
+    const info = ctx.snapshot.info.get(node.ref);
+    const nameFromContentRefs = info && info.nameFromContentRefs;
+    if (!nameFromContentRefs || !nameFromContentRefs.length)
+      return;
+    if (nameFromContentRefs.every(ref => !ctx.pendingContentRefs.has(ref))) {
+      node.name = '';
+    } else {
+      for (const ref of nameFromContentRefs)
+        ctx.pendingContentRefs.delete(ref);
+    }
+  },
+};
+
+// A generic whose whole content is a piece of text - a single text child, or
+// just an accessible name - that repeats the parent's accessible name adds no
+// information, so it removes itself. The removed text then only survives
+// through the names derived from it, so the node's ref is marked pending
+// again, and `removeRedundantNames` keeps those names.
+const kRemoveNameRepeatingChildPlugin = {
+  name: 'removeNameRepeatingChild',
+  exit(node, ctx) {
+    const parent = ctx.ancestors[ctx.ancestors.length - 1];
+    if (!parent || !parent.name || node.role !== 'generic' || node.active || Object.keys(node.props).length)
+      return;
+    const singleTextChild = node.children.length === 1 && typeof node.children[0] === 'string' ? node.children[0] : undefined;
+    const text = node.name ? (node.children.length ? undefined : node.name) : singleTextChild;
+    if (text && text === parent.name) {
+      if (node.ref)
+        ctx.pendingContentRefs.add(node.ref);
+      return 'remove';
+    }
+  },
+};
+
+// A generic whose only child is a nameless leaf generic inlines that child's
+// text: `generic: - generic: "text"` becomes `generic: "text"`. Runs
+// post-order, so chains collapse bottom-up.
+const kInlineTextIntoGenericPlugin = {
+  name: 'inlineTextIntoGeneric',
+  exit(node) {
+    if (node.role !== 'generic' || Object.keys(node.props).length || node.children.length !== 1)
+      return;
+    const child = node.children[0];
+    if (typeof child === 'string')
+      return;
+    if (child.role !== 'generic' || child.name || child.active || Object.keys(child.props).length)
+      return;
+    if (child.children.length === 1 && typeof child.children[0] === 'string')
+      node.children = [child.children[0]];
+  },
+};
+
+// The ai preset compresses the snapshot on top of normalization. On exit,
+// text is first inlined into the node, so that `removeNameRepeatingChild`
+// faces the real parent when it compares.
+const kAiDistillerPlugins = [
+  { name: 'mergeStringChildren', exit: mergeStringChildren },
+  kRemoveNamelessImagesPlugin,
+  kRemoveRedundantNamesPlugin,
+  kInlineTextIntoGenericPlugin,
+  kRemoveNameRepeatingChildPlugin,
+  kUnwrapSingleChildGenericsPlugin,
+];
 
 function yamlStringNeedsQuotes(str) {
   if (str.length === 0)
@@ -1623,45 +1950,91 @@ function yamlEscapeValueIfNeeded(str) {
   }) + '"';
 }
 
-function renderAriaTree(root) {
-  const lines = [];
-  const indent = depth => '  '.repeat(depth);
+function hasPointerCursor(ariaNode) {
+  return !!ariaNode.box && ariaNode.box.cursor === 'pointer';
+}
 
-  const createKey = ariaNode => {
-    let key = ariaNode.role;
-    // Yaml has a limit of 1024 characters per key, and we leave some space for
-    // role and attributes.
-    if (ariaNode.name && ariaNode.name.length <= 900) {
-      const name = ariaNode.name;
-      const stringifiedName = name.startsWith('/') && name.endsWith('/') ? name : JSON.stringify(name);
-      key += ' ' + stringifiedName;
-    }
-    if (ariaNode.checked === 'mixed')
-      key += ' [checked=mixed]';
-    if (ariaNode.checked === true)
-      key += ' [checked]';
+// Port of `ariaSnapshot.ts#renderAriaTreeAsJSON`: the tree as upstream's
+// `AriaSnapshotJSON`, the shape both `ariaSnapshotJSON()` and the YAML come
+// from. `depth` stops below the nodes at that depth (a single text child is
+// still rendered), `boxes` adds each element's rounded client rect.
+function renderAriaTreeAsJSON(root, options) {
+  options = options || {};
+  const visit = (ariaNode, depth, renderCursorPointer) => {
+    // Upstream's `iframeDepths`: how deep each rendered iframe is, so the
+    // caller knows how much depth is left for the frame's own snapshot.
+    if (ariaNode.role === 'iframe' && ariaNode.ref && options.iframeDepths)
+      options.iframeDepths[ariaNode.ref] = depth;
+    const node = { role: ariaNode.role };
+    if (ariaNode.name)
+      node.name = ariaNode.name;
+    if (ariaNode.checked === 'mixed' || ariaNode.checked === true)
+      node.checked = ariaNode.checked;
     if (ariaNode.disabled)
-      key += ' [disabled]';
+      node.disabled = true;
     if (ariaNode.expanded)
-      key += ' [expanded]';
-    if (ariaNode.invalid === 'grammar' || ariaNode.invalid === 'spelling')
-      key += ' [invalid=' + ariaNode.invalid + ']';
-    if (ariaNode.invalid === true)
-      key += ' [invalid]';
+      node.expanded = true;
+    if (ariaNode.active && options.renderActive)
+      node.active = true;
+    if (ariaNode.invalid)
+      node.invalid = ariaNode.invalid;
     if (ariaNode.level)
-      key += ' [level=' + ariaNode.level + ']';
-    if (ariaNode.pressed === 'mixed')
-      key += ' [pressed=mixed]';
-    if (ariaNode.pressed === true)
-      key += ' [pressed]';
+      node.level = ariaNode.level;
+    if (ariaNode.pressed === 'mixed' || ariaNode.pressed === true)
+      node.pressed = ariaNode.pressed;
     if (ariaNode.selected === true)
-      key += ' [selected]';
-    return key;
+      node.selected = true;
+    if (ariaNode.ref) {
+      node.ref = ariaNode.ref;
+      if (renderCursorPointer && hasPointerCursor(ariaNode))
+        node.cursor = 'pointer';
+    }
+    if (options.boxes) {
+      const element = ariaNodeElement(ariaNode);
+      if (element) {
+        const r = element.getBoundingClientRect();
+        node.box = { x: Math.round(r.x), y: Math.round(r.y), width: Math.round(r.width), height: Math.round(r.height) };
+      }
+    }
+    if (ariaNode.props.url !== undefined)
+      node.url = ariaNode.props.url;
+    if (ariaNode.props.placeholder !== undefined)
+      node.placeholder = ariaNode.props.placeholder;
+    if (ariaNode.props['aria-hidden'] !== undefined)
+      node.ariaHidden = true;
+
+    const singleTextChild = ariaNode.children.length === 1 && typeof ariaNode.children[0] === 'string' ? ariaNode.children[0] : undefined;
+    const isAtDepthLimit = !!options.depth && depth === options.depth;
+    if (singleTextChild !== undefined) {
+      node.text = singleTextChild;
+    } else if (!isAtDepthLimit && ariaNode.children.length) {
+      const inCursorPointer = !!ariaNode.ref && renderCursorPointer && hasPointerCursor(ariaNode);
+      node.children = ariaNode.children.map(child => {
+        if (typeof child === 'string')
+          return child;
+        return visit(child, depth + 1, renderCursorPointer && !inCursorPointer);
+      });
+    }
+    return node;
   };
 
-  const getSingleTextChild = ariaNode =>
-      ariaNode.children.length === 1 && typeof ariaNode.children[0] === 'string' &&
-          !Object.keys(ariaNode.props).length ? ariaNode.children[0] : undefined;
+  const json = [];
+  // Do not render the root fragment, just its children.
+  const nodesToRender = root.role === 'fragment' ? root.children : [root];
+  for (const nodeToRender of nodesToRender) {
+    if (typeof nodeToRender === 'string')
+      json.push({ role: 'text', text: nodeToRender });
+    else
+      json.push(visit(nodeToRender, 0, !!options.renderCursorPointer));
+  }
+  return json;
+}
+
+// Port of `ariaSnapshotRenderer.ts#renderAriaSnapshotAsYaml`, without the
+// `convertStringsToRegex` option of upstream's `codegen` mode.
+function renderAriaSnapshotAsYaml(snapshot) {
+  const lines = [];
+  const indent = depth => '  '.repeat(depth);
 
   const visitText = (text, depth) => {
     const escaped = yamlEscapeValueIfNeeded(text);
@@ -1669,40 +2042,97 @@ function renderAriaTree(root) {
       lines.push(indent(depth) + '- text: ' + escaped);
   };
 
-  const visit = (ariaNode, depth) => {
-    const escapedKey = indent(depth) + '- ' + yamlEscapeKeyIfNeeded(createKey(ariaNode));
-    const singleTextChild = getSingleTextChild(ariaNode);
-    const hasNoChildren = singleTextChild === undefined && !ariaNode.children.length;
+  const createKey = node => {
+    let key = node.role;
+    // Yaml has a limit of 1024 characters per key, and we leave some space for
+    // role and attributes.
+    if (node.name && node.name.length <= 900) {
+      const name = node.name;
+      if (name) {
+        const stringifiedName = name.startsWith('/') && name.endsWith('/') ? name : JSON.stringify(name);
+        key += ' ' + stringifiedName;
+      }
+    }
+    if (node.checked === 'mixed')
+      key += ' [checked=mixed]';
+    if (node.checked === true)
+      key += ' [checked]';
+    if (node.disabled)
+      key += ' [disabled]';
+    if (node.expanded)
+      key += ' [expanded]';
+    if (node.active)
+      key += ' [active]';
+    if (node.invalid === 'grammar' || node.invalid === 'spelling')
+      key += ' [invalid=' + node.invalid + ']';
+    if (node.invalid === true)
+      key += ' [invalid]';
+    if (node.level)
+      key += ' [level=' + node.level + ']';
+    if (node.pressed === 'mixed')
+      key += ' [pressed=mixed]';
+    if (node.pressed === true)
+      key += ' [pressed]';
+    if (node.selected === true)
+      key += ' [selected]';
+    if (node.ariaHidden)
+      key += ' [aria-hidden]';
+    if (node.ref) {
+      key += ' [ref=' + node.ref + ']';
+      if (node.cursor === 'pointer')
+        key += ' [cursor=pointer]';
+    }
+    if (node.box)
+      key += ' [box=' + node.box.x + ',' + node.box.y + ',' + node.box.width + ',' + node.box.height + ']';
+    return key;
+  };
 
-    if (hasNoChildren && !Object.keys(ariaNode.props).length) {
+  const visit = (node, depth) => {
+    if (node.role === 'text') {
+      visitText(node.text || '', depth);
+      return;
+    }
+
+    const escapedKey = indent(depth) + '- ' + yamlEscapeKeyIfNeeded(createKey(node));
+    const props = [];
+    if (node.url !== undefined)
+      props.push(['url', node.url]);
+    if (node.placeholder !== undefined)
+      props.push(['placeholder', node.placeholder]);
+
+    if (node.text === undefined && !props.length && !(node.children && node.children.length)) {
       // Leaf node without children.
       lines.push(escapedKey);
-    } else if (singleTextChild !== undefined) {
+    } else if (node.text !== undefined && !props.length) {
       // Leaf node with just some text inside.
-      lines.push(escapedKey + ': ' + yamlEscapeValueIfNeeded(singleTextChild));
+      lines.push(escapedKey + ': ' + yamlEscapeValueIfNeeded(node.text));
     } else {
       // Node with (optional) props and some children.
       lines.push(escapedKey + ':');
-      for (const name of Object.keys(ariaNode.props))
-        lines.push(indent(depth + 1) + '- /' + name + ': ' + yamlEscapeValueIfNeeded(ariaNode.props[name]));
-      for (const child of ariaNode.children) {
-        if (typeof child === 'string')
-          visitText(child, depth + 1);
-        else
-          visit(child, depth + 1);
+      for (const [name, value] of props)
+        lines.push(indent(depth + 1) + '- /' + name + ': ' + yamlEscapeValueIfNeeded(value));
+      if (node.text !== undefined) {
+        visitText(node.text, depth + 1);
+      } else {
+        for (const child of node.children || []) {
+          if (typeof child === 'string')
+            visitText(child, depth + 1);
+          else
+            visit(child, depth + 1);
+        }
       }
     }
   };
 
-  // Do not render the root fragment, just its children.
-  const nodesToRender = root.role === 'fragment' ? root.children : [root];
-  for (const nodeToRender of nodesToRender) {
-    if (typeof nodeToRender === 'string')
-      visitText(nodeToRender, 0);
-    else
-      visit(nodeToRender, 0);
-  }
+  for (const node of snapshot)
+    visit(node, 0);
   return lines.join('\n');
+}
+
+// The aria tree as upstream's snapshot YAML: `renderAriaTreeAsJSON` followed
+// by `renderAriaSnapshotAsYaml`, as in `injectedScript.ts#ariaSnapshot`.
+function renderAriaTree(root, options) {
+  return renderAriaSnapshotAsYaml(renderAriaTreeAsJSON(root, options));
 }
 
 // The element upstream snapshots a whole frame from: `body`, or the `frameset`
@@ -1874,6 +2304,365 @@ function unmaskElements() {
     container.remove();
 }
 
+// ------------------------------------------------------------ expect
+
+// Ports injectedScript.ts#ExpectedTextMatcher. `expected` is upstream's
+// ExpectedTextValue: { string, regexSource, regexFlags, matchSubstring,
+// normalizeWhiteSpace, ignoreCase }.
+function ExpectedTextMatcher(expected) {
+  this._normalizeWhiteSpace = expected.normalizeWhiteSpace;
+  this._ignoreCase = expected.ignoreCase;
+  this._string = expected.matchSubstring ? undefined : this.normalize(expected.string);
+  this._substring = expected.matchSubstring ? this.normalize(expected.string) : undefined;
+  if (expected.regexSource) {
+    const flags = new Set((expected.regexFlags || '').split(''));
+    if (expected.ignoreCase === false)
+      flags.delete('i');
+    if (expected.ignoreCase === true)
+      flags.add('i');
+    this._regex = new RegExp(expected.regexSource, [...flags].join(''));
+  }
+}
+
+ExpectedTextMatcher.prototype.matches = function(text) {
+  if (!this._regex)
+    text = this.normalize(text);
+  if (this._string !== undefined)
+    return text === this._string;
+  if (this._substring !== undefined)
+    return text.includes(this._substring);
+  if (this._regex)
+    return !!this._regex.test(text);
+  return false;
+};
+
+ExpectedTextMatcher.prototype.matchesClassList = function(classList, partial) {
+  if (partial) {
+    if (this._regex)
+      throw fatalError('Partial matching does not support regular expressions. Please provide a string value.');
+    return this._string.split(/\s+/g).filter(Boolean).every(className => classList.contains(className));
+  }
+  return this.matches(classList.toString());
+};
+
+ExpectedTextMatcher.prototype.normalize = function(s) {
+  if (!s)
+    return s;
+  if (this._normalizeWhiteSpace)
+    s = normalizeWhiteSpace(s);
+  if (this._ignoreCase)
+    s = s.toLocaleLowerCase();
+  return s;
+};
+
+// Ports injectedScript.ts#deepEquals.
+function expectDeepEquals(a, b) {
+  if (a === b)
+    return true;
+  if (a && b && typeof a === 'object' && typeof b === 'object') {
+    if (a.constructor !== b.constructor)
+      return false;
+    if (Array.isArray(a)) {
+      if (a.length !== b.length)
+        return false;
+      for (let i = 0; i < a.length; ++i) {
+        if (!expectDeepEquals(a[i], b[i]))
+          return false;
+      }
+      return true;
+    }
+    if (a instanceof RegExp)
+      return a.source === b.source && a.flags === b.flags;
+    if (a.valueOf !== Object.prototype.valueOf)
+      return a.valueOf() === b.valueOf();
+    if (a.toString !== Object.prototype.toString)
+      return a.toString() === b.toString();
+    const keys = Object.keys(a);
+    if (keys.length !== Object.keys(b).length)
+      return false;
+    for (let i = 0; i < keys.length; ++i) {
+      if (!b.hasOwnProperty(keys[i]))
+        return false;
+    }
+    for (const key of keys) {
+      if (!expectDeepEquals(a[key], b[key]))
+        return false;
+    }
+    return true;
+  }
+  return false;
+}
+
+// Ports injectedScript.ts#_activelyFocused.
+function isActivelyFocused(node) {
+  const activeElement = node.getRootNode().activeElement;
+  return activeElement === node && !!node.ownerDocument && node.ownerDocument.hasFocus();
+}
+
+// Ports injectedScript.ts#expectSingleElement. `to.be.in.viewport` is in
+// expectOnSelector, which can answer with a promise; `to.match.aria` is not
+// here: the Dart side answers it itself.
+function expectSingleElement(element, options) {
+  const expression = options.expression;
+
+  if (expression === 'to.have.title') {
+    const received = document.title;
+    return { received, matches: new ExpectedTextMatcher(options.expectedText[0]).matches(received) };
+  }
+  if (expression === 'to.have.url') {
+    const received = document.location.href;
+    return { received, matches: new ExpectedTextMatcher(options.expectedText[0]).matches(received) };
+  }
+
+  {
+    let result;
+    if (expression === 'to.have.attribute') {
+      const hasAttribute = element.hasAttribute(options.expressionArg);
+      result = {
+        matches: hasAttribute,
+        received: hasAttribute ? 'attribute present' : 'attribute not present',
+      };
+    } else if (expression === 'to.be.checked') {
+      const { checked, indeterminate } = options.expectedValue || {};
+      if (indeterminate) {
+        if (checked !== undefined && checked !== null)
+          throw fatalError('Can\'t assert indeterminate and checked at the same time');
+        result = elementState(element, 'indeterminate');
+      } else {
+        result = elementState(element, checked === false ? 'unchecked' : 'checked');
+      }
+    } else if (expression === 'to.be.disabled') {
+      result = elementState(element, 'disabled');
+    } else if (expression === 'to.be.editable') {
+      result = elementState(element, 'editable');
+    } else if (expression === 'to.be.readonly') {
+      result = elementState(element, 'editable');
+      result.matches = !result.matches;
+    } else if (expression === 'to.be.empty') {
+      if (element.nodeName === 'INPUT' || element.nodeName === 'TEXTAREA') {
+        const value = element.value;
+        result = { matches: !value, received: value ? 'notEmpty' : 'empty' };
+      } else {
+        const text = element.textContent ? element.textContent.trim() : element.textContent;
+        result = { matches: !text, received: text ? 'notEmpty' : 'empty' };
+      }
+    } else if (expression === 'to.be.enabled') {
+      result = elementState(element, 'enabled');
+    } else if (expression === 'to.be.focused') {
+      const focused = isActivelyFocused(element);
+      result = {
+        matches: focused,
+        received: focused ? 'focused' : 'inactive',
+      };
+    } else if (expression === 'to.be.hidden') {
+      result = elementState(element, 'hidden');
+    } else if (expression === 'to.be.visible') {
+      result = elementState(element, 'visible');
+    } else if (expression === 'to.be.attached') {
+      result = { matches: true, received: 'attached' };
+    } else if (expression === 'to.be.detached') {
+      result = { matches: false, received: 'attached' };
+    }
+
+    if (result) {
+      if (result.received === 'error:notconnected')
+        throw fatalError('Element is not connected');
+      return { matches: result.matches, received: result.received };
+    }
+  }
+
+  if (expression === 'to.have.property') {
+    let target = element;
+    const properties = options.expressionArg.split('.');
+    for (let i = 0; i < properties.length - 1; i++) {
+      if (typeof target !== 'object' || !(properties[i] in target))
+        return { received: undefined, matches: false };
+      target = target[properties[i]];
+    }
+    const received = target[properties[properties.length - 1]];
+    const matches = expectDeepEquals(received, options.expectedValue);
+    return { received, matches };
+  }
+
+  if (expression === 'to.have.values') {
+    element = retarget(element, 'follow-label');
+    if (element.nodeName !== 'SELECT' || !element.multiple)
+      throw fatalError('Not a select element with a multiple attribute');
+    const received = [...element.selectedOptions].map(o => o.value);
+    if (received.length !== options.expectedText.length)
+      return { received, matches: false };
+    return { received, matches: received.map((r, i) => new ExpectedTextMatcher(options.expectedText[i]).matches(r)).every(Boolean) };
+  }
+
+  {
+    let received;
+    if (expression === 'to.have.attribute.value') {
+      const value = element.getAttribute(options.expressionArg);
+      if (value === null)
+        return { received: null, matches: false };
+      received = value;
+    } else if (['to.have.class', 'to.contain.class'].includes(expression)) {
+      if (!options.expectedText)
+        throw fatalError('Expected text is not provided for ' + expression);
+      return {
+        received: element.classList.toString(),
+        matches: new ExpectedTextMatcher(options.expectedText[0]).matchesClassList(element.classList, expression === 'to.contain.class'),
+      };
+    } else if (expression === 'to.have.css') {
+      received = window.getComputedStyle(element, options.pseudo ? '::' + options.pseudo : undefined).getPropertyValue(options.expressionArg);
+    } else if (expression === 'to.have.id') {
+      received = element.id;
+    } else if (expression === 'to.have.text') {
+      received = options.useInnerText ? element.innerText : elementText(new Map(), element).full;
+    } else if (expression === 'to.have.accessible.name') {
+      received = getElementAccessibleName(element, false);
+    } else if (expression === 'to.have.accessible.description') {
+      received = getElementAccessibleDescription(element, false);
+    } else if (expression === 'to.have.accessible.error.message') {
+      received = getElementAccessibleErrorMessage(element);
+    } else if (expression === 'to.have.role') {
+      received = getAriaRole(element) || '';
+    } else if (expression === 'to.have.value') {
+      element = retarget(element, 'follow-label');
+      if (element.nodeName !== 'INPUT' && element.nodeName !== 'TEXTAREA' && element.nodeName !== 'SELECT')
+        throw fatalError('Not an input element');
+      received = element.value;
+    }
+
+    if (received !== undefined && options.expectedText) {
+      const matcher = new ExpectedTextMatcher(options.expectedText[0]);
+      return { received, matches: matcher.matches(received) };
+    }
+  }
+
+  throw fatalError('Unknown expect matcher: ' + expression);
+}
+
+// Ports injectedScript.ts#_matchSequentially.
+function expectMatchSequentially(expectedText, received, matchFn) {
+  const matchers = expectedText.map(e => new ExpectedTextMatcher(e));
+  let mIndex = 0;
+  let rIndex = 0;
+  while (mIndex < matchers.length && rIndex < received.length) {
+    if (matchFn(matchers[mIndex], received[rIndex]))
+      ++mIndex;
+    ++rIndex;
+  }
+  return mIndex === matchers.length;
+}
+
+// Ports injectedScript.ts#expectArray.
+function expectArray(elements, options) {
+  const expression = options.expression;
+  if (expression === 'to.have.count') {
+    const received = elements.length;
+    return { received, matches: received === options.expectedNumber };
+  }
+  if (!options.expectedText)
+    throw fatalError('Expected text is not provided for ' + expression);
+  if (['to.have.class.array', 'to.contain.class.array'].includes(expression)) {
+    const receivedClassLists = elements.map(e => e.classList);
+    const received = receivedClassLists.map(String);
+    if (receivedClassLists.length !== options.expectedText.length)
+      return { received, matches: false };
+    const matches = expectMatchSequentially(options.expectedText, receivedClassLists,
+        (matcher, r) => matcher.matchesClassList(r, expression === 'to.contain.class.array'));
+    return { received, matches };
+  }
+  if (!['to.contain.text.array', 'to.have.text.array'].includes(expression))
+    throw fatalError('Unknown expect matcher: ' + expression);
+  const received = elements.map(e => options.useInnerText ? e.innerText : elementText(new Map(), e).full);
+  const lengthShouldMatch = expression !== 'to.contain.text.array';
+  const matchesLength = received.length === options.expectedText.length || !lengthShouldMatch;
+  if (!matchesLength)
+    return { received, matches: false };
+  const matches = expectMatchSequentially(options.expectedText, received, (matcher, r) => matcher.matches(r));
+  return { received, matches };
+}
+
+// injectedScript.ts#ariaSnapshotForExpectFailure: the aria snapshot a failed
+// expect reports (`matcherResult.ariaSnapshot`), rooted at `element`.
+function ariaSnapshotForExpectFailure(element, options) {
+  return renderAriaTree(generateAriaTree(element, options), options);
+}
+
+// injectedScript.ts#_ariaSnapshotForExpect: none for the matchers about every
+// match and for `toMatchAriaSnapshot`; the element's own subtree for the
+// containment matcher (`to.have.text`); only the element's line (depth 1)
+// for the property matchers; the whole body when the element is hidden or
+// the matcher is about the page.
+function ariaSnapshotForExpect(element, options) {
+  const expression = options.expression;
+  if (expression === 'to.have.count' || expression.endsWith('.array') || expression === 'to.match.aria')
+    return undefined;
+  if (isElementVisible(element) && expression !== 'to.have.title' && expression !== 'to.have.url') {
+    const isContainment = expression === 'to.have.text';
+    return ariaSnapshotForExpectFailure(element, { mode: 'default', depth: isContainment ? undefined : 1 });
+  }
+  if (!document.body)
+    return undefined;
+  return ariaSnapshotForExpectFailure(document.body, { mode: 'default' });
+}
+
+// The body of frames.ts#_expectInternal's callOnSelector: resolves `parts`
+// (strictly, unless the expression is about every match), logs what it
+// resolved to and runs injectedScript.ts#expect. Errors come back as the
+// `{error}` envelope of `run`; no match comes back as `{notfound: true}`.
+function expectOnSelector(parts, options, root) {
+  const isArray = options.expression === 'to.have.count' || options.expression.endsWith('.array');
+  let elements;
+  try {
+    elements = queryParts(root || document, parts);
+    if (!isArray && elements.length > 1)
+      window.__pwDart.query(parts, true, root);
+  } catch (e) {
+    if (isInvalidSelectorError(e))
+      return { error: 'invalid', message: e.message };
+    if (e && e.__pwDetached)
+      return { error: 'detached', message: e.message };
+    return Object.assign({ error: 'strict', message: e.message }, e.__pwStrict || {});
+  }
+  if (!elements.length)
+    return { notfound: true };
+  try {
+    const log = isArray
+      ? '  locator resolved to ' + elements.length + ' element' + (elements.length === 1 ? '' : 's')
+      : '  locator resolved to ' + previewNode(elements[0]);
+    const fatal = e => ({ error: 'fatal', message: (e && e.message !== undefined) ? e.message : String(e) });
+    const finish = result => {
+      // injectedScript.ts#expect: the snapshot only goes with a failed check.
+      const ariaSnapshot = result.matches !== options.isNot ? undefined : ariaSnapshotForExpect(elements[0], options);
+      return { log, matches: result.matches, hasReceived: result.received !== undefined, received: result.received, ariaSnapshot };
+    };
+    // injectedScript.ts#expectSingleElement's viewport intersection: the
+    // ratio comes from an IntersectionObserver, so the answer is a promise.
+    if (!isArray && options.expression === 'to.be.in.viewport') {
+      return viewportRatio(elements[0]).then(ratio => finish({
+        received: 'viewport ratio ' + ratio,
+        matches: ratio > 0 && ratio > (options.expectedNumber ?? 0) - 1e-9,
+      })).catch(fatal);
+    }
+    const result = isArray ? expectArray(elements, options) : expectSingleElement(elements[0], options);
+    return finish(result);
+  } catch (e) {
+    return { error: 'fatal', message: (e && e.message !== undefined) ? e.message : String(e) };
+  }
+}
+
+// Ports injectedScript.ts#viewportRatio.
+function viewportRatio(element) {
+  return new Promise(resolve => {
+    const observer = new IntersectionObserver(entries => {
+      resolve(entries[0].intersectionRatio);
+      observer.disconnect();
+    });
+    observer.observe(element);
+    // Firefox doesn't call IntersectionObserver callback unless
+    // there are rafs.
+    requestAnimationFrame(() => {});
+  });
+}
+
 window.__pwDart = {
   setupHitTargetInterceptor,
   stopHitTargetInterceptor,
@@ -1891,9 +2680,43 @@ window.__pwDart = {
     return generateAriaTree(root || ariaSnapshotRoot(), options || {});
   },
 
-  // The same tree rendered as upstream's aria snapshot YAML.
+  // The same tree rendered as upstream's aria snapshot YAML. `options` takes
+  // upstream's `depth` and `boxes`.
   ariaSnapshot(root, options) {
-    return renderAriaTree(generateAriaTree(root || ariaSnapshotRoot(), options || {}));
+    options = options || {};
+    return renderAriaTree(generateAriaTree(root || ariaSnapshotRoot(), options), options);
+  },
+
+  // injectedScript.ts#ariaSnapshotJSON: the tree as upstream's
+  // `AriaSnapshotJSON`, with the same `depth` and `boxes` options.
+  ariaSnapshotJSON(root, options) {
+    options = options || {};
+    return renderAriaTreeAsJSON(generateAriaTree(root || ariaSnapshotRoot(), options), options);
+  },
+
+  // injectedScript.ts#ariaSnapshotJSON in full: `options` takes upstream's
+  // `mode` ('ai' or 'default'), `doNotRenderActive`, `depth` and `boxes`, plus
+  // the `frameSeq` upstream's injected script was created with, which
+  // prefixes the refs of a child frame (`f1e2`). Returns the JSON with the
+  // refs and depths of the rendered iframes, which the caller stitches the
+  // child frames' snapshots into, and keeps the snapshot for `aria-ref=`.
+  ariaSnapshotForFrames(root, options) {
+    if (!root || root.nodeType !== 1)
+      throw new Error('Can only capture aria snapshot of Element nodes.');
+    options = { ...(options || {}) };
+    options.refPrefix = options.frameSeq && options.mode === 'ai' ? 'f' + options.frameSeq : '';
+    const snapshot = generateAriaSnapshot(root, options);
+    const internal = toAriaInternalOptions(options);
+    const iframeDepths = {};
+    const json = renderAriaTreeAsJSON(snapshot.root, {
+      depth: options.depth,
+      boxes: internal.renderBoxes,
+      renderActive: internal.renderActive,
+      renderCursorPointer: internal.renderCursorPointer,
+      iframeDepths,
+    });
+    lastAriaSnapshotForQuery = snapshot;
+    return { json, iframeRefs: snapshot.iframeRefs, iframeDepths };
   },
 
   queryAll(parts, root) {
@@ -1969,6 +2792,15 @@ window.__pwDart = {
 
   retarget,
   elementState,
+  // frames.ts#expect's check on the page: see expectOnSelector.
+  expectOnSelector,
+
+  // The page-wide snapshot frames.ts#_expectInternal reports when nothing
+  // matched the selector.
+  ariaSnapshotForExpectFailure() {
+    if (document.body)
+      return ariaSnapshotForExpectFailure(document.body, { mode: 'default' });
+  },
   checkStates,
   clickablePoint,
   fill,

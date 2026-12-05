@@ -31,7 +31,11 @@ import 'web_socket.dart';
 import 'web_socket_route.dart';
 import 'worker.dart';
 import 'package:playwright_isomorphic/playwright_isomorphic.dart'
-    show constructURLBasedOnBaseURL, urlMatches, urlMatchesEqual;
+    show
+        constructURLBasedOnBaseURL,
+        renderAriaSnapshotAsYaml,
+        urlMatches,
+        urlMatchesEqual;
 import 'instrumented.dart';
 import 'mime_types.dart';
 import 'navigation.dart';
@@ -229,10 +233,27 @@ abstract class Page {
   /// - checkbox "Aceito" [checked]
   /// ```
   ///
-  /// Only upstream's `default` mode is ported. There are no `[ref=e1]`
-  /// handles, no `[active]` marker and no descent into iframes; those belong
-  /// to its `ai` mode, which this port does not compute.
-  Future<String> ariaSnapshot();
+  /// [mode] picks upstream's `ai` snapshot instead, the one an agent reads:
+  /// `[ref=e1]` handles that `aria-ref=e1` locates, the `[active]` and
+  /// `[cursor=pointer]` markers, and the iframes' content stitched in. See
+  /// [AriaSnapshotMode].
+  ///
+  /// Like upstream, the snapshot starts at the frame's `body` (or `frameset`)
+  /// and waits for one up to [timeout]. [depth] and [boxes] are those of
+  /// [Locator.ariaSnapshot].
+  Future<String> ariaSnapshot(
+      {Duration? timeout,
+      int? depth,
+      bool boxes = false,
+      AriaSnapshotMode mode = AriaSnapshotMode.defaultMode});
+
+  /// The same snapshot as [ariaSnapshot], as upstream's `AriaSnapshotJSON`;
+  /// see [Locator.ariaSnapshotJSON].
+  Future<List<Object>> ariaSnapshotJSON(
+      {Duration? timeout,
+      int? depth,
+      bool boxes = false,
+      AriaSnapshotMode mode = AriaSnapshotMode.defaultMode});
 
   /// Resize the page viewport.
   ///
@@ -1188,8 +1209,47 @@ class PageImpl implements Page {
       _corePage.accessibilitySnapshot(interestingOnly: interestingOnly);
 
   @override
-  Future<String> ariaSnapshot() =>
-      _call('Frame', 'ariaSnapshot', const {}, () => _corePage.ariaSnapshot());
+  Future<String> ariaSnapshot(
+          {Duration? timeout,
+          int? depth,
+          bool boxes = false,
+          AriaSnapshotMode mode = AriaSnapshotMode.defaultMode}) =>
+      // page.ts#ariaSnapshotJSONForFrame: no selector means `body,frameset`,
+      // not strict (nested framesets have several), retried until it exists.
+      _call('Frame', 'ariaSnapshot', const {}, () async {
+        if (mode == AriaSnapshotMode.ai) {
+          return renderAriaSnapshotAsYaml(
+              await _frameAriaSnapshotJson(timeout, depth, boxes, mode));
+        }
+        return locator('body,frameset').ariaSnapshot(
+            timeout: timeout, strict: false, depth: depth, boxes: boxes);
+      });
+
+  @override
+  Future<List<Object>> ariaSnapshotJSON(
+          {Duration? timeout,
+          int? depth,
+          bool boxes = false,
+          AriaSnapshotMode mode = AriaSnapshotMode.defaultMode}) =>
+      _call('Frame', 'ariaSnapshotJSON', const {}, () async {
+        if (mode == AriaSnapshotMode.ai) {
+          return List<Object>.from(
+              await _frameAriaSnapshotJson(timeout, depth, boxes, mode));
+        }
+        return locator('body,frameset').ariaSnapshotJSON(
+            timeout: timeout, strict: false, depth: depth, boxes: boxes);
+      });
+
+  /// The `ai` snapshot of the main frame, child frames stitched in.
+  Future<List<Object?>> _frameAriaSnapshotJson(
+          Duration? timeout, int? depth, bool boxes, AriaSnapshotMode mode) =>
+      (locator('body,frameset') as LocatorImpl).ariaSnapshotJsonWithFrames(
+          mode: mode,
+          depth: depth,
+          boxes: boxes,
+          timeout: timeout,
+          strict: false,
+          frameRoot: true);
 
   @override
   Future<void> setViewportSize(int width, int height) =>

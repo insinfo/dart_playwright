@@ -8,7 +8,8 @@ import 'package:playwright/playwright.dart';
 /// hands back a tree of values: nothing in it points at an element, so an
 /// agent could read it and still not be able to click anything. The `ref`
 /// stamping below is the whole point of this tool. Giving the aria tree
-/// element handles is upstream's `ai` mode, which this port does not have.
+/// element handles is upstream's `ai` mode (`AriaSnapshotMode.ai`, whose refs
+/// `aria-ref=e5` locates); this tool predates it and keeps its own stamping.
 ///
 /// The role and name computation is pragmatic rather than a full ARIA
 /// implementation: an explicit `role` wins, then a small tag-to-role table

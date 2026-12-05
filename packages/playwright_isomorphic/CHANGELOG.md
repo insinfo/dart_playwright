@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.2
+
+- `renderAriaSnapshotAsYaml` and the YAML escaping of upstream's `yaml.ts`
+  (`aria_snapshot_renderer.dart`), used to render the `ai` aria snapshot after
+  the frames are merged.
+- `urlMatches` keeps a `data:` or `about:` URL as written, as WHATWG `URL`
+  does, instead of percent-encoding it.
+
 ## 0.1.1
 
 - `urlMatches` converts an internationalized host to punycode (RFC 3492)

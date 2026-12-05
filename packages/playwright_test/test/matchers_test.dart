@@ -45,9 +45,10 @@ void main() {
 
       final falha = await falhaDe(() => expectLocator(pintado, timeout: curto)
           .toHaveCSS('color', 'rgb(255, 0, 0)'));
-      expect(falha.toString(), contains('have CSS color'));
-      expect(falha.toString(), contains('rgb(255, 0, 0)'));
-      expect(falha.toString(), contains('Last seen: "rgb(0, 128, 0)"'));
+      expect(falha.toString(),
+          contains('expect(locator).toHaveCSS(expected) failed'));
+      expect(falha.toString(), contains('Expected: "rgb(255, 0, 0)"\n'));
+      expect(falha.toString(), contains('Received: "rgb(0, 128, 0)"\n'));
     }, options: opcoes);
 
     playwrightTest('toHaveId', (t) async {
@@ -59,8 +60,9 @@ void main() {
       final falha = await falhaDe(() =>
           expectLocator(t.page.locator('#pintado'), timeout: curto)
               .toHaveId('outro'));
-      expect(falha.toString(), contains('have an id'));
-      expect(falha.toString(), contains('Last seen: "pintado"'));
+      expect(falha.toString(),
+          contains('expect(locator).toHaveId(expected) failed'));
+      expect(falha.toString(), contains('Received: "pintado"\n'));
     }, options: opcoes);
 
     playwrightTest('toHaveJSProperty', (t) async {
@@ -75,14 +77,15 @@ void main() {
 
       final falha = await falhaDe(() => expectLocator(campo, timeout: curto)
           .toHaveJSProperty('value', 'outra'));
-      expect(falha.toString(), contains('have the JS property value'));
-      expect(falha.toString(), contains('Last seen: "inicial"'));
+      expect(falha.toString(),
+          contains('expect(locator).toHaveJSProperty(expected) failed'));
+      expect(falha.toString(), contains('Received: "inicial"\n'));
 
       // Propriedade que nao existe e reportada como ausente, nao como valor
       // errado: sao erros diferentes de quem escreveu o teste.
       final ausente = await falhaDe(() => expectLocator(campo, timeout: curto)
           .toHaveJSProperty('naoExiste', 1));
-      expect(ausente.toString(), contains('Last seen: undefined'));
+      expect(ausente.toString(), contains('Received: undefined\n'));
     }, options: opcoes);
 
     playwrightTest('toHaveValues', (t) async {
@@ -95,16 +98,20 @@ void main() {
 
       final falha = await falhaDe(() => expectLocator(cores, timeout: curto)
           .toHaveValues(['vermelho', 'verde']));
-      expect(falha.toString(), contains('selected values'));
-      expect(falha.toString(), contains('Last seen: ["vermelho","azul"]'));
+      // O diff do upstream (jest-diff) entre o esperado e o recebido.
+      expect(falha.toString(),
+          contains('expect(locator).toHaveValues(expected) failed'));
+      expect(falha.toString(), contains('    "vermelho",\n'));
+      expect(falha.toString(), contains('-   "verde",\n'));
+      expect(falha.toString(), contains('+   "azul",\n'));
 
-      // Um select sem `multiple` e erro de quem escreveu o teste: esperar o
-      // prazo inteiro para depois dizer "nao bateu" esconderia isso.
-      await expectLater(
-        expectLocator(t.page.locator('#unico'), timeout: curto)
-            .toHaveValues(['a']),
-        throwsA(isA<ArgumentError>()),
-      );
+      // Um select sem `multiple` falha na hora, como no upstream: esperar o
+      // prazo inteiro para depois dizer "nao bateu" esconderia a causa.
+      final unico = await falhaDe(() =>
+          expectLocator(t.page.locator('#unico'), timeout: curto)
+              .toHaveValues(['a']));
+      expect(unico.toString(),
+          contains('Error: Not a select element with a multiple attribute'));
     }, options: opcoes);
 
     playwrightTest('toBeInViewport', (t) async {
@@ -120,13 +127,14 @@ void main() {
       final falha = await falhaDe(() =>
           expectLocator(t.page.locator('#abaixo'), timeout: curto)
               .toBeInViewport());
-      expect(falha.toString(), contains('be in the viewport'));
-      expect(falha.toString(), contains('Last seen: 0.0%'));
+      expect(falha.toString(),
+          contains('expect(locator).toBeInViewport() failed'));
+      expect(falha.toString(), contains('Received: viewport ratio 0\n'));
 
       final parcial = await falhaDe(() =>
           expectLocator(t.page.locator('#fora'), timeout: curto)
               .toBeInViewport(ratio: 1));
-      expect(parcial.toString(), contains('100% in the viewport'));
+      expect(parcial.toString(), contains('Received: viewport ratio 0.'));
     }, options: opcoes);
 
     playwrightTest('toHaveAccessibleName', (t) async {
@@ -138,8 +146,10 @@ void main() {
 
       final falha = await falhaDe(() => expectLocator(salvar, timeout: curto)
           .toHaveAccessibleName('Cancelar'));
-      expect(falha.toString(), contains('accessible name'));
-      expect(falha.toString(), contains('Last seen: "Salvar"'));
+      expect(falha.toString(),
+          contains('expect(locator).toHaveAccessibleName(expected) failed'));
+      expect(falha.toString(), contains('Expected: "Cancelar"\n'));
+      expect(falha.toString(), contains('Received: "Salvar"\n'));
     }, options: opcoes);
 
     playwrightTest('toHaveAccessibleDescription', (t) async {
@@ -157,8 +167,11 @@ void main() {
       final falha = await falhaDe(() =>
           expectLocator(t.page.locator('#salvar'), timeout: curto)
               .toHaveAccessibleDescription('outra coisa'));
-      expect(falha.toString(), contains('accessible description'));
-      expect(falha.toString(), contains('Last seen: "Grava e fecha"'));
+      expect(
+          falha.toString(),
+          contains(
+              'expect(locator).toHaveAccessibleDescription(expected) failed'));
+      expect(falha.toString(), contains('Received: "Grava e fecha"\n'));
     }, options: opcoes);
 
     playwrightTest('toHaveRole', (t) async {
@@ -170,8 +183,10 @@ void main() {
       final falha = await falhaDe(() =>
           expectLocator(t.page.locator('#papel'), timeout: curto)
               .toHaveRole('button'));
-      expect(falha.toString(), contains('ARIA role "button"'));
-      expect(falha.toString(), contains('Last seen: "alert"'));
+      expect(falha.toString(),
+          contains('expect(locator).toHaveRole(expected) failed'));
+      expect(falha.toString(), contains('Expected: "button"\n'));
+      expect(falha.toString(), contains('Received: "alert"\n'));
     }, options: opcoes);
 
     playwrightTest('expectPoll repete ate a condicao valer', (t) async {

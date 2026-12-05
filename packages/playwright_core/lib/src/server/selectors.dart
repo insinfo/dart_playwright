@@ -191,8 +191,10 @@ class ParsedSelector {
         return 'internal:control=any-frame';
       case 'handle':
         return 'internal:handle';
+      case 'ariaRef':
+        return 'aria-ref=${part['body']}';
       case 'invalid':
-        return '${part['message']}';
+        return '${part['source'] ?? part['message']}';
       default:
         return part['engine'].toString();
     }
@@ -374,12 +376,13 @@ class Selectors {
     try {
       return ParsedSelector(_fromParsed(iso.parseSelector(selector), selector));
     } on iso.InvalidSelectorError catch (error) {
-      return ParsedSelector([_invalid(error.message)]);
+      return ParsedSelector([_invalid(error.message, selector)]);
     } on _UnsupportedEngine catch (error) {
-      return ParsedSelector([_invalid(error.message)]);
+      return ParsedSelector([_invalid(error.message, selector)]);
     } catch (error) {
       return ParsedSelector([
-        _invalid('Malformed selector: $selector (${_errorMessage(error)})')
+        _invalid(
+            'Malformed selector: $selector (${_errorMessage(error)})', selector)
       ]);
     }
   }
@@ -387,8 +390,14 @@ class Selectors {
   static String _errorMessage(Object error) =>
       error is ArgumentError ? '${error.message}' : '$error';
 
-  static Map<String, dynamic> _invalid(String message) =>
-      {'engine': 'invalid', 'message': message};
+  /// A part that fails the first action with [message]. [source] is the
+  /// selector string it came from when the whole string failed to parse:
+  /// upstream's locator keeps that string, and prints it (`Locator: ##`).
+  static Map<String, dynamic> _invalid(String message, [String? source]) => {
+        'engine': 'invalid',
+        'message': message,
+        if (source != null) 'source': source
+      };
 
   /// The attribute engines: `id=foo` is `[id="foo"]`, piercing shadow roots.
   static const _attributeEngines = {
@@ -478,6 +487,10 @@ class Selectors {
         return describe(description);
       case 'internal:text':
         return {'engine': 'text', 'body': text, 'internal': true};
+      case 'aria-ref':
+        // injectedScript.ts#_createAriaRefEngine: a ref from the last `ai`
+        // aria snapshot of the frame the query lands in.
+        return {'engine': 'ariaRef', 'body': text};
     }
     if (name.startsWith('internal:')) return _parseInternalPart('$name=$text');
     final custom = customEngines[name];

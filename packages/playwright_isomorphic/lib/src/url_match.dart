@@ -295,6 +295,10 @@ Uri? _parseURL(String url) {
         ? Uri.parse(givenURL)
         : Uri.parse(baseURL).resolve(givenURL);
     if (!url.hasScheme) return (resolved: givenURL, caseInsensitivePart: null);
+    final opaque = _opaqueURL(givenURL);
+    if (opaque != null) {
+      return (resolved: opaque, caseInsensitivePart: _origin(url));
+    }
     return (
       resolved: _serialize(url),
       // Scheme and domain are case-insensitive.
@@ -303,6 +307,25 @@ Uri? _parseURL(String url) {
   } catch (_) {
     return (resolved: givenURL, caseInsensitivePart: null);
   }
+}
+
+/// `new URL(givenURL)` for an absolute URL with an opaque path (`data:`,
+/// `about:`, `javascript:`: a non-special scheme and no `//`), or null for
+/// any other. The WHATWG parser keeps such a path as written, only dropping
+/// tabs and newlines and the surrounding spaces and controls; [Uri]
+/// percent-encodes it instead (`data:text/html,<div>` would turn into
+/// `data:text/html,%3Cdiv%3E`, and the page would see that).
+String? _opaqueURL(String givenURL) {
+  final input = givenURL
+      .replaceAll(RegExp('[\t\n\r]'), '')
+      .replaceAll(RegExp(r'^[\x00-\x20]+|[\x00-\x20]+$'), '');
+  final match = RegExp(r'^([A-Za-z][A-Za-z0-9+\-.]*):(.*)$', dotAll: true)
+      .firstMatch(input);
+  if (match == null) return null;
+  final scheme = match.group(1)!.toLowerCase();
+  final rest = match.group(2)!;
+  if (_specialSchemes.contains(scheme) || rest.startsWith('/')) return null;
+  return '$scheme:$rest';
 }
 
 /// `Uri.toString()` plus the one thing `new URL()` does that it does not: a

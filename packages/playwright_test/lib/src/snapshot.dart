@@ -17,6 +17,7 @@ import 'package:playwright/playwright.dart';
 import 'package:playwright/src/page.dart' show performLocatorHandlersCheckpoint;
 
 import 'assertions.dart' show AssertionFailure;
+import 'matcher_hint.dart' show ExpectError, MatcherResult;
 import 'comparators.dart';
 import 'soft_failures.dart';
 
@@ -60,18 +61,17 @@ enum UpdateSnapshots {
 /// [message] is upstream's text: what differs, then the snapshot name and
 /// the files written for inspection (`-actual`, `-expected`, `-diff`,
 /// `-previous`).
-class SnapshotAssertionFailure extends AssertionFailure {
-  final String message;
-
+///
+/// It is an [ExpectError]: [matcherResult] is upstream's, with the
+/// expected, actual and diff paths and the attachments.
+class SnapshotAssertionFailure extends ExpectError {
   /// The files written next to the failure, by kind (`actual`, `expected`,
   /// `diff`, `previous`).
   final Map<String, String> attachments;
 
-  SnapshotAssertionFailure(this.message, {this.attachments = const {}})
-      : super(description: 'snapshot', expected: '', actual: '');
-
-  @override
-  String toString() => message;
+  SnapshotAssertionFailure(super.message,
+      {this.attachments = const {}, super.matcherResult})
+      : super(log: matcherResult?.log);
 }
 
 /// Assertions about a value against a reference file on disk:
@@ -273,12 +273,39 @@ class _SnapshotHelper {
 
   bool get _isWriteMissingMode => updateSnapshots != UpdateSnapshots.none;
 
+  /// toMatchSnapshot.ts#createMatcherResult.
+  MatcherResult _matcherResult(String message, bool pass,
+          [List<String>? log, Map<String, String>? attachments]) =>
+      MatcherResult(
+        name: matcherName,
+        expected: expectedPath,
+        actual: actualPath,
+        diff: diffPath,
+        pass: pass,
+        message: message,
+        log: log,
+        attachments: attachments == null
+            ? null
+            : [
+                for (final MapEntry(:key, :value) in attachments.entries)
+                  {
+                    'name': _addSuffix(p.basename(expectedPath), '-$key'),
+                    'contentType': mimeType,
+                    'path': value,
+                  }
+              ],
+      );
+
   // With `.not` a missing snapshot passes: there is nothing to be equal to.
   void handleMissingNegated() {}
 
-  Never handleMatchingNegated() => throw SnapshotAssertionFailure(
-      '$kind comparison failed:\n\n'
-      '${_indent('Expected result should be different from the actual one.', '  ')}');
+  Never handleMatchingNegated() {
+    final message = '$kind comparison failed:\n\n'
+        '${_indent('Expected result should be different from the actual one.', '  ')}';
+    // NOTE: 'isNot' matcher implies inversed value.
+    throw SnapshotAssertionFailure(message,
+        matcherResult: _matcherResult(message, true));
+  }
 
   void handleMissing(Object actual) {
     final attachments = <String, String>{};
@@ -296,7 +323,9 @@ class _SnapshotHelper {
       print(message);
       return;
     }
-    throw SnapshotAssertionFailure(message, attachments: attachments);
+    throw SnapshotAssertionFailure(message,
+        attachments: attachments,
+        matcherResult: _matcherResult(message, false, null, attachments));
   }
 
   Never handleDifferent({
@@ -339,7 +368,10 @@ class _SnapshotHelper {
       output.add('Call log:');
       output.addAll(log.map((line) => '  - $line'));
     }
-    throw SnapshotAssertionFailure(output.join('\n'), attachments: attachments);
+    final message = output.join('\n');
+    throw SnapshotAssertionFailure(message,
+        attachments: attachments,
+        matcherResult: _matcherResult(message, false, log, attachments));
   }
 }
 

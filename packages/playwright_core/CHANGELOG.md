@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.1.7
+
+- The injected script runs upstream's `expect` (`expectOnSelector`): every
+  locator assertion is evaluated in the page, including `to.be.in.viewport`,
+  with the aria snapshot upstream attaches to a failure.
+- Aria snapshots: the YAML is rendered from the JSON tree, as upstream's
+  `renderAriaTreeAsJSON` / `renderAriaSnapshotAsYaml`, with `depth` and
+  `boxes`; the `ai` mode (stable refs, `[active]`, `[cursor=pointer]`,
+  `aria-hidden`, iframe refs) and the `aria-ref=` selector engine.
+- Accessible names keep the elements they came from; the accessible error
+  message (`aria-errormessage`) is computed as in `roleUtils.ts`.
+- Frames are numbered in the order they attach (`seq`), as `frames.ts`.
+- A selector that does not parse keeps its source text as its description.
+- Aria templates: `/children: contain` applies again inside `deep-equal`, and
+  parse errors are formatted as upstream's (YAML errors with line, column and
+  cursor).
+
 ## 0.1.6
 
 - Screenshots wait for `document.fonts.ready` in bounded looks, so a document
