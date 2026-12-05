@@ -1055,6 +1055,12 @@ class CrPage extends EventEmitter
       // This is how a full-page shot works without resizing the window.
       'captureBeyondViewport': !fitsViewport,
     });
+    if (!fitsViewport && browserContext?.options.hasTouch == true) {
+      // Capturing beyond the viewport resets touch emulation in Chromium,
+      // so crPage.ts re-applies it (https://issues.chromium.org/558509412).
+      await session
+          .send('Emulation.setTouchEmulationEnabled', {'enabled': true});
+    }
     return base64Decode(result['data'] as String);
   }
 
@@ -1326,16 +1332,22 @@ class CrPage extends EventEmitter
   @override
   Future<void> setViewportSize(int width, int height) async {
     // Upstream keeps screen size equal to the viewport for a plain
-    // setViewportSize (page.ts:636) and sends a landscape orientation for
-    // non-mobile pages (crPage.ts:922).
+    // setViewportSize (page.ts#setViewportSize) and keeps the context's
+    // mobile flag and scale (crPage.ts#_updateViewport).
+    final options = browserContext?.options;
+    final isMobile = options?.isMobile ?? false;
     await session.send('Emulation.setDeviceMetricsOverride', {
-      'mobile': false,
+      'mobile': isMobile,
       'width': width,
       'height': height,
       'screenWidth': width,
       'screenHeight': height,
-      'deviceScaleFactor': 1,
-      'screenOrientation': {'angle': 0, 'type': 'landscapePrimary'},
+      'deviceScaleFactor': options?.deviceScaleFactor ?? 1,
+      'screenOrientation': isMobile
+          ? (width > height
+              ? {'angle': 90, 'type': 'landscapePrimary'}
+              : {'angle': 0, 'type': 'portraitPrimary'})
+          : {'angle': 0, 'type': 'landscapePrimary'},
       'dontSetVisibleSize': false,
     });
   }

@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.3.0
+
+Breaking: a context gets a 1280x720 viewport unless told otherwise, as
+upstream's. `newContext()`, `newPage()` and `launchPersistentContext()` used
+to leave the page at the size of the browser window; pass `viewport: null`
+for that. The upstream `browsercontext-viewport` spec is ported and runs on
+the three engines.
+
+- `viewport: null` with `deviceScaleFactor` or `isMobile` throws upstream's
+  `"deviceScaleFactor" option is not supported with null "viewport"`.
+- `screen` option on `newContext`, `newPage` and `launchPersistentContext`,
+  and `DeviceDescriptor.screen` from upstream's descriptors (a breaking change
+  for code that builds a `DeviceDescriptor` record itself).
+- `tap()` throws `The page does not support tap. Use hasTouch context option
+  to enable touch support.` on a context without `hasTouch`, as upstream's;
+  it used to do nothing.
+- `setViewportSize` keeps the context's `isMobile` and `deviceScaleFactor`.
+- Touch emulation survives a full-page screenshot on Chromium.
+- `defaultViewport` (1280x720) is exported.
+
 ## 0.2.4
 
 The upstream `expect-*` and aria snapshot specs are ported

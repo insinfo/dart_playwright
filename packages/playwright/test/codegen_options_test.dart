@@ -68,6 +68,7 @@ void main() {
       expect(deviceDescriptors.keys, containsAll(devices.keys));
       expect(deviceDescriptors['iPhone 13'], {
         'userAgent': devices['iPhone 13']!.userAgent,
+        'screen': {'width': 390, 'height': 844},
         'viewport': {'width': 390, 'height': 664},
         'deviceScaleFactor': 3,
         'isMobile': true,

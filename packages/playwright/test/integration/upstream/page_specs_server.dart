@@ -339,7 +339,7 @@ class PageSpecs {
 
   /// Abre um contexto novo, fechado ao fim do teste.
   Future<BrowserContext> newContext({
-    ({int width, int height})? viewport,
+    ({int width, int height})? viewport = defaultViewport,
     bool? hasTouch,
     bool? isMobile,
     double? deviceScaleFactor,
@@ -356,7 +356,7 @@ class PageSpecs {
 
   /// Abre uma pagina num contexto novo.
   Future<Page> newPage({
-    ({int width, int height})? viewport,
+    ({int width, int height})? viewport = defaultViewport,
     bool? hasTouch,
     bool? isMobile,
     double? deviceScaleFactor,

@@ -582,14 +582,20 @@ Future<_LaunchedContext> _launchContext(
   };
   final options = configuration.contextOptions;
   final viewport = options['viewport'] as Map?;
+  final screen = options['screen'] as Map?;
   final geolocation = options['geolocation'] as Map?;
   final httpCredentials = options['httpCredentials'] as Map?;
   final recordHar = options['recordHar'] as Map?;
   final permissions = options['permissions'] as List?;
 
+  // Without `--viewport-size` or `--device` the context gets the default
+  // viewport, as upstream's codegen leaves `viewport` out.
   final contextViewport = viewport == null
-      ? null
+      ? defaultViewport
       : (width: viewport['width'] as int, height: viewport['height'] as int);
+  final contextScreen = screen == null
+      ? null
+      : (width: screen['width'] as int, height: screen['height'] as int);
   final contextGeolocation = geolocation == null
       ? null
       : (
@@ -623,6 +629,7 @@ Future<_LaunchedContext> _launchContext(
       proxy: configuration.proxy,
       handleSIGINT: false,
       viewport: contextViewport,
+      screen: contextScreen,
       userAgent: options['userAgent'] as String?,
       locale: options['locale'] as String?,
       timezoneId: options['timezoneId'] as String?,
@@ -649,6 +656,7 @@ Future<_LaunchedContext> _launchContext(
     );
     context = await browser.newContext(
       viewport: contextViewport,
+      screen: contextScreen,
       userAgent: options['userAgent'] as String?,
       locale: options['locale'] as String?,
       timezoneId: options['timezoneId'] as String?,

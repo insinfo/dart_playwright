@@ -70,11 +70,6 @@ bool _isLosslessWebp(List<int> buffer) {
 
 void main() {
   pageSpecs('page-screenshot.spec.ts', (t) {
-    // O `newContext` do upstream tem viewport padrao de 1280x720, e as
-    // imagens dos testes que nao mudam o viewport tem esse tamanho; o do
-    // porte nao tem viewport padrao.
-    t.contextFactory =
-        (browser) => browser.newContext(viewport: (width: 1280, height: 720));
     Page page() => t.page;
     void toMatchSnapshot(List<int> screenshot, String name,
             {int? maxDiffPixels}) =>

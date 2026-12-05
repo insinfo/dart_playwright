@@ -802,7 +802,7 @@ class FfPage extends EventEmitter
     await session.send('Page.setViewportSize', {
       'viewportSize': {'width': width, 'height': height},
       'screenSize': {'width': width, 'height': height},
-      'isMobile': false,
+      'isMobile': browserContext?.options.isMobile ?? false,
     });
   }
 

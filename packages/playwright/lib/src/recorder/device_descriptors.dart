@@ -22,6 +22,8 @@ Map<String, Object?> deviceDescriptorToJson(DeviceDescriptor descriptor) {
   final scale = descriptor.deviceScaleFactor;
   return {
     'userAgent': descriptor.userAgent,
+    if (descriptor.screen case final screen?)
+      'screen': {'width': screen.width, 'height': screen.height},
     'viewport': {
       'width': descriptor.viewport.width,
       'height': descriptor.viewport.height,

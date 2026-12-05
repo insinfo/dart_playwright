@@ -86,6 +86,9 @@ class PlaywrightTestOptions {
   final List<String> browsers;
 
   final bool headless;
+
+  /// The viewport of every test's context: 1280x720, upstream's default.
+  /// Null turns the emulation off and the page takes the window's size.
   final ({int width, int height})? viewport;
   final String? locale;
   final String? timezoneId;
@@ -120,7 +123,7 @@ class PlaywrightTestOptions {
   const PlaywrightTestOptions({
     this.browsers = const ['chromium'],
     this.headless = true,
-    this.viewport,
+    this.viewport = defaultViewport,
     this.locale,
     this.timezoneId,
     this.colorScheme,

@@ -7,7 +7,7 @@ library playwright;
 export 'src/playwright.dart';
 export 'src/abort_signal.dart' show AbortController, AbortSignal;
 export 'src/browser_type.dart';
-export 'src/browser.dart';
+export 'src/browser.dart' hide validateViewportOptions;
 export 'src/browser_context.dart';
 export 'src/cdp_session.dart' show CDPSession;
 export 'src/selectors.dart' show Selectors;

@@ -2,7 +2,7 @@ name: playwright_test
 description: >-
   Browser fixtures and retrying assertions for Playwright for Dart, on top of
   package:test. A layer over `dart test`, not a runner of its own.
-version: 0.3.0
+version: 0.4.0
 repository: https://github.com/insinfo/dart_playwright
 issue_tracker: https://github.com/insinfo/dart_playwright/issues
 
@@ -18,7 +18,7 @@ environment:
 resolution: workspace
 
 dependencies:
-  playwright: ^0.2.4
+  playwright: ^0.3.0
   # A linha de comando `playwright_test:report`.
   args: ^2.4.0
   # Endereca os anexos do relatorio HTML pelo conteudo, como o upstream faz em

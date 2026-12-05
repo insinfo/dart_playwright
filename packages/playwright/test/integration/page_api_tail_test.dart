@@ -346,7 +346,9 @@ void main() {
 
         test('Deve informar o viewport, trazer para frente e pedir GC',
             () async {
-          expect(page.viewportSize(), isNull);
+          // O viewport padrao do contexto, 1280x720, como o upstream.
+          expect(page.viewportSize(),
+              const ViewportSize(width: 1280, height: 720));
           await page.setViewportSize(640, 480);
           final size = page.viewportSize()!;
           expect((size.width, size.height), (640, 480));

@@ -36,6 +36,15 @@ typedef CoreHttpCredentials = ({
 
 class CoreContextOptions {
   final ({int width, int height})? viewport;
+
+  /// What `window.screen` reports. Only applies with a [viewport], and is
+  /// the viewport itself when null, as upstream's `page.emulatedSize()`.
+  final ({int width, int height})? screen;
+
+  /// The screen size the pages of this context emulate: [screen], else the
+  /// [viewport], else null (no emulation).
+  ({int width, int height})? get emulatedScreen =>
+      viewport == null ? null : screen ?? viewport;
   final String? userAgent;
 
   /// Whether downloads are written to disk. With this off the engines refuse
@@ -119,6 +128,7 @@ class CoreContextOptions {
 
   const CoreContextOptions({
     this.viewport,
+    this.screen,
     this.userAgent,
     this.acceptDownloads = true,
     this.downloadsPath,

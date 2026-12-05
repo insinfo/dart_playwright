@@ -82,10 +82,7 @@ void upstreamSpec(String specName, void Function(PageFixture t) body,
         });
 
         setUp(() async {
-          // Upstream's fixtures default to a 1280x720 viewport; the port does not
-          // emulate one unless asked.
-          t.context =
-              await t.browser.newContext(viewport: (width: 1280, height: 720));
+          t.context = await t.browser.newContext();
           contextOpen = true;
           t.page = await t.context.newPage();
         });

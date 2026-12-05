@@ -2043,6 +2043,12 @@ class LocatorImpl extends Locator {
     bool force = false,
   }) =>
       _call('tap', {'selector': _selector.description}, () async {
+        // frames.ts#tap: without touch the engines drop the event, so the
+        // tap would silently do nothing.
+        if (_corePage.browserContext?.options.hasTouch == false) {
+          throw PlaywrightException('The page does not support tap. Use '
+              'hasTouch context option to enable touch support.');
+        }
         await _retryPointerAction('tap',
             states: _clickStates,
             timeout: timeout,

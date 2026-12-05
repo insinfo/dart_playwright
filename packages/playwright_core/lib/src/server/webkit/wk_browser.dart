@@ -455,6 +455,10 @@ class WkBrowserContext extends EventEmitter
         await session.send('Emulation.setOrientationOverride',
             {'angle': viewport.width > viewport.height ? 90 : 0});
       }
+      // wkPage.ts#_initializeSessionMayThrow: the screen is a target command.
+      final screen = options.emulatedScreen!;
+      await session.sendToTarget('Page.setScreenSizeOverride',
+          {'width': screen.width, 'height': screen.height});
     }
     // wkBrowser.ts: a context without a user agent of its own gets
     // Safari's, which is what pages sniffing for `Version/` and `Safari/`

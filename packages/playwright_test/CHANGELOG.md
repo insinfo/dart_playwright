@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.0
+
+- Requires `playwright` 0.3.0.
+- Breaking: `PlaywrightTestOptions.viewport` defaults to 1280x720, upstream's
+  `viewport` fixture; `viewport: null` leaves the page at the window's size.
+
 ## 0.3.0
 
 - Requires `playwright` 0.2.4.

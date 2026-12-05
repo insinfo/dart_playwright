@@ -18,8 +18,10 @@ import 'video.dart';
 abstract class Browser {
   /// Create a new browser context.
   ///
-  /// [viewport] sets the page viewport size and [userAgent] overrides the
-  /// browser user agent for every page in the context.
+  /// [viewport] sets the page viewport size, 1280x720 unless given;
+  /// `viewport: null` turns the emulation off, so the page takes the size of
+  /// the browser window. [userAgent] overrides the browser user agent for
+  /// every page in the context.
   ///
   /// [acceptDownloads] decides whether downloads are written to disk at all;
   /// with it off the engines refuse them. [downloadsPath] is where they land,
@@ -34,9 +36,10 @@ abstract class Browser {
   /// the matching media queries.
   ///
   /// [deviceScaleFactor], [isMobile] and [hasTouch] emulate a device;
-  /// [isMobile] needs a [viewport], and [hasTouch] is what makes
-  /// [Page.tap] land — without it the engines discard the touch event. The
-  /// `devices` map has ready-made combinations.
+  /// [deviceScaleFactor] and [isMobile] need a [viewport], and [hasTouch] is
+  /// what [Page.tap] needs: without it the tap throws, as the engines would
+  /// discard the touch event. [screen] sets `window.screen`, which is the
+  /// viewport unless given. The `devices` map has ready-made combinations.
   ///
   /// [offline] cuts the pages off the network. [extraHTTPHeaders] are added
   /// to every request. [httpCredentials] answers HTTP basic auth challenges.
@@ -74,6 +77,7 @@ abstract class Browser {
   /// and `routeFromHAR`, which a service worker would bypass.
   Future<BrowserContext> newContext({
     ({int width, int height})? viewport,
+    ({int width, int height})? screen,
     String? userAgent,
     bool acceptDownloads,
     String? downloadsPath,
@@ -106,6 +110,7 @@ abstract class Browser {
   /// of such a page throws, as upstream does: it belongs to the page.
   Future<Page> newPage({
     ({int width, int height})? viewport,
+    ({int width, int height})? screen,
     String? userAgent,
     bool acceptDownloads,
     String? downloadsPath,
@@ -217,7 +222,8 @@ class BrowserImpl implements Browser {
 
   @override
   Future<Page> newPage({
-    ({int width, int height})? viewport,
+    ({int width, int height})? viewport = defaultViewport,
+    ({int width, int height})? screen,
     String? userAgent,
     bool acceptDownloads = true,
     String? downloadsPath,
@@ -244,6 +250,7 @@ class BrowserImpl implements Browser {
   }) async {
     final context = await newContext(
       viewport: viewport,
+      screen: screen,
       userAgent: userAgent,
       acceptDownloads: acceptDownloads,
       downloadsPath: downloadsPath,
@@ -280,7 +287,8 @@ class BrowserImpl implements Browser {
 
   @override
   Future<BrowserContext> newContext({
-    ({int width, int height})? viewport,
+    ({int width, int height})? viewport = defaultViewport,
+    ({int width, int height})? screen,
     String? userAgent,
     bool acceptDownloads = true,
     String? downloadsPath,
@@ -305,13 +313,12 @@ class BrowserImpl implements Browser {
     bool ignoreHTTPSErrors = false,
     String? serviceWorkers,
   }) async {
-    if (isMobile && viewport == null) {
-      throw ArgumentError('isMobile needs a viewport');
-    }
+    validateViewportOptions(viewport, deviceScaleFactor, isMobile);
     final initialState = await loadStorageState(storageState);
     final coreContext = await _coreBrowser.createBrowserContext(
         options: CoreContextOptions(
       viewport: viewport,
+      screen: screen,
       userAgent: userAgent,
       acceptDownloads: acceptDownloads,
       downloadsPath: downloadsPath,
@@ -422,4 +429,24 @@ Future<void> applyServiceWorkerPolicy(CoreBrowserContext context) async {
   await context.addInitScript('''
 if (navigator.serviceWorker) navigator.serviceWorker.register = async () => { console.warn('Service Worker registration blocked by Playwright'); };
 ''');
+}
+
+/// The viewport a context gets when `viewport` is not given: upstream's
+/// `validateBrowserContextOptions` default.
+const ({int width, int height}) defaultViewport = (width: 1280, height: 720);
+
+/// Upstream's checks for a context created with `viewport: null`
+/// (`noDefaultViewport`): without a viewport there is nothing to scale or to
+/// lay out as a phone.
+void validateViewportOptions(({int width, int height})? viewport,
+    double? deviceScaleFactor, bool isMobile) {
+  if (viewport != null) return;
+  if (deviceScaleFactor != null) {
+    throw ArgumentError(
+        '"deviceScaleFactor" option is not supported with null "viewport"');
+  }
+  if (isMobile) {
+    throw ArgumentError(
+        '"isMobile" option is not supported with null "viewport"');
+  }
 }

@@ -647,6 +647,7 @@ class CrBrowserContext extends EventEmitter
     // runs it may be held by a dialog (`window.open('').alert(...)`), which
     // would leave a command sent afterwards unanswered.
     final viewport = options.viewport;
+    final screen = options.emulatedScreen;
     final headers = extraHTTPHeaders;
     return Future.wait<void>([
       if (options.ignoreHTTPSErrors)
@@ -656,12 +657,12 @@ class CrBrowserContext extends EventEmitter
         session.send('Emulation.setDeviceMetricsOverride', {
           'width': viewport.width,
           'height': viewport.height,
-          'screenWidth': viewport.width,
-          'screenHeight': viewport.height,
+          'screenWidth': screen!.width,
+          'screenHeight': screen.height,
           'deviceScaleFactor': options.deviceScaleFactor ?? 1,
           'mobile': options.isMobile,
           'screenOrientation': options.isMobile
-              ? (viewport.width > viewport.height
+              ? (screen.width > screen.height
                   ? {'angle': 90, 'type': 'landscapePrimary'}
                   : {'angle': 0, 'type': 'portraitPrimary'})
               : {'angle': 0, 'type': 'landscapePrimary'},

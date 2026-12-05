@@ -1217,10 +1217,6 @@ void main() {
     });
 
     test('should set PointerEvent.pressure on pointermove', () async {
-      // The 1280x720 viewport of upstream's fixture: this port's newContext
-      // has none, and in a shorter window the click lands in the middle of
-      // the visible part of the 500px div, not at its centre.
-      await page().setViewportSize(1280, 720);
       await page().setContent('''
     <body style="margin: 0; padding: 0;">
       <div id="target" style="width: 500px; height: 500px; background-color: red;"></div>

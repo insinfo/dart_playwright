@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.2
+
+- Requires `playwright` 0.3.0: the browser's pages now get a 1280x720
+  viewport by default.
+
 ## 0.1.1
 
 - Accepts `playwright` 0.2.0.

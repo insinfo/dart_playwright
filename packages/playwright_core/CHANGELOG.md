@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.8
+
+- `CoreContextOptions.screen`: what `window.screen` reports, the viewport
+  when not given, as upstream's `page.emulatedSize()`. Chromium, WebKit
+  (`Page.setScreenSizeOverride`) and Firefox (`screenSize`) apply it.
+- `setViewportSize` keeps the context's `isMobile` and `deviceScaleFactor`
+  on the three engines; it used to reset them to a desktop page at scale 1.
+- Chromium re-enables touch emulation after a screenshot captured beyond the
+  viewport, which resets it (upstream issue 42607).
+
 ## 0.1.7
 
 - The injected script runs upstream's `expect` (`expectOnSelector`): every

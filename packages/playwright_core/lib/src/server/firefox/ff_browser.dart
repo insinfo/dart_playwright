@@ -288,6 +288,13 @@ class FfBrowser extends EventEmitter implements CoreBrowser {
             'width': viewport.width,
             'height': viewport.height,
           },
+          // ffBrowser.ts sends the screen option alone: without it Juggler
+          // keeps the real screen.
+          if (options.screen != null)
+            'screenSize': {
+              'width': options.screen!.width,
+              'height': options.screen!.height,
+            },
           'deviceScaleFactor': options.deviceScaleFactor ?? 1,
           'isMobile': options.isMobile,
         },

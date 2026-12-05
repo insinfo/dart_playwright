@@ -957,16 +957,23 @@ class WkPage extends EventEmitter
   Future<void> setViewportSize(int width, int height) async {
     // WebKit splits this across both layers: device metrics are a pageProxy
     // command, the screen size a target one (wkPage.ts:713).
+    // wkPage.ts#_updateViewport keeps the context's mobile flag and scale.
+    final options = browserContext?.options;
+    final isMobile = options?.isMobile ?? false;
     await session.send('Emulation.setDeviceMetricsOverride', {
       'width': width,
       'height': height,
-      'fixedLayout': false,
-      'deviceScaleFactor': 1,
+      'fixedLayout': isMobile,
+      'deviceScaleFactor': options?.deviceScaleFactor ?? 1,
     });
     await session.sendToTarget('Page.setScreenSizeOverride', {
       'width': width,
       'height': height,
     });
+    if (isMobile) {
+      await session.send('Emulation.setOrientationOverride',
+          {'angle': width > height ? 90 : 0});
+    }
   }
 
   @override

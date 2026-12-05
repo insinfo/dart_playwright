@@ -109,6 +109,7 @@ abstract class BrowserType {
     bool handleSIGTERM,
     bool handleSIGHUP,
     ({int width, int height})? viewport,
+    ({int width, int height})? screen,
     String? userAgent,
     bool acceptDownloads,
     String? locale,
@@ -323,7 +324,8 @@ class BrowserTypeImpl implements BrowserType {
     bool handleSIGINT = true,
     bool handleSIGTERM = true,
     bool handleSIGHUP = true,
-    ({int width, int height})? viewport,
+    ({int width, int height})? viewport = defaultViewport,
+    ({int width, int height})? screen,
     String? userAgent,
     bool acceptDownloads = true,
     String? locale,
@@ -345,11 +347,10 @@ class BrowserTypeImpl implements BrowserType {
     bool ignoreHTTPSErrors = false,
     String? serviceWorkers,
   }) async {
-    if (isMobile && viewport == null) {
-      throw ArgumentError('isMobile needs a viewport');
-    }
+    validateViewportOptions(viewport, deviceScaleFactor, isMobile);
     final contextOptions = CoreContextOptions(
       viewport: viewport,
+      screen: screen,
       userAgent: userAgent,
       acceptDownloads: acceptDownloads,
       downloadsPath: downloadsPath,
