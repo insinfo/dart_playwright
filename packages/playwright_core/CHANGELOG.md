@@ -9,6 +9,8 @@
   on the three engines; it used to reset them to a desktop page at scale 1.
 - Chromium re-enables touch emulation after a screenshot captured beyond the
   viewport, which resets it (upstream issue 42607).
+- Headless WebKit on Ubuntu 22.04 x64 and Debian 12 waits 500 ms after a
+  viewport change, as upstream's `_updateViewport` does for the WPE/mesa race.
 
 ## 0.1.7
 

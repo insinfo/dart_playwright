@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:path/path.dart' as p;
 import 'package:playwright_protocol/playwright_protocol.dart';
 import '../../registry/browsers_json.dart';
+import '../../registry/host_platform.dart';
 import '../core_browser.dart';
 import '../core_page.dart';
 import '../core_route.dart' show mergeHeaders;
@@ -39,6 +40,25 @@ class WkBrowser extends EventEmitter implements CoreBrowser {
   /// One completer per pageProxy id, completed once the page is initialized,
   /// emulated and registered on its context.
   final _pageCompleters = <String, Completer<WkPage>>{};
+
+  /// Whether the browser was launched headless; see [settleViewport].
+  bool headless = true;
+
+  /// wkPage.ts#_updateViewport: "WPE WebKit is failing in mesa due to a race
+  /// condition if we start interacting with the page too quickly", so a
+  /// headless WebKit on Ubuntu 22.04 x64 or Debian 12 waits 500 ms after
+  /// every viewport change.
+  Future<void> settleViewport() async {
+    if (headless && _viewportRaceHost) {
+      await Future<void>.delayed(const Duration(milliseconds: 500));
+    }
+  }
+
+  static final bool _viewportRaceHost = () {
+    if (!Platform.isLinux) return false;
+    final platform = HostPlatform.detectDetailed();
+    return platform == 'ubuntu22.04-x64' || platform.startsWith('debian12');
+  }();
 
   WkBrowser(this.connection) {
     connection.on('closed', () => _onClosed());
@@ -459,6 +479,7 @@ class WkBrowserContext extends EventEmitter
       final screen = options.emulatedScreen!;
       await session.sendToTarget('Page.setScreenSizeOverride',
           {'width': screen.width, 'height': screen.height});
+      await browser.settleViewport();
     }
     // wkBrowser.ts: a context without a user agent of its own gets
     // Safari's, which is what pages sniffing for `Version/` and `Safari/`

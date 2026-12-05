@@ -103,6 +103,7 @@ class WebKitBrowserType {
       final connection = WkConnection(transport);
       final wkBrowser = WkBrowser(connection);
       wkBrowser.launchDownloadsPath = options.downloadsPath;
+      wkBrowser.headless = options.headless;
       wkBrowser.tracesDir = options.tracesDir;
       wkBrowser.tempUserDataDir =
           profile.temporary.isEmpty ? null : profile.temporary.first;

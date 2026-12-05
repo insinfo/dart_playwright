@@ -7,6 +7,7 @@ import '../page_navigation.dart';
 import '../core_page.dart';
 import '../core_js_handle.dart';
 import '../core_route.dart';
+import 'wk_browser.dart' show WkBrowserContext;
 import 'wk_connection.dart';
 import 'wk_execution_context.dart';
 import 'wk_input.dart';
@@ -974,6 +975,8 @@ class WkPage extends EventEmitter
       await session.send('Emulation.setOrientationOverride',
           {'angle': width > height ? 90 : 0});
     }
+    final context = browserContext;
+    if (context is WkBrowserContext) await context.browser.settleViewport();
   }
 
   @override
