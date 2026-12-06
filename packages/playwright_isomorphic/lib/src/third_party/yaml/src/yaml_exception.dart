@@ -1,0 +1,16 @@
+// Copied from package:yaml 3.1.3 (MIT), https://pub.dev/packages/yaml.
+// See LICENSE in this directory. Only package imports were rewritten.
+
+// Copyright (c) 2013, the Dart project authors.
+// Copyright (c) 2006, Kirill Simonov.
+//
+// Use of this source code is governed by an MIT-style
+// license that can be found in the LICENSE file or at
+// https://opensource.org/licenses/MIT.
+
+import '../../source_span/source_span.dart';
+
+/// An error thrown by the YAML processor.
+class YamlException extends SourceSpanFormatException {
+  YamlException(super.message, super.span);
+}

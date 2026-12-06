@@ -8,7 +8,7 @@
 // packages/injected/src/ariaSnapshot.ts (`matchesNode`, `listEqual`,
 // `containsList`, `matchesNodeDeep`).
 
-import 'package:yaml/yaml.dart';
+import 'package:playwright_isomorphic/yaml.dart';
 
 import 'accessibility.dart';
 

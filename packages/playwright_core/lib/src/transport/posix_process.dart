@@ -2,7 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
 
-import 'package:stdlibc/stdlibc.dart' as libc;
+import 'libc.dart' as libc;
 
 import 'browser_process_registry.dart';
 

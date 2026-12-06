@@ -4,7 +4,7 @@ import 'dart:convert';
 import 'dart:isolate';
 
 import 'package:playwright_protocol/playwright_protocol.dart';
-import 'package:stdlibc/stdlibc.dart' as libc;
+import 'libc.dart' as libc;
 
 import 'message_framer.dart';
 import 'posix_process.dart';

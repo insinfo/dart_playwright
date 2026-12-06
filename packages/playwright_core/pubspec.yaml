@@ -23,22 +23,13 @@ dependencies:
   playwright_protocol: ^0.1.3
   # Selector parsing, URL matching (globs) and the JavaScript regular
   # expression shape, which upstream keeps in `packages/isomorphic`.
-  # Also the path, zip and sha1 code this package uses (copied from
-  # package:path, package:crypto and a zip of our own) instead of depending
-  # on those packages.
+  # Also the path, yaml (for the aria snapshot templates of
+  # `toMatchAriaSnapshot`), zip and sha1 code this package uses, copied there
+  # instead of depending on package:path, package:yaml, package:archive or
+  # package:crypto. The WebSocket is dart:io's, and the libc and kernel32
+  # calls of the pipe transports are bound with dart:ffi in
+  # lib/src/transport/ (no package:stdlibc, package:ffi or package:win32).
   playwright_isomorphic: ^0.1.3
-  web_socket_channel: ^3.0.0
-  logging: ^1.2.0
-  # Parses the aria snapshot templates of `toMatchAriaSnapshot`. Upstream
-  # leans on the `yaml` npm package for the same job.
-  yaml: ^3.1.0
-  # POSIX (Linux/macOS) FFI bindings used by posix_process.dart to create the
-  # fd3/fd4 FIFO pair handed to browser processes. Not loaded on Windows.
-  stdlibc: ^0.1.4
-  # Windows named-pipe transport (win32_process.dart, pipe_transport.dart).
-  # Not loaded on POSIX.
-  ffi: ^2.1.0
-  win32: ^5.10.1
 
 dev_dependencies:
   test: ^1.25.0

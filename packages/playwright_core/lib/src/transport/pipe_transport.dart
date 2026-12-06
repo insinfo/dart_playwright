@@ -6,9 +6,8 @@ import 'dart:ffi';
 import 'dart:isolate';
 
 import 'package:playwright_protocol/playwright_protocol.dart';
-import 'package:ffi/ffi.dart';
-import 'package:win32/win32.dart';
 
+import 'kernel32.dart';
 import 'message_framer.dart';
 import 'transport.dart';
 import 'win32_process.dart';

@@ -1,15 +1,10 @@
-// package:win32 flip-flops between namespaced (FILE_FLAGS_AND_ATTRIBUTES.*)
-// and top-level constants across versions, deprecating whichever is not
-// current. The values are identical; silence the churn.
-// ignore_for_file: deprecated_member_use
 import 'dart:ffi';
 import 'dart:io';
 import 'dart:isolate';
 import 'dart:typed_data';
-import 'package:ffi/ffi.dart';
-import 'package:win32/win32.dart';
 
 import 'browser_process_registry.dart';
+import 'kernel32.dart';
 
 class Win32Process {
   final int processId;
@@ -44,8 +39,7 @@ class Win32Process {
   /// — a thread stuck in a driver call (a crashed GPU process, say) holds the
   /// teardown — and keeps every handle it has open, its profile lock among
   /// them. The object is signaled only after the handle table is gone.
-  bool _stillActive() =>
-      WaitForSingleObject(processHandle, 0) == WAIT_EVENT.WAIT_TIMEOUT;
+  bool _stillActive() => WaitForSingleObject(processHandle, 0) == WAIT_TIMEOUT;
 
   /// Closes our end of the command pipe (the child's fd 3), so the browser
   /// reads end-of-file after whatever was already written to it — which is
@@ -142,10 +136,8 @@ class Win32Process {
 
     final serverHandle = CreateNamedPipe(
         pName,
-        parentReads
-            ? FILE_FLAGS_AND_ATTRIBUTES.PIPE_ACCESS_INBOUND
-            : FILE_FLAGS_AND_ATTRIBUTES.PIPE_ACCESS_OUTBOUND,
-        NAMED_PIPE_MODE.PIPE_TYPE_BYTE | NAMED_PIPE_MODE.PIPE_WAIT,
+        parentReads ? PIPE_ACCESS_INBOUND : PIPE_ACCESS_OUTBOUND,
+        PIPE_TYPE_BYTE | PIPE_WAIT,
         1,
         65536,
         65536,
@@ -158,13 +150,11 @@ class Win32Process {
 
     final clientHandle = CreateFile(
         pName,
-        parentReads
-            ? GENERIC_ACCESS_RIGHTS.GENERIC_WRITE
-            : GENERIC_ACCESS_RIGHTS.GENERIC_READ,
+        parentReads ? GENERIC_WRITE : GENERIC_READ,
         0,
         sa,
-        FILE_CREATION_DISPOSITION.OPEN_EXISTING,
-        FILE_FLAGS_AND_ATTRIBUTES.FILE_ATTRIBUTE_NORMAL,
+        OPEN_EXISTING,
+        FILE_ATTRIBUTE_NORMAL,
         0);
 
     if (clientHandle == INVALID_HANDLE_VALUE) {
@@ -245,9 +235,8 @@ class Win32Process {
     startupInfo.ref.cb = sizeOf<STARTUPINFO>();
     startupInfo.ref.cbReserved2 = size;
     startupInfo.ref.lpReserved2 = lpReserved2;
-    startupInfo.ref.dwFlags = STARTUPINFOW_FLAGS.STARTF_USESTDHANDLES |
-        STARTUPINFOW_FLAGS.STARTF_USESHOWWINDOW;
-    startupInfo.ref.wShowWindow = SHOW_WINDOW_CMD.SW_HIDE;
+    startupInfo.ref.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
+    startupInfo.ref.wShowWindow = SW_HIDE;
     startupInfo.ref.hStdInput = handles[0];
     startupInfo.ref.hStdOutput = handles[1];
     startupInfo.ref.hStdError = handles[2];
@@ -285,7 +274,7 @@ class Win32Process {
       nullptr,
       nullptr,
       TRUE,
-      PROCESS_CREATION_FLAGS.CREATE_UNICODE_ENVIRONMENT,
+      CREATE_UNICODE_ENVIRONMENT,
       lpEnvironment,
       nullptr,
       startupInfo,
