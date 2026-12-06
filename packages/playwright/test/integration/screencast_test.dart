@@ -1,6 +1,6 @@
 import 'dart:async';
 
-import 'package:image/image.dart' as img;
+import 'package:playwright_test/src/image.dart' as img;
 import 'package:playwright/playwright.dart';
 import 'package:playwright_core/src/server/video/page_screencast.dart';
 import 'package:playwright_core/src/server/video/screencast_factory.dart';

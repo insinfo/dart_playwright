@@ -1,7 +1,7 @@
 import 'dart:io';
 import 'dart:typed_data';
 
-import 'package:image/image.dart' as img;
+import 'package:playwright_test/src/image.dart' as img;
 import 'package:playwright_test/playwright_test.dart';
 
 /// Um PNG [width]x[height] de uma cor, com [dots] pixels trocados.

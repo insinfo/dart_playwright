@@ -9,7 +9,7 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
-import 'package:image/image.dart' as img;
+import 'image.dart' as img;
 
 import 'image_tools.dart';
 import 'pixelmatch.dart';

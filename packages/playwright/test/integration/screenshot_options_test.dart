@@ -1,6 +1,6 @@
 import 'dart:typed_data';
 
-import 'package:image/image.dart' as img;
+import 'package:playwright_test/src/image.dart' as img;
 import 'package:playwright/playwright.dart';
 import 'package:test/test.dart';
 
