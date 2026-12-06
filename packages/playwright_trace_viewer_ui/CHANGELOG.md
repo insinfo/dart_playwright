@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.3
+
+- The README opens a trace with `dart run playwright show-trace`, which
+  hands it to this package's `show_trace`.
+
 ## 0.1.2
 
 - The SHA-1 is `playwright_isomorphic`'s instead of package:crypto's.

@@ -38,6 +38,15 @@ void main() {
           screenshot: ScreenshotMode.on,
         ));
 
+    playwrightTest('expect que falha continua falha', (t) async {
+      await t.page.setContent('<p>ok</p>');
+      expect(1, 2); // linha do expect: artifacts_test.dart confere o stack
+    },
+        options: PlaywrightTestOptions(
+          artifactsPath: artefatos,
+          trace: TraceMode.retainOnFailure,
+        ));
+
     playwrightTest('falha sem screenshot quando off', (t) async {
       throw StateError('outra falha proposital');
     },

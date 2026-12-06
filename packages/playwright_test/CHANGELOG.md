@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.4.2
+
+- A failed `expect` in a test that keeps a screenshot, trace or video is
+  still a failure: the error is a `TestFailure` again, with the paths of the
+  artifacts appended to its message, and keeps the original stack, so it
+  points at the test's line. In 0.4.1 it became a `StateError` thrown from
+  `fixtures.dart`, which the runner reported as an error. Other errors keep
+  their stack too, and no longer read `Bad state: Bad state: ...`.
+- The trace hint (docs and HTML report) is `dart run playwright show-trace
+  <file>`, which exists from `playwright` 0.3.2 on, with
+  `playwright_trace_viewer_ui` in the dev_dependencies.
+- Requires `playwright` 0.3.2.
+
 ## 0.4.1
 
 - `PlaywrightTestOptions.channel` and `launchOptions` (`LaunchOptions`:

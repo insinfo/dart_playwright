@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.2
+
+- `dart run playwright show-trace trace.zip`, upstream's `npx playwright
+  show-trace`. The viewer stays a separate package, so this package still
+  pulls no `package:web`: the command runs `playwright_trace_viewer_ui`'s
+  `show_trace` when the project has it among its dev_dependencies, and
+  otherwise says how to add it. Before, the command did not exist, although
+  `playwright_test`'s docs told to use it.
+
 ## 0.3.1
 
 - `page.keyboard`, `page.mouse` and `page.touchscreen` calls are trace

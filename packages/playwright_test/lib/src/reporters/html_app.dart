@@ -425,7 +425,7 @@ function renderAttachment(attachment) {
     card.append(el('pre', { text: attachment.body }));
   } else if (attachment.path) {
     const note = attachment.name === 'trace'
-      ? ' — open it with: dart run playwright:show_trace <file>'
+      ? ' — open it with: dart run playwright show-trace <file>'
       : '';
     card.append(el('div', {},
       el('a', { href: attachment.path, download: '' , text: attachment.path }),

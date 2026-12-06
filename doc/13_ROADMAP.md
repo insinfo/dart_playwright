@@ -1,9 +1,15 @@
 # Roadmap
 
-Última atualização: 2026-12-06. Versões no pub.dev: `playwright` 0.3.1 e
-`playwright_test` 0.4.1; `playwright_core` 0.1.9; `playwright_protocol` e
+Última atualização: 2026-12-06. Versões no pub.dev: `playwright` 0.3.2 e
+`playwright_test` 0.4.2; `playwright_core` 0.1.9; `playwright_protocol` e
 `playwright_isomorphic` 0.1.3; `playwright_mcp` 0.1.2;
-`playwright_trace_viewer` e `playwright_trace_viewer_ui` 0.1.2.
+`playwright_trace_viewer` 0.1.2 e `playwright_trace_viewer_ui` 0.1.3.
+
+Correções de 2026-12-06, terceira leva (achadas ao migrar o taleweaver):
+um `expect` que falha num teste com artefatos volta a ser `TestFailure`, com
+o stack do teste (na 0.4.1 virava `StateError` lançado do `fixtures.dart`), e
+existe `dart run playwright show-trace`, que a doc do `playwright_test` já
+citava.
 
 O que saiu em 2026-12-06, segunda leva:
 

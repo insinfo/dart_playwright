@@ -91,7 +91,8 @@ const options = PlaywrightTestOptions(
 A failing test's message names the files (`Trace: test-results/<test>-chromium/trace.zip`),
 and they go into the HTML report as attachments. `TraceMode.onFirstRetry` records
 only the first retry of a failed test. Open a trace with
-`dart run playwright show-trace <file>`.
+`dart run playwright show-trace <file>`; the viewer is a separate package, so
+add it once with `dart pub add dev:playwright_trace_viewer_ui`.
 
 ## Your own fixtures
 

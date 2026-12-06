@@ -4,7 +4,7 @@ description: >-
   snapshot panel, the timeline and the tabs, compiled to the web with dart2js,
   plus the HttpServer that serves them. No Node, no npm, and no bundle of the
   official viewer embedded.
-version: 0.1.2
+version: 0.1.3
 repository: https://github.com/insinfo/dart_playwright
 issue_tracker: https://github.com/insinfo/dart_playwright/issues
 

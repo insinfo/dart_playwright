@@ -225,7 +225,9 @@ class PlaywrightTestOptions {
   final ScreenshotMode screenshot;
 
   /// A `trace.zip` of the test (screenshots, DOM snapshots and sources),
-  /// under [artifactsPath], to open with `dart run playwright show-trace`.
+  /// under [artifactsPath], to open with `dart run playwright show-trace
+  /// <file>` once package:playwright_trace_viewer_ui is among the project's
+  /// dev_dependencies.
   final TraceMode trace;
 
   /// A `video.webm` of the test's page, under [artifactsPath].
@@ -537,7 +539,7 @@ Future<void> _runOne(
       await _captureFailure(
           page, description, browserName, options.artifactsPath);
     }
-  } catch (error) {
+  } catch (error, stack) {
     failed = true;
     final detalhe = options.translateDartStackTraces
         ? await _traduzirErrosDart(error, errosDaPagina)
@@ -558,15 +560,18 @@ Future<void> _runOne(
       // Sem traducao e sem screenshot nao ha o que acrescentar: preserva o
       // erro original, com o tipo e o stack que ele ja tinha.
       if (detalhe == '$error') rethrow;
-      throw StateError(detalhe);
+      _rethrowWithMessage(error, detalhe, stack);
     }
     // Keep the original error first: the screenshot is a hint, not the
     // failure.
-    throw StateError([
-      detalhe,
-      if (shot != null) 'Screenshot of the failure: $shot',
-      ...kept,
-    ].join('\n\n'));
+    _rethrowWithMessage(
+        error,
+        [
+          detalhe,
+          if (shot != null) 'Screenshot of the failure: $shot',
+          ...kept,
+        ].join('\n\n'),
+        stack);
   } finally {
     await assinatura?.cancel();
     // As fixtures do teste saem antes do contexto: uma delas pode guardar uma
@@ -582,6 +587,28 @@ Future<void> _runOne(
       await _finishVideo(video, options.video, videoDir, failed, artifactDir);
     }
   }
+}
+
+/// Throws [error] again with [message] in place of its own (the original
+/// text plus where the failure's artifacts are), keeping what the test
+/// runner reads from it: an `expect` that failed stays a [TestFailure], so it
+/// is reported as a failure and not as an error, and the original [stack]
+/// still points at the test's line, not at this file.
+Never _rethrowWithMessage(Object error, String message, StackTrace stack) {
+  Error.throwWithStackTrace(
+      error is TestFailure ? TestFailure(message) : _TestError(message), stack);
+}
+
+/// Any other error of the test, with the artifacts appended. Its text is
+/// [message] as is: the original error's own `toString` is already in it, so
+/// a `StateError` would print `Bad state: Bad state: ...`.
+class _TestError implements Exception {
+  final String message;
+
+  _TestError(this.message);
+
+  @override
+  String toString() => message;
 }
 
 /// Stops the test's trace, writing `trace.zip` when the mode keeps it.

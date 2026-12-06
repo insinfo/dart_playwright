@@ -1,4 +1,6 @@
 import 'dart:io';
+import 'dart:isolate';
+import 'package:playwright_isomorphic/args.dart';
 import 'package:playwright_isomorphic/command_runner.dart';
 import 'package:playwright/src/recorder/codegen_command.dart';
 import 'package:playwright_core/src/registry/dependencies.dart';
@@ -12,7 +14,8 @@ Future<void> main(List<String> args) async {
     ..addCommand(InstallCommand())
     ..addCommand(InstallDepsCommand())
     ..addCommand(ListCommand())
-    ..addCommand(CodegenCommand());
+    ..addCommand(CodegenCommand())
+    ..addCommand(ShowTraceCommand());
 
   try {
     await runner.run(args);
@@ -23,6 +26,54 @@ Future<void> main(List<String> args) async {
   // Exit explicitly: lingering keep-alive sockets or isolates must not keep
   // the CLI process alive after the command finished.
   exit(0);
+}
+
+/// `show-trace`, upstream's `npx playwright show-trace`. The viewer lives in
+/// package:playwright_trace_viewer_ui, which this package does not depend on
+/// (it would bring package:web to every project that only drives a
+/// browser): the command runs the viewer's own `show_trace` with the
+/// project's package config when the project has it, and otherwise says how
+/// to add it.
+class ShowTraceCommand extends Command<void> {
+  @override
+  String get name => 'show-trace';
+
+  @override
+  String get description => 'Open a trace.zip in the trace viewer '
+      '(needs playwright_trace_viewer_ui in the dev_dependencies). '
+      'Options: --port N, --host H, --no-open, --live';
+
+  @override
+  String get invocation => 'playwright show-trace <trace.zip> [options]';
+
+  // The options are the viewer's; it parses them itself.
+  @override
+  final ArgParser argParser = ArgParser.allowAnything();
+
+  @override
+  Future<void> run() async {
+    final args = argResults!.rest;
+    if (args.isEmpty) usageException('Missing the trace to open.');
+    final library = await Isolate.resolvePackageUri(Uri.parse(
+        'package:playwright_trace_viewer_ui/playwright_trace_viewer_ui.dart'));
+    final packageConfig = await Isolate.packageConfig;
+    if (library == null || packageConfig == null) {
+      stderr.writeln(
+          'show-trace needs the playwright_trace_viewer_ui package. Add it '
+          'to the dev dependencies of the project and run again:\n\n'
+          '  dart pub add dev:playwright_trace_viewer_ui\n'
+          '  dart run playwright show-trace ${args.join(' ')}');
+      exit(1);
+    }
+    final script = library.resolve('../bin/show_trace.dart').toFilePath();
+    final viewer = await Process.start(
+      Platform.resolvedExecutable,
+      ['--packages=${packageConfig.toFilePath()}', script, ...args],
+      mode: ProcessStartMode.inheritStdio,
+    );
+    final code = await viewer.exitCode;
+    if (code != 0) exit(code);
+  }
 }
 
 class InstallCommand extends Command<void> {

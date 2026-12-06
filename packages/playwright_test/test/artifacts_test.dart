@@ -19,14 +19,24 @@ void main() {
     final artefatos = Directory.systemTemp.createTempSync('pw-dart-artefatos-');
     addTearDown(() => artefatos.delete(recursive: true));
 
+    final json = '${artefatos.path}${Platform.pathSeparator}relatorio.json';
     final resultado = await Process.run(
       Platform.resolvedExecutable,
-      ['test', filho, '--concurrency=1', '-r', 'expanded', '--no-color'],
+      [
+        'test',
+        filho,
+        '--concurrency=1',
+        '-r',
+        'expanded',
+        '--no-color',
+        '--file-reporter',
+        'json:$json',
+      ],
       workingDirectory: pacote.path,
       environment: {'PW_DART_ARTEFATOS': artefatos.path},
     );
     final saida = '${resultado.stdout}\n${resultado.stderr}';
-    expect(saida, contains('+2 -2'), reason: saida);
+    expect(saida, contains('+2 -3'), reason: saida);
 
     File arquivo(String teste, String nome) =>
         File('${artefatos.path}${Platform.pathSeparator}$teste-chromium'
@@ -75,5 +85,30 @@ void main() {
             .existsSync(),
         isFalse);
     expect(saida, contains('outra falha proposital'));
+    // Outro erro sai com o proprio texto, sem um `Bad state:` a mais.
+    expect(saida, isNot(contains('Bad state: Bad state:')));
+
+    // Um expect que falha com artefatos continua TestFailure (falha, nao
+    // erro) e o stack ainda aponta a linha do teste, nao o fixtures.dart.
+    final linhas = File(filho).readAsLinesSync();
+    final linhaDoExpect =
+        linhas.indexWhere((l) => l.contains('expect(1, 2);')) + 1;
+    final eventos2 = File(json)
+        .readAsLinesSync()
+        .where((l) => l.trim().isNotEmpty)
+        .map((l) => jsonDecode(l) as Map<String, dynamic>)
+        .toList();
+    final id = eventos2.firstWhere((e) =>
+        e['type'] == 'testStart' &&
+        (e['test']['name'] as String)
+            .endsWith('expect que falha continua falha'))['test']['id'];
+    final erro =
+        eventos2.firstWhere((e) => e['type'] == 'error' && e['testID'] == id);
+    expect(erro['isFailure'], isTrue, reason: '$erro');
+    expect(erro['error'], startsWith('Expected: <2>'), reason: '$erro');
+    expect(erro['error'], contains('Screenshot of the failure:'));
+    expect(erro['error'], contains('Trace: '));
+    expect(erro['stackTrace'], contains('artifacts_child.dart $linhaDoExpect'),
+        reason: '$erro');
   }, timeout: const Timeout(Duration(minutes: 5)));
 }

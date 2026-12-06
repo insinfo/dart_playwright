@@ -10,8 +10,13 @@ the official viewer is vendored: the UI is the port.
 ## Opening a trace
 
 ```
-dart run playwright_trace_viewer_ui:show_trace trace.zip
+dart pub add dev:playwright_trace_viewer_ui
+dart run playwright show-trace trace.zip
 ```
+
+`playwright show-trace` hands the trace to this package's own `show_trace`,
+which also runs by itself: `dart run playwright_trace_viewer_ui:show_trace
+trace.zip`.
 
 It serves the compiled viewer and the trace's own resources on the loopback
 address, prints the URL and opens it in the default browser. `--port` and

@@ -264,8 +264,9 @@ upstream. Actionability checks
 pointer event, as upstream.
 
 Tracing records into upstream's own format, so `npx playwright show-trace`
-opens what this port writes, and so does `dart run
-playwright_trace_viewer_ui:show_trace trace.zip`. See `doc/07_API_PUBLICA.md`.
+opens what this port writes, and so does `dart run playwright show-trace
+trace.zip` (with `playwright_trace_viewer_ui` in the dev_dependencies). See
+`doc/07_API_PUBLICA.md`.
 
 `doc/11_RELATORIO_GAPS_PLAYWRIGHT_ORIGINAL.md` tracks the gap in detail.
 

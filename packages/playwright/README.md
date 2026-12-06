@@ -65,7 +65,7 @@ If any of the above is on your critical path, use the Node Playwright for now.
 
 ```yaml
 dependencies:
-  playwright: ^0.3.1
+  playwright: ^0.3.2
 ```
 
 Then download the browser binaries. They come from the same CDN the upstream
@@ -132,7 +132,7 @@ Future<void> main() async {
 | `playwright_test` | Browser fixtures and retrying assertions on top of `package:test`, plus HTML, JSON and JUnit reports. |
 | `playwright_mcp` | A Model Context Protocol server that drives this port. |
 | `playwright_trace_viewer` | The trace model: reads and renders the archives `context.tracing` writes. |
-| `playwright_trace_viewer_ui` | The trace viewer itself: `dart run playwright_trace_viewer_ui:show_trace trace.zip`. |
+| `playwright_trace_viewer_ui` | The trace viewer itself. With it in the dev_dependencies, `dart run playwright show-trace trace.zip` opens a trace. |
 
 ## How this package was built
 
