@@ -157,6 +157,69 @@ void main() {
               isA<num>());
         });
 
+        // client/input.ts: o teclado, o mouse e a tela de toque falam pelo
+        // canal da pagina, e cada chamada e uma acao do trace.
+        test('Deve registrar as ações de teclado, mouse e toque', () async {
+          await context.close();
+          context = await browser
+              .newContext(viewport: (width: 800, height: 600), hasTouch: true);
+          await context.tracing.start();
+          page = await context.newPage();
+          await page.setContent('<input id=campo>');
+          await page.mouse.move(10, 20, steps: 2);
+          await page.mouse.down();
+          await page.mouse.up(button: 'left');
+          await page.mouse.click(30, 40);
+          await page.mouse.dblclick(30, 40);
+          await page.mouse.wheel(0, 50);
+          await page.locator('#campo').focus();
+          await page.keyboard.type('ab');
+          await page.keyboard
+              .press('Enter', delay: const Duration(milliseconds: 1));
+          await page.keyboard.down('Shift');
+          await page.keyboard.up('Shift');
+          await page.keyboard.insertText('c');
+          await page.touchscreen.tap(5, 5);
+          final path = nextPath();
+          await context.tracing.stop(path: path);
+
+          final trace = _Trace.read(path);
+          final before = [
+            for (final e in trace.ofType('before'))
+              if (e['class'] == 'Page') e
+          ];
+          expect(before.map((e) => e['method']), [
+            'mouseMove',
+            'mouseDown',
+            'mouseUp',
+            'mouseClick',
+            'mouseClick',
+            'mouseWheel',
+            'keyboardType',
+            'keyboardPress',
+            'keyboardDown',
+            'keyboardUp',
+            'keyboardInsertText',
+            'touchscreenTap',
+          ]);
+          Map<String, dynamic> params(int i) =>
+              before[i]['params'] as Map<String, dynamic>;
+          expect(params(0), {'x': 10, 'y': 20, 'steps': 2});
+          expect(params(4)['clickCount'], 2);
+          expect(params(6), {'text': 'ab'});
+          expect(params(7), {'key': 'Enter', 'delay': 1});
+          expect(params(11), {'x': 5, 'y': 5});
+          // As acoes internas do `type` (um press por letra) nao aparecem
+          // de novo: so a chamada publica conta.
+          expect(
+              trace
+                  .ofType('before')
+                  .where((e) => e['method'] == 'keyboardPress')
+                  .length,
+              1);
+          expect(await page.locator('#campo').inputValue(), 'abc');
+        });
+
         test('Deve registrar as requisições no trace.network com o corpo',
             () async {
           await context.tracing.start();

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:path/path.dart' as p;
@@ -79,6 +80,82 @@ class PlaywrightFixtures implements FixtureContext {
       _resolver.onTeardown(callback);
 }
 
+/// What goes to `BrowserType.launch` when a test's browser starts:
+/// upstream's `use: { launchOptions: {...} }`.
+///
+/// ```dart
+/// // The Chrome the CI runner already has, with a flag of your own.
+/// const options = PlaywrightTestOptions(
+///   launchOptions: LaunchOptions(
+///     executablePath: '/usr/bin/google-chrome',
+///     args: ['--use-gl=swiftshader'],
+///   ),
+/// );
+/// ```
+///
+/// The same options launch every engine in [PlaywrightTestOptions.browsers]:
+/// an [executablePath] only makes sense with a single engine there.
+class LaunchOptions {
+  /// Extra command-line arguments for the browser.
+  final List<String> args;
+
+  /// The browser binary to run instead of the one Playwright downloaded.
+  final String? executablePath;
+
+  /// Default arguments of Playwright's to leave out.
+  final List<String> ignoreDefaultArgs;
+
+  /// Leave out every default argument of Playwright's.
+  final bool ignoreAllDefaultArgs;
+
+  /// Environment of the browser process. Null inherits the test's.
+  final Map<String, String>? env;
+
+  /// Slows every Playwright operation down by this much.
+  final Duration? slowMo;
+
+  /// How long to wait for the browser to start.
+  final Duration timeout;
+
+  final bool chromiumSandbox;
+  final Map<String, dynamic>? firefoxUserPrefs;
+  final ProxySettings? proxy;
+  final String? downloadsPath;
+  final String? tracesDir;
+
+  const LaunchOptions({
+    this.args = const [],
+    this.executablePath,
+    this.ignoreDefaultArgs = const [],
+    this.ignoreAllDefaultArgs = false,
+    this.env,
+    this.slowMo,
+    this.timeout = const Duration(seconds: 30),
+    this.chromiumSandbox = false,
+    this.firefoxUserPrefs,
+    this.proxy,
+    this.downloadsPath,
+    this.tracesDir,
+  });
+
+  /// Two equal sets of options share a browser, whether or not they are the
+  /// same object.
+  String get _key => jsonEncode({
+        'args': args,
+        'executablePath': executablePath,
+        'ignoreDefaultArgs': ignoreDefaultArgs,
+        'ignoreAllDefaultArgs': ignoreAllDefaultArgs,
+        'env': env,
+        'slowMo': slowMo?.inMicroseconds,
+        'timeout': timeout.inMicroseconds,
+        'chromiumSandbox': chromiumSandbox,
+        'firefoxUserPrefs': firefoxUserPrefs,
+        'proxy': proxy?.toString(),
+        'downloadsPath': downloadsPath,
+        'tracesDir': tracesDir,
+      });
+}
+
 /// Options for [playwrightTest] and [playwrightGroup].
 class PlaywrightTestOptions {
   /// Engines to run the body on. Defaults to Chromium only, because running
@@ -86,6 +163,15 @@ class PlaywrightTestOptions {
   final List<String> browsers;
 
   final bool headless;
+
+  /// A browser installed on the machine instead of the one Playwright
+  /// downloaded: `chrome`, `chrome-beta`, `msedge`... Upstream's
+  /// `use: { channel }`.
+  final String? channel;
+
+  /// The rest of what goes to `BrowserType.launch`: `args`,
+  /// `executablePath`, `slowMo`, `env`... Upstream's `use: { launchOptions }`.
+  final LaunchOptions launchOptions;
 
   /// The viewport of every test's context: 1280x720, upstream's default.
   /// Null turns the emulation off and the page takes the window's size.
@@ -123,6 +209,8 @@ class PlaywrightTestOptions {
   const PlaywrightTestOptions({
     this.browsers = const ['chromium'],
     this.headless = true,
+    this.channel,
+    this.launchOptions = const LaunchOptions(),
     this.viewport = defaultViewport,
     this.locale,
     this.timezoneId,
@@ -142,8 +230,13 @@ class _BrowserPool {
   static final Map<String, Future<Browser>> _browsers = {};
   static Playwright? _playwright;
 
-  static Future<Browser> get(String name, {required bool headless}) {
-    final key = '$name:$headless';
+  /// What tells two browsers of the same engine apart: a different binary,
+  /// different flags.
+  static String launchKey(PlaywrightTestOptions options) =>
+      '${options.headless}:${options.channel}:${options.launchOptions._key}';
+
+  static Future<Browser> get(String name, PlaywrightTestOptions options) {
+    final key = '$name:${launchKey(options)}';
     return _browsers.putIfAbsent(key, () async {
       final playwright = _playwright ??= await Playwright.create();
       final type = switch (name) {
@@ -153,7 +246,23 @@ class _BrowserPool {
         _ => throw ArgumentError.value(
             name, 'browser', 'Expected chromium, firefox or webkit'),
       };
-      return type.launch(headless: headless);
+      final launch = options.launchOptions;
+      return type.launch(
+        headless: options.headless,
+        channel: options.channel,
+        args: launch.args,
+        executablePath: launch.executablePath,
+        ignoreDefaultArgs: launch.ignoreDefaultArgs,
+        ignoreAllDefaultArgs: launch.ignoreAllDefaultArgs,
+        env: launch.env,
+        slowMo: launch.slowMo,
+        timeout: launch.timeout,
+        chromiumSandbox: launch.chromiumSandbox,
+        firefoxUserPrefs: launch.firefoxUserPrefs,
+        proxy: launch.proxy,
+        downloadsPath: launch.downloadsPath,
+        tracesDir: launch.tracesDir,
+      );
     });
   }
 
@@ -290,12 +399,12 @@ Future<void> _runOne(
   PlaywrightTestOptions options,
   Future<void> Function(PlaywrightFixtures) body,
 ) async {
-  final browser =
-      await _BrowserPool.get(browserName, headless: options.headless);
+  final browser = await _BrowserPool.get(browserName, options);
   final worker = WorkerFixtureScopes.of(
     browserName,
     browser,
     headless: options.headless,
+    launchKey: _BrowserPool.launchKey(options),
     registrations: options.fixtures,
   );
   await worker.ensureAutoFixtures();

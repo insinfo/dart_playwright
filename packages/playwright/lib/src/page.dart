@@ -36,6 +36,7 @@ import 'package:playwright_isomorphic/playwright_isomorphic.dart'
         renderAriaSnapshotAsYaml,
         urlMatches,
         urlMatchesEqual;
+import 'input.dart';
 import 'instrumented.dart';
 import 'mime_types.dart';
 import 'navigation.dart';
@@ -1367,13 +1368,14 @@ class PageImpl implements Page {
   }
 
   @override
-  Keyboard get keyboard => _corePage.keyboard;
+  late final Keyboard keyboard = KeyboardImpl(_corePage, _corePage.keyboard);
 
   @override
-  Mouse get mouse => _corePage.mouse;
+  late final Mouse mouse = MouseImpl(_corePage, _corePage.mouse);
 
   @override
-  Touchscreen get touchscreen => _corePage.touchscreen;
+  late final Touchscreen touchscreen =
+      TouchscreenImpl(_corePage, _corePage.touchscreen);
 
   @override
   Future<void> tap(String selector,

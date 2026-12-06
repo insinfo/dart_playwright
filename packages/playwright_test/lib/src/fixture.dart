@@ -321,8 +321,11 @@ class WorkerFixtureScopes {
     Browser browser, {
     required bool headless,
     required List<FixtureRegistration> registrations,
+    String launchKey = '',
   }) {
-    final key = '$browserName:$headless:${_digest(registrations)}';
+    // The launch options pick the browser: a worker fixture set up on one
+    // browser is no good on another.
+    final key = '$browserName:$headless:$launchKey:${_digest(registrations)}';
     return _scopes.putIfAbsent(
         key,
         () => FixtureResolver.worker(

@@ -27,7 +27,12 @@ dependencies:
   crypto: ^3.0.0
   # Decodifica PNG, JPEG e WebP para o comparador de imagens de
   # `toMatchSnapshot`/`toHaveScreenshot`; o upstream usa pngjs e jpeg-js.
-  image: ^4.5.0
+  # 4.11.1, nao ^4.5.0: a 4.11.0 chama `ZLibDecoder.decodeLazy`, que so
+  # existe no archive 4.4.0, mas declara `archive: ^4.0.9`. Num projeto com
+  # um pubspec.lock antigo o resolvedor juntava image 4.11.0 com um archive
+  # 4.0.x e a compilacao falhava. A partir da 4.11.1 o image declara
+  # `archive: ^4.4.0`.
+  image: ^4.11.1
   path: ^1.9.0
   source_map_stack_trace: ^2.1.2
   source_maps: ^0.10.12

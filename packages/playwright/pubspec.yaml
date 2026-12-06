@@ -38,7 +38,7 @@ dev_dependencies:
   # Decodes the screencast frames in the video tests, so "veio uma imagem"
   # is checked by a real decoder instead of by the same header parser the
   # implementation uses.
-  image: ^4.5.0
+  image: ^4.11.1
   # `expectSnapshot(...).toMatchSnapshot` nos specs portados do upstream que
   # comparam com as imagens de referencia de tests/page/*-snapshots.
   playwright_test: ^0.4.0

@@ -66,6 +66,17 @@ and `--name` can select one.
 `PlaywrightTestOptions` also carries `headless`, `viewport`, `locale`,
 `timezoneId`, `colorScheme`, `hasTouch`, `baseURL` and `artifactsPath`.
 
+`channel` and `launchOptions` decide how the browser starts, like upstream's
+`use: { channel, launchOptions }`. To run the Chrome a CI runner already has:
+
+```dart
+const options = PlaywrightTestOptions(
+  channel: 'chrome',
+  // or: launchOptions: LaunchOptions(executablePath: '/usr/bin/google-chrome'),
+  launchOptions: LaunchOptions(args: ['--use-gl=swiftshader']),
+);
+```
+
 ## Your own fixtures
 
 `defineFixture` declares a value with setup, teardown and scope. The object it
