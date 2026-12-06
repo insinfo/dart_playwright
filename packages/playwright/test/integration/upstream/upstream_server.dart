@@ -40,7 +40,18 @@ class UpstreamServer {
       // which blocks the cross-origin iframe (CROSS_PROCESS_PREFIX); the
       // upstream Node server does not.
       s.defaultResponseHeaders.remove('x-frame-options', 'SAMEORIGIN');
-      s.listen(server._handle);
+      // Dart's HttpServer calls `setOption(tcpNoDelay)` on every accepted
+      // socket outside any handler: on macOS a connection the browser
+      // already closed fails it with EINVAL, and the OSError would escape to
+      // the zone that called `listen`. A closed connection is not a failure.
+      runZonedGuarded(() => s.listen(server._handle), (error, stack) {
+        if (error is SocketException ||
+            error is OSError ||
+            error is HttpException) {
+          return;
+        }
+        Zone.current.handleUncaughtError(error, stack);
+      });
     }
     return server;
   }

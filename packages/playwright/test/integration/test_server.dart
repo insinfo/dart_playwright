@@ -12,8 +12,20 @@ class TestServer {
     final server = await HttpServer.bind('127.0.0.1', port ?? 0);
     final testServer = TestServer._(server);
 
-    server.listen((request) {
-      testServer._handleRequest(request);
+    // Dart's HttpServer calls `setOption(tcpNoDelay)` on every accepted
+    // socket outside any handler: on macOS a connection the browser already
+    // closed fails it with EINVAL, and the OSError would escape to the zone
+    // that called `listen`. A closed connection is not a test failure.
+    runZonedGuarded(
+        () => server.listen((request) {
+              testServer._handleRequest(request);
+            }), (error, stack) {
+      if (error is SocketException ||
+          error is OSError ||
+          error is HttpException) {
+        return;
+      }
+      Zone.current.handleUncaughtError(error, stack);
     });
 
     return testServer;

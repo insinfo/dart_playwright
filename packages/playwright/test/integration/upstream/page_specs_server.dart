@@ -169,7 +169,16 @@ class PageSpecsServer {
       // Um navegador que recusa o certificado derruba o handshake; o erro
       // e do cliente, nao do servidor (o `_onSocket` do upstream tambem o
       // ignora).
-      s.listen(server._onRequestGuarded, onError: (Object _) {});
+      //
+      // O `HttpServer` do Dart chama `setOption(tcpNoDelay)` em cada socket
+      // aceito, fora de qualquer handler: no macOS, uma conexao que o
+      // navegador ja fechou (um `goto` abortado no fim do teste) faz o
+      // `setsockopt` falhar com EINVAL, e o `OSError` escapa para a zona que
+      // chamou `listen` (o `setUpAll`). Uma conexao fechada nao e falha de
+      // teste.
+      runZonedGuarded(
+          () => s.listen(server._onRequestGuarded, onError: (Object _) {}),
+          _ignoreSocketErrors);
     }
     return server;
   }
@@ -235,20 +244,22 @@ class PageSpecsServer {
     }
   }
 
+  static void _ignoreSocketErrors(Object error, StackTrace stack) {
+    if (error is SocketException ||
+        error is OSError ||
+        error is HttpException) {
+      return;
+    }
+    Zone.current.handleUncaughtError(error, stack);
+  }
+
   /// A handler that leaves a write in flight (an unawaited `close()`, an
   /// SSE `flush()`) gets its socket error once the browser has hung up, after
   /// the test that set it up ended; the test runner would pin it on
   /// whatever runs then. A closed connection is not a test failure.
   void _onRequestGuarded(HttpRequest request) {
-    runZonedGuarded(() => _onRequest(request), (error, stack) {
-      if (error is SocketException ||
-          error is OSError ||
-          error is HttpException) {
-        return;
-      }
-      // The handler runs in the zone that called runZonedGuarded.
-      Zone.current.handleUncaughtError(error, stack);
-    });
+    // The error handler runs in the zone that called runZonedGuarded.
+    runZonedGuarded(() => _onRequest(request), _ignoreSocketErrors);
   }
 
   Future<void> _onRequest(HttpRequest request) async {

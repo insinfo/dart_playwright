@@ -93,7 +93,19 @@ class TraceViewerServer {
   /// session and has no business being reachable from the network.
   Future<void> start({String host = '127.0.0.1', int port = 0}) async {
     _httpServer = await HttpServer.bind(host, port);
-    unawaited(_serve());
+    // Dart's HttpServer calls `setOption(tcpNoDelay)` on every accepted
+    // socket outside any handler: on macOS a connection the browser already
+    // closed fails it with EINVAL, and the OSError would escape to whoever
+    // started the server and take the process down. A closed connection is
+    // not a server failure.
+    runZonedGuarded(() => unawaited(_serve()), (error, stack) {
+      if (error is SocketException ||
+          error is OSError ||
+          error is HttpException) {
+        return;
+      }
+      Zone.current.handleUncaughtError(error, stack);
+    });
   }
 
   Future<void> close() async {

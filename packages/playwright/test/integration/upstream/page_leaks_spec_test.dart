@@ -1,33 +1,48 @@
 // Porte de tests/page/page-leaks.spec.ts.
 //
-// O upstream le dois internos do servidor que o porte nao expoe: o mapa
-// `globalThis.leakedJSHandles` (handles do servidor nunca liberados) e o
-// mundo `utility` de cada frame (`pageImpl.mainFrame().context('utility')`).
-// O porte faz o resto: os `WeakRef` so no mundo principal, com o
-// `page.requestGC()` publico, e a verificacao `leakedJSHandles()` fica de
-// fora. A faixa `[from, to)` continua valendo: os botoes estaticos seguem
+// O upstream le o mapa `globalThis.leakedJSHandles` do servidor (handles
+// nunca liberados), que o porte nao expoe: essa verificacao fica de fora. Os
+// `WeakRef` ficam nos dois mundos do frame principal, como no upstream, pela
+// opcao `world` publica, com o `page.requestGC()` publico. A faixa
+// `[from, to)` vale para a soma dos dois mundos: os botoes estaticos seguem
 // vivos e os dinamicos tem de ser coletados. O `expect(...).toBeVisible()`
 // e o `expectPoll` sobre `isVisible`, e o `expect(...).toPass()` e o
 // `_toPass` abaixo.
+//
+// `new WeakRef(el)` poe `el` na lista KeepDuringJob, que segura o alvo ate o
+// fim do job (ClearKeptObjects). O JSC so a esvazia quando a pagina roda uma
+// tarefa, e um evaluate do inspetor nao fecha job: no headless WebKit do
+// macOS da CI, com o utility world criado, a pagina fica ociosa e os 27
+// botoes seguem vivos por mais `requestGC()` que se peca. Antes de contar,
+// `_weakRefCount` deixa a pagina rodar uma tarefa.
 import 'package:playwright/playwright.dart';
 import 'package:test/test.dart';
 
 import 'page_specs_server.dart';
 
+const _worlds = [EvaluationWorld.main, EvaluationWorld.utility];
+
 Future<void> _weakRefObjects(Page page, String selector) async {
-  // Upstream: for (const world of ['main', 'utility']) ...
-  await page.evaluate('''selector => {
-    const elements = document.querySelectorAll(selector);
-    globalThis.weakRefs = globalThis.weakRefs || [];
-    for (const element of elements)
-      globalThis.weakRefs.push(new WeakRef(element));
-  }''', arg: selector);
+  for (final world in _worlds) {
+    await page.evaluate('''selector => {
+      const elements = document.querySelectorAll(selector);
+      globalThis.weakRefs = globalThis.weakRefs || [];
+      for (const element of elements)
+        globalThis.weakRefs.push(new WeakRef(element));
+    }''', arg: selector, world: world);
+  }
 }
 
 Future<int> _weakRefCount(Page page) async {
-  await page.requestGC();
-  return await page.evaluate(
-      '() => globalThis.weakRefs.filter(r => !!r.deref()).length') as int;
+  await page.evaluate('() => new Promise(r => setTimeout(r, 50))');
+  var count = 0;
+  for (final world in _worlds) {
+    await page.requestGC();
+    count += await page.evaluate(
+        '() => globalThis.weakRefs.filter(r => !!r.deref()).length',
+        world: world) as int;
+  }
+  return count;
 }
 
 /// O `expect(async () => ...).toPass()` do upstream.

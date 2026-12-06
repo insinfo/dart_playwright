@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.1
+
+- The `show-trace` server no longer goes down on macOS when the browser
+  drops a connection right after opening it. Dart's `HttpServer` sets
+  `TCP_NODELAY` on every accepted socket outside any handler, and on a socket
+  the peer already reset that fails with `EINVAL`; the `OSError` escaped as
+  an uncaught error and took the process with it. Socket errors from the
+  server's accept loop are now ignored.
+
 ## 0.1.0
 
 First release: the Playwright trace viewer, ported to Dart and compiled to the

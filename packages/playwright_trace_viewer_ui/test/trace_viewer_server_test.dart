@@ -11,6 +11,7 @@ library;
 
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:playwright_trace_viewer_ui/playwright_trace_viewer_ui.dart';
 import 'package:test/test.dart';
@@ -158,7 +159,41 @@ void main() {
       expect(response.statusCode, 404);
       await response.drain<void>();
     });
+
+    // HttpServer sets TCP_NODELAY on every accepted socket outside any
+    // handler; on macOS a connection the client already reset fails that
+    // with EINVAL, which used to escape as an uncaught OSError (and fail
+    // the zone that started the server, here setUpAll).
+    test('survives connections the client resets right away', () async {
+      for (var i = 0; i < 100; i++) {
+        final socket =
+            await Socket.connect(InternetAddress.loopbackIPv4, server.port);
+        final linger = _lingerZero();
+        if (linger != null) socket.setRawOption(linger);
+        socket.destroy();
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 500));
+      final response = await get('/');
+      expect(response.statusCode, 200);
+      await response.drain<void>();
+    });
   });
+}
+
+/// SO_LINGER {on, 0}: closing the socket sends a RST instead of a FIN.
+RawSocketOption? _lingerZero() {
+  final ByteData value;
+  final int level, option;
+  if (Platform.isMacOS) {
+    (level, option) = (0xffff, 0x0080);
+    value = ByteData(8)..setInt32(0, 1, Endian.host);
+  } else if (Platform.isLinux) {
+    (level, option) = (1, 13);
+    value = ByteData(8)..setInt32(0, 1, Endian.host);
+  } else {
+    return null;
+  }
+  return RawSocketOption(level, option, value.buffer.asUint8List());
 }
 
 /// The smallest asset set the shell routes need.
