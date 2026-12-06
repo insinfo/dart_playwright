@@ -78,7 +78,16 @@ enum WaitUntilState {
   commit,
 }
 
-/// A JavaScript execution context bound to one frame's main world.
+/// The JavaScript world of a frame an evaluation runs in: upstream's
+/// `types.World`.
+///
+/// The main world is the page's own. The utility world is an isolated world
+/// the driver creates in every frame: it shares the DOM with the page but
+/// not its globals, so it cannot see nor be broken by what page scripts do
+/// to `window` or to the built-in prototypes.
+enum CoreWorld { main, utility }
+
+/// A JavaScript execution context bound to one world of one frame.
 abstract class CoreExecutionContext {
   /// Identifies the context. A navigation replaces the context and therefore
   /// the id, which is how cached in-page state is invalidated.
@@ -238,12 +247,18 @@ abstract class CorePage extends EventEmitter {
 
   // -------------------------------------------------------------- per frame
 
-  /// The main-world execution context of [frame].
+  /// The execution context of [frame] in [world].
   ///
   /// Waits briefly for the context to be created; a frame that has just been
   /// attached does not have one yet.
   Future<CoreExecutionContext> executionContextFor(CoreFrame frame,
-      {Duration? timeout});
+      {Duration? timeout, CoreWorld world = CoreWorld.main});
+
+  /// The element behind [handle], as a handle in [to]: upstream's
+  /// `delegate.adoptElementHandle`, for an element that has to be used in
+  /// another world of its frame.
+  Future<CoreJSHandle> adoptElementHandle(
+      CoreJSHandle handle, CoreExecutionContext to);
 
   /// Navigates [frame] (not necessarily the main frame) to [url]; see
   /// [goto] for the result.
@@ -281,20 +296,23 @@ abstract class CorePage extends EventEmitter {
   /// page of the context, for a node adopted by a popup's document.
   Future<String?> ownerFrameId(CoreJSHandle handle) async => null;
 
-  /// Evaluates [expression] in [frame]'s context.
-  Future<dynamic> evaluateInFrame(CoreFrame frame, String expression);
+  /// Evaluates [expression] in [frame]'s context in [world].
+  Future<dynamic> evaluateInFrame(CoreFrame frame, String expression,
+      {CoreWorld world = CoreWorld.main});
 
   /// Evaluates [expression] in [frame]'s context, returning a handle.
-  Future<CoreJSHandle> evaluateHandleInFrame(
-      CoreFrame frame, String expression);
+  Future<CoreJSHandle> evaluateHandleInFrame(CoreFrame frame, String expression,
+      {CoreWorld world = CoreWorld.main});
 
   /// Like [evaluateInFrame], with `window.__pwDart` (the selector engine)
   /// installed in the context first.
-  Future<dynamic> evaluateInjected(CoreFrame frame, String expression);
+  Future<dynamic> evaluateInjected(CoreFrame frame, String expression,
+      {CoreWorld world = CoreWorld.main});
 
   /// Like [evaluateHandleInFrame], with the selector engine installed first.
   Future<CoreJSHandle> evaluateHandleInjected(
-      CoreFrame frame, String expression);
+      CoreFrame frame, String expression,
+      {CoreWorld world = CoreWorld.main});
 
   /// Intercept network requests.
   ///
@@ -813,7 +831,8 @@ mixin CorePageScreenshot {
   List<CoreFrame> get frames;
 
   /// Evaluates [expression] in [frame] with `window.__pwDart` installed.
-  Future<dynamic> evaluateInjected(CoreFrame frame, String expression);
+  Future<dynamic> evaluateInjected(CoreFrame frame, String expression,
+      {CoreWorld world = CoreWorld.main});
 
   /// Overrides the colour painted behind the document, or restores the
   /// engine's own when [color] is null. Only Chromium and WebKit have the
@@ -1416,26 +1435,28 @@ mixin CorePageFrameEvaluation {
   CoreFrame get mainFrame;
 
   Future<CoreExecutionContext> executionContextFor(CoreFrame frame,
-      {Duration? timeout});
+      {Duration? timeout, CoreWorld world = CoreWorld.main});
 
   /// Contexts that already have `window.__pwDart` installed. Context ids are
   /// unique per page, so a navigation (which creates a new context) naturally
   /// misses the cache.
   final Set<Object> _injectedContexts = <Object>{};
 
-  Future<dynamic> evaluateInFrame(CoreFrame frame, String expression) async {
-    final context = await executionContextFor(frame);
+  Future<dynamic> evaluateInFrame(CoreFrame frame, String expression,
+      {CoreWorld world = CoreWorld.main}) async {
+    final context = await executionContextFor(frame, world: world);
     return context.rawEvaluate(wrapEvaluationExpression(expression));
   }
 
-  Future<CoreJSHandle> evaluateHandleInFrame(
-      CoreFrame frame, String expression) async {
-    final context = await executionContextFor(frame);
+  Future<CoreJSHandle> evaluateHandleInFrame(CoreFrame frame, String expression,
+      {CoreWorld world = CoreWorld.main}) async {
+    final context = await executionContextFor(frame, world: world);
     return context.rawEvaluateHandle(wrapEvaluationExpression(expression));
   }
 
-  Future<CoreExecutionContext> _injectedContext(CoreFrame frame) async {
-    final context = await executionContextFor(frame);
+  Future<CoreExecutionContext> _injectedContext(CoreFrame frame,
+      {CoreWorld world = CoreWorld.main}) async {
+    final context = await executionContextFor(frame, world: world);
     if (_injectedContexts.add(context.contextId)) {
       try {
         await context.rawEvaluate(kInjectedScriptSource);
@@ -1447,14 +1468,16 @@ mixin CorePageFrameEvaluation {
     return context;
   }
 
-  Future<dynamic> evaluateInjected(CoreFrame frame, String expression) async {
-    final context = await _injectedContext(frame);
+  Future<dynamic> evaluateInjected(CoreFrame frame, String expression,
+      {CoreWorld world = CoreWorld.main}) async {
+    final context = await _injectedContext(frame, world: world);
     return context.rawEvaluate(wrapEvaluationExpression(expression));
   }
 
   Future<CoreJSHandle> evaluateHandleInjected(
-      CoreFrame frame, String expression) async {
-    final context = await _injectedContext(frame);
+      CoreFrame frame, String expression,
+      {CoreWorld world = CoreWorld.main}) async {
+    final context = await _injectedContext(frame, world: world);
     return context.rawEvaluateHandle(wrapEvaluationExpression(expression));
   }
 
@@ -1614,11 +1637,13 @@ mixin CorePageInputHelpers {
   /// Target resolution goes through the injected evaluate: a locator's
   /// resolver expression calls into `window.__pwDart`, which must be present
   /// in the frame's context.
-  Future<dynamic> evaluateInjected(CoreFrame frame, String expression);
+  Future<dynamic> evaluateInjected(CoreFrame frame, String expression,
+      {CoreWorld world = CoreWorld.main});
 
   /// Like [evaluateInjected], returning a handle.
   Future<CoreJSHandle> evaluateHandleInjected(
-      CoreFrame frame, String expression);
+      CoreFrame frame, String expression,
+      {CoreWorld world = CoreWorld.main});
 
   /// The frame an `iframe` handle owns.
   Future<CoreFrame?> contentFrame(CoreJSHandle handle);

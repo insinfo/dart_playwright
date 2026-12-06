@@ -14,6 +14,9 @@ import '../core_route.dart';
 import '../core_js_handle.dart';
 
 /// Represents a Firefox Juggler Page (tab).
+/// ffPage.ts `UTILITY_WORLD_NAME`.
+const String kFfUtilityWorldName = '__playwright_utility_world__';
+
 class FfPage extends EventEmitter
     with
         CorePageOwnership,
@@ -43,6 +46,9 @@ class FfPage extends EventEmitter
   late final FfNetworkManager networkManager;
   final ContextRegistry _contexts = ContextRegistry();
 
+  /// The contexts of the utility world, one per frame (ffPage.ts).
+  final ContextRegistry _utilityContexts = ContextRegistry();
+
   bool _isClosed = false;
   bool _crashed = false;
 
@@ -60,6 +66,11 @@ class FfPage extends EventEmitter
     session.on('Runtime.console', _onConsole);
     session.on('Page.uncaughtError', _onUncaughtError);
     session.on('Page.bindingCalled', _onBindingCalled);
+    // ffPage.ts: the utility world is an init script of its own, an empty
+    // one, which Juggler runs in a world of that name. Not awaited, as
+    // upstream's: the command may never return when a popup opens a dialog
+    // synchronously.
+    _sendInitScripts(const []).catchError((Object _) {});
     session.on('Page.crashed', (_) {
       _crashed = true;
       session.markAsCrashed();
@@ -72,6 +83,7 @@ class FfPage extends EventEmitter
     session.on('Page.frameDetached', (params) {
       final frameId = params['frameId'] as String;
       _contexts.frameDetached(frameId);
+      _utilityContexts.frameDetached(frameId);
       frameManager.frameDetached(frameId);
     });
     // Firefox Juggler reports document navigations as
@@ -125,20 +137,24 @@ class FfPage extends EventEmitter
       final frameId = auxData?['frameId'] as String?;
       // Juggler names the utility world; the main world has no name.
       final worldName = auxData?['name'] as String?;
-      if (frameId == null || (worldName != null && worldName.isNotEmpty)) {
-        return;
-      }
+      final registry = worldName == null || worldName.isEmpty
+          ? _contexts
+          : worldName == kFfUtilityWorldName
+              ? _utilityContexts
+              : null;
+      if (frameId == null || registry == null) return;
       final id = params['executionContextId'] as String;
       // Juggler numbers the contexts of each content process from `id-1`:
       // a navigation that moves the page to another process reuses the ids
       // of the old one, so a new context must not inherit the injected
       // script of an old one with the same id.
       forgetExecutionContext(id);
-      _contexts.contextCreated(frameId, FfExecutionContext(session, id));
+      registry.contextCreated(frameId, FfExecutionContext(session, id));
     });
     session.on('Runtime.executionContextDestroyed', (params) {
       final id = params['executionContextId'] as String;
       _contexts.contextDestroyed(id);
+      _utilityContexts.contextDestroyed(id);
       forgetExecutionContext(id);
     });
     session.on('closed', () => _onClosed());
@@ -442,11 +458,16 @@ class FfPage extends EventEmitter
   final _bindingChannels = <String>{};
 
   @override
-  Future<void> applyInitScripts(List<CoreInitScript> scripts) async {
-    // Juggler replaces the whole list in one command, which is why there is
-    // nothing to remove first.
+  Future<void> applyInitScripts(List<CoreInitScript> scripts) =>
+      _sendInitScripts(scripts);
+
+  /// Juggler replaces the whole list in one command, which is why there is
+  /// nothing to remove first; the utility world's empty script is always
+  /// part of it (ffPage.ts#_updateInitScripts).
+  Future<void> _sendInitScripts(List<CoreInitScript> scripts) async {
     await session.send('Page.setInitScripts', {
       'scripts': [
+        {'script': '', 'worldName': kFfUtilityWorldName},
         for (final script in scripts) {'script': script.source},
       ],
     });
@@ -477,11 +498,42 @@ class FfPage extends EventEmitter
 
   @override
   Future<CoreExecutionContext> executionContextFor(CoreFrame frame,
-      {Duration? timeout}) {
+      {Duration? timeout, CoreWorld world = CoreWorld.main}) {
+    if (world == CoreWorld.utility) {
+      return _utilityContexts.waitFor(frame.id,
+          timeout: timeout ?? const Duration(seconds: 10));
+    }
     return _contexts.waitFor(frame.id,
         timeout: timeout ?? const Duration(seconds: 10),
         fallback:
             frame.parentId == null ? FfExecutionContext(session, null) : null);
+  }
+
+  /// The frame of the context [handle] lives in.
+  String? _frameIdOfHandle(CoreJSHandle handle) {
+    if (handle is! FfJSHandle) return null;
+    final contextId = handle.context.contextId;
+    return _contexts.frameIdFor(contextId) ??
+        _utilityContexts.frameIdFor(contextId);
+  }
+
+  /// ffPage.ts#adoptElementHandle.
+  @override
+  Future<CoreJSHandle> adoptElementHandle(
+      CoreJSHandle handle, CoreExecutionContext to) async {
+    final target = to as FfExecutionContext;
+    final frameId = _frameIdOfHandle(handle);
+    final result = await session.send('Page.adoptNode', {
+      if (frameId != null) 'frameId': frameId,
+      'objectId': handle.objectId,
+      'executionContextId': target.executionContextId,
+    });
+    final remoteObject = result['remoteObject'] as Map<String, dynamic>?;
+    if (remoteObject == null) {
+      throw PlaywrightException(
+          'Unable to adopt element handle from a different document');
+    }
+    return target.createHandle(remoteObject);
   }
 
   @override

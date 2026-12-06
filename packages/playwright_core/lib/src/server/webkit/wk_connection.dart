@@ -98,6 +98,9 @@ class WkPageProxySession extends WkTargetSession {
     'Network.addInterception',
     'Network.removeInterception',
     'Runtime.addBinding',
+    // Worlds are per process: a provisional page gets the utility world too
+    // (wkPage.ts#_initializeSession).
+    'Page.createUserWorld',
   };
 
   void _recordState(String method, Map<String, dynamic>? params) {

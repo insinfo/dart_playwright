@@ -5,6 +5,7 @@ import 'package:playwright_protocol/playwright_protocol.dart';
 import 'cr_connection.dart';
 import 'cr_coverage.dart';
 import 'cr_drag_drop.dart';
+import 'cr_element_handle.dart';
 import 'cr_execution_context.dart';
 import 'cr_js_handle.dart';
 import 'cr_input.dart';
@@ -49,6 +50,12 @@ class CrPage extends EventEmitter
   late final Touchscreen touchscreen;
   late final CoreFrameManager frameManager;
   final ContextRegistry _contexts = ContextRegistry();
+
+  /// The contexts of the utility world, one per frame (crPage.ts).
+  final ContextRegistry _utilityContexts = ContextRegistry();
+
+  /// crPage.ts: unique per page, in case several drivers share the page.
+  late final String utilityWorldName = '__playwright_utility_world_$guid';
 
   bool _isClosed = false;
 
@@ -105,21 +112,25 @@ class CrPage extends EventEmitter
       final context = params['context'] as Map<String, dynamic>;
       final auxData = context['auxData'] as Map<String, dynamic>?;
       final frameId = auxData?['frameId'] as String?;
-      // Only the main world; isolated worlds have isDefault == false.
-      if (frameId == null || auxData?['isDefault'] == false) return;
-      _contexts.contextCreated(
+      if (frameId == null) return;
+      // crPage.ts#_onExecutionContextCreated: the default context is the
+      // main world, the one named after this page the utility world.
+      final registry = auxData?['isDefault'] != false
+          ? _contexts
+          : context['name'] == utilityWorldName
+              ? _utilityContexts
+              : null;
+      registry?.contextCreated(
           frameId, CrExecutionContext(s, context['id'] as int, scope: scope));
     });
     s.on('Runtime.executionContextDestroyed', (params) {
       final id = params['executionContextId'] as int;
       final contextId = scope == null ? id : '$scope:$id';
       _contexts.contextDestroyed(contextId);
+      _utilityContexts.contextDestroyed(contextId);
       forgetExecutionContext(contextId);
     });
-    s.on(
-        'Runtime.executionContextsCleared',
-        (_) => _contexts.clearWhere((context) =>
-            context is CrExecutionContext && identical(context.session, s)));
+    s.on('Runtime.executionContextsCleared', (_) => _forgetSession(s));
     s.on('Page.fileChooserOpened',
         (Map<String, dynamic> params) => _onFileChooserOpened(s, params));
     s.on('Runtime.consoleAPICalled', _onConsoleAPICalled);
@@ -167,7 +178,7 @@ class CrPage extends EventEmitter
         if (frame != null) frameManager.removeChildFrames(frame);
         return;
       }
-      _contexts.frameDetached(frameId);
+      _forgetFrame(frameId);
       frameManager.frameDetached(frameId);
     });
     // crPage.ts#_onFrameRequestedNavigation.
@@ -513,10 +524,13 @@ class CrPage extends EventEmitter
     // lifecycle events are enabled, as crPage.ts does: enabling them replays
     // the current document's (`load` of a page that already loaded), which
     // only count once the frames are known.
+    final frameTree = (session.send('Page.getFrameTree') as Future<dynamic>)
+        .then((result) =>
+            _handleFrameTree(result['frameTree'] as Map<String, dynamic>));
     await Future.wait(<Future<dynamic>>[
       session.send('Page.enable') as Future<dynamic>,
-      (session.send('Page.getFrameTree') as Future<dynamic>).then((result) =>
-          _handleFrameTree(result['frameTree'] as Map<String, dynamic>)),
+      frameTree,
+      _createUtilityWorld(session, frameTree: frameTree),
       session.send('Page.setLifecycleEventsEnabled', {'enabled': true})
           as Future<dynamic>,
       session.send('Runtime.enable') as Future<dynamic>,
@@ -666,15 +680,77 @@ class CrPage extends EventEmitter
         payload, CrExecutionContext(s, contextId, scope: scope));
   }
 
+  void _forgetFrame(String frameId) {
+    _contexts.frameDetached(frameId);
+    _utilityContexts.frameDetached(frameId);
+  }
+
+  /// Drops the contexts of the renderer session [s].
+  void _forgetSession(dynamic s) {
+    bool ofSession(CoreExecutionContext context) =>
+        context is CrExecutionContext && identical(context.session, s);
+    _contexts.clearWhere(ofSession);
+    _utilityContexts.clearWhere(ofSession);
+  }
+
+  /// crPage.ts `FrameSession._initialize`: the utility world is created for
+  /// every new document through an empty script registered for it (sent in
+  /// the initialization batch, returned here), and for the documents already
+  /// there with `Page.createIsolatedWorld` once [frameTree] is known. Those
+  /// are not awaited, as upstream's `_sendMayFail`: a paused target, or one
+  /// held by a dialog, answers them only later, if ever.
+  Future<dynamic> _createUtilityWorld(dynamic s,
+      {required Future<void> frameTree, String? ownFrameId}) {
+    Future<dynamic> mayFail(String method, Map<String, dynamic> params) =>
+        Future<dynamic>.sync(() => s.send(method, params))
+            .catchError((Object _) => <String, dynamic>{});
+    frameTree.then((_) {
+      for (final frame in ownFrameId == null
+          ? frames.where((frame) => !_oopifSessions.containsKey(frame.id))
+          : frames.where((frame) => frame.id == ownFrameId)) {
+        // Frames might be removed before this lands.
+        unawaited(mayFail('Page.createIsolatedWorld', {
+          'frameId': frame.id,
+          'grantUniveralAccess': true,
+          'worldName': utilityWorldName,
+        }));
+      }
+    }, onError: (Object _) {});
+    return mayFail('Page.addScriptToEvaluateOnNewDocument',
+        {'source': '', 'worldName': utilityWorldName});
+  }
+
   @override
   Future<CoreExecutionContext> executionContextFor(CoreFrame frame,
-      {Duration? timeout}) {
+      {Duration? timeout, CoreWorld world = CoreWorld.main}) {
+    if (world == CoreWorld.utility) {
+      return _utilityContexts.waitFor(frame.id,
+          timeout: timeout ?? const Duration(seconds: 10));
+    }
     return _contexts.waitFor(frame.id,
         timeout: timeout ?? const Duration(seconds: 10),
         // The main frame's default context is addressable without an id, so a
         // missing creation event must not make the page unusable.
         fallback:
             frame.parentId == null ? CrExecutionContext(session, null) : null);
+  }
+
+  /// crPage.ts `_adoptElementHandle`: the node's backend id, resolved in the
+  /// other context. Both live in the frame's renderer session.
+  @override
+  Future<CoreJSHandle> adoptElementHandle(
+      CoreJSHandle handle, CoreExecutionContext to) async {
+    final target = to as CrExecutionContext;
+    final s = target.session;
+    final described =
+        await s.send('DOM.describeNode', {'objectId': handle.objectId});
+    final backendNodeId = (described['node'] as Map)['backendNodeId'];
+    final resolved = await s.send('DOM.resolveNode', {
+      'backendNodeId': backendNodeId,
+      'executionContextId': target.executionContextId,
+    });
+    final object = resolved['object'] as Map;
+    return CrElementHandle(target, object['objectId'] as String);
   }
 
   // ------------------------------------------------ out-of-process iframes
@@ -730,7 +806,7 @@ class CrPage extends EventEmitter
     }
     frameManager.removeChildFrames(frame);
     // The contexts the parent renderer had for it are gone with the swap.
-    _contexts.frameDetached(frameId);
+    _forgetFrame(frameId);
     _oopifSessions[frameId] = s;
     _swappedIn.remove(frameId);
     _wireFrameSession(s, scope: sessionId, ownFrameId: frameId);
@@ -755,6 +831,8 @@ class CrPage extends EventEmitter
     final tree = await quiet('Page.getFrameTree');
     final frameTree = (tree as Map)['frameTree'];
     if (frameTree is Map<String, dynamic>) _handleFrameTree(frameTree);
+    await _createUtilityWorld(s,
+        frameTree: Future<void>.value(), ownFrameId: frame.id);
     await _installInitScripts(s, runImmediately: true)
         .catchError((Object _) {});
     for (final name in _bindingChannels) {
@@ -801,15 +879,14 @@ class CrPage extends EventEmitter
           .catchError((Object _) => <String, dynamic>{});
       if (!_swappedIn.contains(frameId)) {
         _oopifSessions.remove(frameId);
-        _contexts.frameDetached(frameId);
+        _forgetFrame(frameId);
         frameManager.frameDetached(frameId);
       }
     }
     if (identical(_oopifSessions[frameId], s)) _oopifSessions.remove(frameId);
     _swappedIn.remove(frameId);
     _initScriptIds.remove(s);
-    _contexts.clearWhere((context) =>
-        context is CrExecutionContext && identical(context.session, s));
+    _forgetSession(s);
     (session.connection as dynamic).closeSession(s.sessionId as String);
   }
 

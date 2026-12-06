@@ -328,7 +328,11 @@ abstract class Page {
   /// The result comes back the same way: `undefined` and `null` as `null`, a
   /// returned `Error` as [EvaluatedJsError], a value that cannot be
   /// serialized (a function) as `null`.
-  Future<dynamic> evaluate(String expression, {Object? arg});
+  ///
+  /// [world] runs it in the main frame's utility world, see
+  /// [EvaluationWorld].
+  Future<dynamic> evaluate(String expression,
+      {Object? arg, EvaluationWorld? world});
 
   /// Evaluate JavaScript expression and return a handle.
   ///
@@ -578,12 +582,12 @@ abstract class Page {
   /// Evaluate [expression] with the first element matching [selector].
   /// Upstream's `page.$eval()`.
   Future<dynamic> evalOnSelector(String selector, String expression,
-      {Object? arg});
+      {Object? arg, EvaluationWorld? world});
 
   /// Evaluate [expression] with every element matching [selector].
   /// Upstream's `page.$$eval()`.
   Future<dynamic> evalOnSelectorAll(String selector, String expression,
-      {Object? arg});
+      {Object? arg, EvaluationWorld? world});
 
   /// Check the checkbox or radio matched by [selector]. [position] and
   /// [trial] work as in [Locator.check].
@@ -1409,13 +1413,15 @@ class PageImpl implements Page {
       .map((coreDialog) => DialogImpl(coreDialog));
 
   @override
-  Future<dynamic> evaluate(String expression, {Object? arg}) => _call(
-      'Frame',
-      'evaluateExpression',
-      {'expression': expression},
-      () => arg == null
-          ? evaluateSerialized(_corePage.evaluate, expression)
-          : _mainFrame.evaluate(expression, arg: arg));
+  Future<dynamic> evaluate(String expression,
+          {Object? arg, EvaluationWorld? world}) =>
+      _call(
+          'Frame',
+          'evaluateExpression',
+          {'expression': expression},
+          () => arg == null && world == null
+              ? evaluateSerialized(_corePage.evaluate, expression)
+              : _mainFrame.evaluate(expression, arg: arg, world: world));
 
   @override
   Future<JSHandle> evaluateHandle(String expression, {Object? arg}) =>
@@ -1615,13 +1621,14 @@ class PageImpl implements Page {
 
   @override
   Future<dynamic> evalOnSelector(String selector, String expression,
-          {Object? arg}) =>
-      _mainFrame.evalOnSelector(selector, expression, arg: arg);
+          {Object? arg, EvaluationWorld? world}) =>
+      _mainFrame.evalOnSelector(selector, expression, arg: arg, world: world);
 
   @override
   Future<dynamic> evalOnSelectorAll(String selector, String expression,
-          {Object? arg}) =>
-      _mainFrame.evalOnSelectorAll(selector, expression, arg: arg);
+          {Object? arg, EvaluationWorld? world}) =>
+      _mainFrame.evalOnSelectorAll(selector, expression,
+          arg: arg, world: world);
 
   @override
   Future<void> check(String selector,

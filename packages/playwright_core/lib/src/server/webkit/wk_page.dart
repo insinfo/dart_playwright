@@ -20,6 +20,9 @@ import 'wk_webp.dart';
 /// Page-level commands are wrapped in `Target.sendMessageToTarget` by
 /// [WkPageProxySession.sendToTarget]; page-level events arrive unwrapped
 /// on the same session (via `Target.dispatchMessageFromTarget`).
+/// wkPage.ts `UTILITY_WORLD_NAME`.
+const String kWkUtilityWorldName = '__playwright_utility_world__';
+
 class WkPage extends EventEmitter
     with
         CorePageOwnership,
@@ -49,6 +52,9 @@ class WkPage extends EventEmitter
   late final CoreFrameManager frameManager;
   late final WkNetworkManager networkManager;
   final ContextRegistry _contexts = ContextRegistry();
+
+  /// The contexts of the utility world, one per frame (wkPage.ts).
+  final ContextRegistry _utilityContexts = ContextRegistry();
 
   bool _isClosed = false;
 
@@ -82,10 +88,13 @@ class WkPage extends EventEmitter
     // which the new process reuses) are gone.
     session.on('Target.didCommitProvisionalTarget', (_) {
       for (final frame in frameManager.frames) {
-        final context = _contexts.contextFor(frame.id);
-        if (context is WkExecutionContext) context.markDestroyed();
+        for (final registry in [_contexts, _utilityContexts]) {
+          final context = registry.contextFor(frame.id);
+          if (context is WkExecutionContext) context.markDestroyed();
+        }
       }
       _contexts.clear();
+      _utilityContexts.clear();
       forgetAllExecutionContexts();
     });
     session.on('Page.frameNavigated', (params) {
@@ -93,9 +102,11 @@ class WkPage extends EventEmitter
       // The document changed: the old context is gone (and never answers what
       // was pending in it), and an evaluate issued from a framenavigated
       // listener has to wait for the new one instead of landing in the old.
-      final previous = _contexts.contextFor(frame['id'] as String);
-      if (previous is WkExecutionContext) previous.markDestroyed();
-      _contexts.frameDetached(frame['id'] as String);
+      for (final registry in [_contexts, _utilityContexts]) {
+        final previous = registry.contextFor(frame['id'] as String);
+        if (previous is WkExecutionContext) previous.markDestroyed();
+        registry.frameDetached(frame['id'] as String);
+      }
       // See the same call in cr_page: only the top document may clear it.
       if (frame['parentId'] == null) clearWebSockets();
       // wkPage.ts#_onFrameNavigated: a new top document takes the page's
@@ -154,19 +165,24 @@ class WkPage extends EventEmitter
     session.on('Page.frameDetached', (params) {
       final frameId = params['frameId'] as String;
       _contexts.frameDetached(frameId);
+      _utilityContexts.frameDetached(frameId);
       frameManager.frameDetached(frameId);
     });
     session.on('Runtime.executionContextCreated', (params) {
       final context = params['context'] as Map<String, dynamic>;
       final frameId = context['frameId'] as String?;
-      // Only the page's own world; utility worlds have type 'user'.
-      if (frameId == null ||
-          (context['type'] != null && context['type'] != 'normal')) {
-        return;
-      }
-      final previous = _contexts.contextFor(frameId);
+      // wkPage.ts#_onExecutionContextCreated: the page's own world is
+      // `normal`; ours is the `user` world of that name.
+      final type = context['type'];
+      final registry = type == null || type == 'normal'
+          ? _contexts
+          : type == 'user' && context['name'] == kWkUtilityWorldName
+              ? _utilityContexts
+              : null;
+      if (frameId == null || registry == null) return;
+      final previous = registry.contextFor(frameId);
       if (previous is WkExecutionContext) previous.markDestroyed();
-      _contexts.contextCreated(
+      registry.contextCreated(
           frameId, WkExecutionContext(session, context['id'] as int));
     });
     // WebKit reports which frame fired the event; attributing everything to
@@ -484,6 +500,10 @@ class WkPage extends EventEmitter
     await session.send('Emulation.setActiveAndFocused', {'active': true});
     await session.sendToTarget('Page.enable');
     await session.sendToTarget('Runtime.enable');
+    // wkPage.ts#_initializeSession: worlds are per process.
+    await session.sendToTarget('Page.createUserWorld', {
+      'name': kWkUtilityWorldName
+    }).catchError((Object _) => <String, dynamic>{});
     await session.sendToTarget('Console.enable');
     // Network events (requestWillBeSent & friends) only flow after enable.
     await session.sendToTarget('Network.enable');
@@ -591,11 +611,35 @@ class WkPage extends EventEmitter
 
   @override
   Future<CoreExecutionContext> executionContextFor(CoreFrame frame,
-      {Duration? timeout}) {
+      {Duration? timeout, CoreWorld world = CoreWorld.main}) {
+    if (world == CoreWorld.utility) {
+      return _utilityContexts.waitFor(frame.id,
+          timeout: timeout ?? const Duration(seconds: 10));
+    }
     return _contexts.waitFor(frame.id,
         timeout: timeout ?? const Duration(seconds: 10),
         fallback:
             frame.parentId == null ? WkExecutionContext(session, null) : null);
+  }
+
+  /// wkPage.ts#adoptElementHandle.
+  @override
+  Future<CoreJSHandle> adoptElementHandle(
+      CoreJSHandle handle, CoreExecutionContext to) async {
+    final target = to as WkExecutionContext;
+    Map<String, dynamic>? result;
+    try {
+      result = await session.sendToTarget('DOM.resolveNode', {
+        'objectId': handle.objectId,
+        'executionContextId': target.executionContextId,
+      });
+    } catch (_) {}
+    final object = result?['object'] as Map<String, dynamic>?;
+    if (object == null || object['subtype'] == 'null') {
+      throw PlaywrightException(
+          'Unable to adopt element handle from a different document');
+    }
+    return target.createHandle(object);
   }
 
   @override

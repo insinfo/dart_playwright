@@ -179,22 +179,34 @@ class CoreFrame {
     ]);
   }
 
-  /// Evaluates [expression] in this frame's own execution context.
-  Future<dynamic> evaluate(String expression) =>
-      raceWithDetach(page.evaluateInFrame(this, expression));
+  /// Evaluates [expression] in this frame's execution context of [world].
+  Future<dynamic> evaluate(String expression,
+          {CoreWorld world = CoreWorld.main}) =>
+      raceWithDetach(page.evaluateInFrame(this, expression, world: world));
 
   /// Evaluates [expression] in this frame, returning a handle.
-  Future<CoreJSHandle> evaluateHandle(String expression) =>
-      page.evaluateHandleInFrame(this, expression);
+  Future<CoreJSHandle> evaluateHandle(String expression,
+          {CoreWorld world = CoreWorld.main}) =>
+      page.evaluateHandleInFrame(this, expression, world: world);
 
   /// Evaluates [expression] with the selector engine installed in this frame.
-  Future<dynamic> evaluateInjected(String expression) =>
-      raceWithDetach(page.evaluateInjected(this, expression));
+  Future<dynamic> evaluateInjected(String expression,
+          {CoreWorld world = CoreWorld.main}) =>
+      raceWithDetach(page.evaluateInjected(this, expression, world: world));
 
   /// Evaluates [expression] with the selector engine installed, returning a
   /// handle.
-  Future<CoreJSHandle> evaluateHandleInjected(String expression) =>
-      raceWithDetach(page.evaluateHandleInjected(this, expression));
+  Future<CoreJSHandle> evaluateHandleInjected(String expression,
+          {CoreWorld world = CoreWorld.main}) =>
+      raceWithDetach(
+          page.evaluateHandleInjected(this, expression, world: world));
+
+  /// The element behind [handle] (a handle of this frame) in [world]'s
+  /// context: upstream's `adoptIfNeeded` for a world switch.
+  Future<CoreJSHandle> adoptElementHandle(
+          CoreJSHandle handle, CoreWorld world) async =>
+      page.adoptElementHandle(
+          handle, await page.executionContextFor(this, world: world));
 
   /// Navigates this frame to [url]; the main document's response, or null
   /// for a navigation that loads nothing from the network.

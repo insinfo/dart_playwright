@@ -8,6 +8,12 @@ to leave the page at the size of the browser window; pass `viewport: null`
 for that. The upstream `browsercontext-viewport` spec is ported and runs on
 the three engines.
 
+- `world: EvaluationWorld.utility` on `evaluate`, `evalOnSelector`,
+  `evalOnSelectorAll` (page, frame and element handle), `JSHandle.evaluate`,
+  `Locator.evaluate` and `Locator.evaluateAll` runs the function in the
+  frame's utility world: same DOM, but none of the page's globals or
+  patched prototypes. The upstream `page-evaluate-world` spec runs on the
+  three engines.
 - `viewport: null` with `deviceScaleFactor` or `isMobile` throws upstream's
   `"deviceScaleFactor" option is not supported with null "viewport"`.
 - `screen` option on `newContext`, `newPage` and `launchPersistentContext`,

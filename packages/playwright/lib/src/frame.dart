@@ -90,7 +90,11 @@ abstract class Frame with LocatorFactory {
   ///
   /// When [expression] is a function, [arg] is passed to it, encoded as
   /// JSON.
-  Future<dynamic> evaluate(String expression, {Object? arg});
+  ///
+  /// [world] runs it in the frame's utility world instead of the page's own,
+  /// see [EvaluationWorld].
+  Future<dynamic> evaluate(String expression,
+      {Object? arg, EvaluationWorld? world});
 
   /// Evaluate a JavaScript expression in this frame, returning a handle.
   ///
@@ -107,13 +111,13 @@ abstract class Frame with LocatorFactory {
   ///
   /// Upstream's `$eval`; [arg] is the function's second argument.
   Future<dynamic> evalOnSelector(String selector, String expression,
-      {Object? arg});
+      {Object? arg, EvaluationWorld? world});
 
   /// Evaluate [expression] with the array of elements matching [selector].
   ///
   /// Upstream's `$$eval`; [arg] is the function's second argument.
   Future<dynamic> evalOnSelectorAll(String selector, String expression,
-      {Object? arg});
+      {Object? arg, EvaluationWorld? world});
 
   /// Dispatch a DOM event on the element matching [selector].
   Future<void> dispatchEvent(String selector, String type,
@@ -563,16 +567,18 @@ class FrameImpl extends Frame implements HandleScope {
   // ------------------------------------------------------------ evaluation
 
   @override
-  Future<dynamic> evaluate(String expression, {Object? arg}) =>
+  Future<dynamic> evaluate(String expression,
+          {Object? arg, EvaluationWorld? world}) =>
       withApiName(() async {
+        final core = world?.core ?? CoreWorld.main;
+        Future<dynamic> run(String js) => _coreFrame.evaluate(js, world: core);
         // A string that is not a function ignores the argument, as upstream's.
         if (arg == null || !isFunctionExpression(expression)) {
-          return evaluateSerialized(_coreFrame.evaluate, expression);
+          return evaluateSerialized(run, expression);
         }
-        return withArgument(
-            arg,
-            (argJs) => evaluateSerialized(
-                _coreFrame.evaluate, '() => ($expression)($argJs)'));
+        return withArgument(arg,
+            (argJs) => evaluateSerialized(run, '() => ($expression)($argJs)'),
+            world: core);
       });
 
   @override
@@ -589,7 +595,7 @@ class FrameImpl extends Frame implements HandleScope {
 
   @override
   Future<dynamic> evalOnSelector(String selector, String expression,
-          {Object? arg}) =>
+          {Object? arg, EvaluationWorld? world}) =>
       withApiName(() async {
         // Upstream's `$eval` does not wait: no match is an error at once, like
         // `ElementHandle.evalOnSelector`.
@@ -598,13 +604,15 @@ class FrameImpl extends Frame implements HandleScope {
           throw PlaywrightException(
               'Failed to find element matching selector "$selector"');
         }
-        return target.evaluate(expression, arg: arg, strict: false);
+        return target.evaluate(expression,
+            arg: arg, strict: false, world: world);
       });
 
   @override
   Future<dynamic> evalOnSelectorAll(String selector, String expression,
-          {Object? arg}) =>
-      withApiName(() => locator(selector).evaluateAll(expression, arg: arg));
+          {Object? arg, EvaluationWorld? world}) =>
+      withApiName(() =>
+          locator(selector).evaluateAll(expression, arg: arg, world: world));
 
   @override
   Future<void> dispatchEvent(String selector, String type,

@@ -53,12 +53,12 @@ abstract class ElementHandle extends JSHandle {
   /// Evaluate [expression] with the first element matching [selector]
   /// inside this one; throws when there is none. Upstream's `$eval`.
   Future<dynamic> evalOnSelector(String selector, String expression,
-      {Object? arg});
+      {Object? arg, EvaluationWorld? world});
 
   /// Evaluate [expression] with the array of elements matching [selector]
   /// inside this one. Upstream's `$$eval`.
   Future<dynamic> evalOnSelectorAll(String selector, String expression,
-      {Object? arg});
+      {Object? arg, EvaluationWorld? world});
 
   /// Wait until [selector], resolved inside this element, reaches [state].
   ///
@@ -308,19 +308,19 @@ class ElementHandleImpl extends JSHandleImpl implements ElementHandle {
 
   @override
   Future<dynamic> evalOnSelector(String selector, String expression,
-      {Object? arg}) async {
+      {Object? arg, EvaluationWorld? world}) async {
     final target = await _inner(selector);
     if (await target.count() == 0) {
       throw PlaywrightException(
           'Failed to find element matching selector "$selector"');
     }
-    return target.evaluate(expression, arg: arg, strict: false);
+    return target.evaluate(expression, arg: arg, strict: false, world: world);
   }
 
   @override
   Future<dynamic> evalOnSelectorAll(String selector, String expression,
-          {Object? arg}) async =>
-      (await _inner(selector)).evaluateAll(expression, arg: arg);
+          {Object? arg, EvaluationWorld? world}) async =>
+      (await _inner(selector)).evaluateAll(expression, arg: arg, world: world);
 
   @override
   Future<ElementHandle?> waitForSelector(String selector,

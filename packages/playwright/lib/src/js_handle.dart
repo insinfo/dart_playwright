@@ -2,7 +2,7 @@ import 'dart:convert';
 
 import 'package:playwright_core/src/server/core_js_handle.dart';
 import 'package:playwright_core/src/server/core_page.dart'
-    show isFunctionExpression;
+    show CoreWorld, isFunctionExpression;
 import 'package:playwright_core/src/server/remote_object_preview.dart'
     show jsString;
 import 'package:playwright_core/src/server/evaluation_serializer.dart'
@@ -23,6 +23,26 @@ import 'element_handle.dart';
 import 'frame.dart';
 import 'instrumented.dart' show withApiName;
 
+/// The JavaScript world an evaluation runs in: upstream's `world` option.
+///
+/// [main] is the page's own world, where its scripts run. [utility] is an
+/// isolated world Playwright creates in every frame: it shares the DOM with
+/// the page but not its globals, so what page scripts do to `window` or to
+/// the built-in prototypes is not seen there.
+enum EvaluationWorld {
+  main,
+  utility;
+
+  /// The engine-level world.
+  CoreWorld get core => switch (this) {
+        EvaluationWorld.main => CoreWorld.main,
+        EvaluationWorld.utility => CoreWorld.utility,
+      };
+}
+
+const String _kOtherContext =
+    'JSHandles can be evaluated only in the context they were created!';
+
 /// Represents an in-page JavaScript object.
 abstract class JSHandle {
   /// Evaluates the expression using this handle as an argument.
@@ -30,7 +50,11 @@ abstract class JSHandle {
   /// [arg], when given, is the function's second argument, serialized as
   /// [Page.evaluate] serializes it: handles inside it arrive as the objects
   /// they point at.
-  Future<dynamic> evaluate(String expression, {Object? arg});
+  ///
+  /// [world] runs it in another world of the handle's frame; only an element
+  /// can move there (it is adopted), see [EvaluationWorld].
+  Future<dynamic> evaluate(String expression,
+      {Object? arg, EvaluationWorld? world});
 
   /// Like [evaluate], but returns a handle to the result instead of its
   /// value.
@@ -133,7 +157,12 @@ const String _kSlotReadJs = '((key, isElement) => { '
 /// there. Reading does not consume the slot (an action retries its
 /// evaluation); [PreparedArgument.release] does. A null [arg] is no
 /// argument: the expression is `undefined`.
-Future<PreparedArgument> prepareArgument(Object? arg) async {
+///
+/// [world] is the world the expression runs in: an element handle of
+/// another world is adopted into it (`dom.ts#adoptIfNeeded`), any other
+/// handle of another world is refused.
+Future<PreparedArgument> prepareArgument(Object? arg,
+    {CoreWorld world = CoreWorld.main}) async {
   if (arg == null) return const PreparedArgument._('undefined');
   final handles = <JSHandleImpl>[];
   final serialized = serializeArgument(arg, handleSerializer: (value) {
@@ -151,18 +180,30 @@ Future<PreparedArgument> prepareArgument(Object? arg) async {
     return PreparedArgument._(argumentExpression(serialized));
   }
   final keys = [for (final _ in handles) FrameImpl.newSlotKey()];
-  Future<void> release() => Future.wait([
-        for (var i = 0; i < handles.length; i++)
-          handles[i]
-              ._coreHandle
+  // The object each slot is parked from: the handle's own, or the element
+  // adopted into [world].
+  final owners = List<CoreJSHandle?>.filled(handles.length, null);
+  final adopted = <CoreJSHandle>[];
+  Future<void> release() async {
+    await Future.wait([
+      for (var i = 0; i < handles.length; i++)
+        if (owners[i] case final owner?)
+          owner
               .evaluate('() => { globalThis.__pwDartSlots?.delete('
                   '${jsonEncode(keys[i])}); }')
               .catchError((Object _) => null),
-      ]);
+    ]);
+    await Future.wait(
+        [for (final handle in adopted) handle.dispose().catchError((_) {})]);
+  }
+
   try {
+    for (var i = 0; i < handles.length; i++) {
+      owners[i] = await handles[i]._inWorld(world, adopted);
+    }
     await Future.wait([
       for (var i = 0; i < handles.length; i++)
-        handles[i]._coreHandle.evaluate('(object) => { '
+        owners[i]!.evaluate('(object) => { '
             '(globalThis.__pwDartSlots ||= new Map())'
             '.set(${jsonEncode(keys[i])}, object); }'),
     ]);
@@ -178,10 +219,10 @@ Future<PreparedArgument> prepareArgument(Object? arg) async {
   return PreparedArgument._(argumentExpression(serialized, reads), release);
 }
 
-/// Runs [body] with [arg] prepared, releasing it afterwards.
-Future<T> withArgument<T>(
-    Object? arg, Future<T> Function(String argJs) body) async {
-  final prepared = await prepareArgument(arg);
+/// Runs [body] with [arg] prepared for [world], releasing it afterwards.
+Future<T> withArgument<T>(Object? arg, Future<T> Function(String argJs) body,
+    {CoreWorld world = CoreWorld.main}) async {
+  final prepared = await prepareArgument(arg, world: world);
   try {
     return await body(prepared.js);
   } finally {
@@ -215,7 +256,11 @@ class JSHandleImpl implements JSHandle {
   /// The frame whose context the object lives in, when it is a frame's.
   FrameImpl? get handleFrame => _scope is FrameImpl ? _scope : null;
 
-  JSHandleImpl(this._coreHandle, {FrameImpl? frame, HandleScope? scope})
+  /// The world of [handleFrame] the object lives in.
+  final CoreWorld world;
+
+  JSHandleImpl(this._coreHandle,
+      {FrameImpl? frame, HandleScope? scope, this.world = CoreWorld.main})
       : _scope = scope ?? frame {
     // dom.ts#_initializePreview: a node's markup arrives in the background;
     // until then the handle reads as `JSHandle@node`.
@@ -287,18 +332,45 @@ class JSHandleImpl implements JSHandle {
           ? '($expression)(handle, $argJs)'
           : '($expression)';
 
+  /// The object behind this handle in [target]: itself in its own world, an
+  /// element adopted into another one (added to [adopted], for the caller
+  /// to dispose), and upstream's error for anything else.
+  Future<CoreJSHandle> _inWorld(
+      CoreWorld target, List<CoreJSHandle> adopted) async {
+    if (target == world) return _coreHandle;
+    final frame = handleFrame;
+    if (this is! ElementHandle || frame == null) {
+      throw PlaywrightException(_kOtherContext);
+    }
+    final moved = await frame.coreFrame.adoptElementHandle(_coreHandle, target);
+    adopted.add(moved);
+    return moved;
+  }
+
   @override
-  Future<dynamic> evaluate(String expression, {Object? arg}) =>
+  Future<dynamic> evaluate(String expression,
+          {Object? arg, EvaluationWorld? world}) =>
       withApiName(() async {
         _checkNotDisposed();
-        return withArgument(arg, (argJs) async {
-          // Through the serializer, as upstream's utility script does: NaN, -0,
-          // dates, cycles and the like come back as such.
-          final serialized =
-              await _mapSerializationErrors(_coreHandle.evaluate('(handle) => '
-                  '${wrapForSerialization(_callOn(expression, argJs))}'));
-          return parseEvaluationResult(serialized);
-        });
+        // dom.ts#internalEvaluateExpression: the frame's context of [world],
+        // the element adopted into it.
+        final target = world?.core ?? this.world;
+        final adopted = <CoreJSHandle>[];
+        try {
+          final owner = await _inWorld(target, adopted);
+          return await withArgument(arg, (argJs) async {
+            // Through the serializer, as upstream's utility script does: NaN,
+            // -0, dates, cycles and the like come back as such.
+            final serialized =
+                await _mapSerializationErrors(owner.evaluate('(handle) => '
+                    '${wrapForSerialization(_callOn(expression, argJs))}'));
+            return parseEvaluationResult(serialized);
+          }, world: target);
+        } finally {
+          for (final handle in adopted) {
+            await handle.dispose().catchError((Object _) {});
+          }
+        }
       });
 
   /// The result is parked in the page under a fresh key by an evaluation on
@@ -403,8 +475,17 @@ class PrimitiveJSHandle implements JSHandle {
       : expression;
 
   @override
-  Future<dynamic> evaluate(String expression, {Object? arg}) =>
-      _frame.evaluate(_call(expression), arg: [this, arg ?? undefined]);
+  Future<dynamic> evaluate(String expression,
+          {Object? arg, EvaluationWorld? world}) =>
+      // A primitive is a value: it goes to any world as it is.
+      switch (_frame) {
+        final FrameImpl frame when world != null => frame.evaluate(
+            _call(expression),
+            arg: [this, arg ?? undefined],
+            world: world),
+        final scope =>
+          scope.evaluate(_call(expression), arg: [this, arg ?? undefined]),
+      };
 
   @override
   Future<JSHandle> evaluateHandle(String expression, {Object? arg}) =>

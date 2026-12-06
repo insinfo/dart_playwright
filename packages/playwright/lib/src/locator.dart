@@ -13,7 +13,8 @@ import 'package:playwright_core/src/server/evaluation_serializer.dart'
         argumentExpression,
         kEvaluationSerializerSource,
         parseEvaluationResult,
-        serializeArgument;
+        serializeArgument,
+        undefined;
 import 'package:playwright_core/src/server/selectors.dart';
 import 'package:playwright_isomorphic/playwright_isomorphic.dart'
     show
@@ -666,12 +667,17 @@ abstract class Locator with LocatorFactory {
   /// Evaluate [expression], a function of the element.
   ///
   /// [arg] is passed as the function's second argument, encoded as JSON.
+  /// [world] runs it in the frame's utility world, see [EvaluationWorld].
   Future<dynamic> evaluate(String expression,
-      {Object? arg, Duration? timeout, bool strict = true});
+      {Object? arg,
+      Duration? timeout,
+      bool strict = true,
+      EvaluationWorld? world});
 
   /// Evaluate [expression], a function of the array of all matches and of
-  /// [arg], which travels as JSON.
-  Future<dynamic> evaluateAll(String expression, {Object? arg});
+  /// [arg], which travels as JSON. [world] as in [evaluate].
+  Future<dynamic> evaluateAll(String expression,
+      {Object? arg, EvaluationWorld? world});
 
   /// Evaluate [expression] against the element, returning a handle.
   Future<JSHandle> evaluateHandle(String expression,
@@ -2738,40 +2744,80 @@ class LocatorImpl extends Locator {
   /// through the evaluation serializer, as [ElementHandle.evaluate]'s.
   @override
   Future<dynamic> evaluate(String expression,
-      {Object? arg, Duration? timeout, bool strict = true}) async {
+      {Object? arg,
+      Duration? timeout,
+      bool strict = true,
+      EvaluationWorld? world}) async {
     final handle = await elementHandle(timeout: timeout, strict: strict);
     try {
-      return await handle.evaluate(expression, arg: arg);
+      return await handle.evaluate(expression, arg: arg, world: world);
     } finally {
       await handle.dispose().catchError((Object _) {});
     }
   }
 
   @override
-  Future<dynamic> evaluateAll(String expression, {Object? arg}) =>
-      withArgument(arg, (argJs) async {
-        final ({CoreFrame frame, List<Map<String, dynamic>> parts}) resolved;
-        try {
-          resolved = await _resolveFrames(false);
-        } on _NotResolved {
-          // No frame, no elements: the function still runs, on an empty
-          // array.
-          return _unwrapGuard(await _frame.coreFrame.evaluateInjected(
-              '() => window.__pwDart.guard(() => ($expression)([], $argJs))'));
-        }
-        // frames.ts#evalOnSelectorAll: the elements, as one array handle,
-        // then the function on it, so a promise is awaited and the value
-        // goes through the evaluation serializer.
-        final elements = await resolved.frame.evaluateHandleInjected(
-            '() => window.__pwDart.queryAll(${jsonEncode(resolved.parts)})');
-        final array = FrameImpl(resolved.frame, _frame.page() as PageImpl)
-            .wrapHandle(elements);
-        try {
-          return await array.evaluate(expression, arg: arg);
-        } finally {
-          await array.dispose().catchError((Object _) {});
-        }
-      });
+  Future<dynamic> evaluateAll(String expression,
+          {Object? arg, EvaluationWorld? world}) =>
+      world == EvaluationWorld.utility
+          ? _evaluateAllInUtility(expression, arg)
+          : withArgument(arg, (argJs) async {
+              final ({
+                CoreFrame frame,
+                List<Map<String, dynamic>> parts
+              }) resolved;
+              try {
+                resolved = await _resolveFrames(false);
+              } on _NotResolved {
+                // No frame, no elements: the function still runs, on an empty
+                // array.
+                return _unwrapGuard(await _frame.coreFrame.evaluateInjected(
+                    '() => window.__pwDart.guard(() => ($expression)([], $argJs))'));
+              }
+              // frames.ts#evalOnSelectorAll: the elements, as one array handle,
+              // then the function on it, so a promise is awaited and the value
+              // goes through the evaluation serializer.
+              final elements = await resolved.frame.evaluateHandleInjected(
+                  '() => window.__pwDart.queryAll(${jsonEncode(resolved.parts)})');
+              final array = FrameImpl(resolved.frame, _frame.page() as PageImpl)
+                  .wrapHandle(elements);
+              try {
+                return await array.evaluate(expression, arg: arg);
+              } finally {
+                await array.dispose().catchError((Object _) {});
+              }
+            });
+
+  /// frameSelectors.ts#queryArrayInWorld: the selector is resolved where
+  /// the injected engine resolves it (the main world, which also holds the
+  /// `internal:handle` registry of element handles), and the elements are
+  /// moved over to the utility world, where the function runs on them.
+  Future<dynamic> _evaluateAllInUtility(String expression, Object? arg) async {
+    final call = '(args) => ($expression)(args[0], args[1])';
+    final ({CoreFrame frame, List<Map<String, dynamic>> parts}) resolved;
+    try {
+      resolved = await _resolveFrames(false);
+    } on _NotResolved {
+      return _frame.evaluate(call,
+          arg: [<Object?>[], arg ?? undefined], world: EvaluationWorld.utility);
+    }
+    final frame = FrameImpl(resolved.frame, _frame.page() as PageImpl);
+    final array = frame.wrapHandle(await resolved.frame.evaluateHandleInjected(
+        '() => window.__pwDart.queryAll(${jsonEncode(resolved.parts)})'));
+    final elements = <JSHandle>[];
+    try {
+      final length = await array.evaluate('(a) => a.length') as int;
+      for (var i = 0; i < length; i++) {
+        elements.add(await array.getProperty('$i'));
+      }
+      return await frame.evaluate(call,
+          arg: [elements, arg ?? undefined], world: EvaluationWorld.utility);
+    } finally {
+      for (final handle in [array, ...elements]) {
+        await handle.dispose().catchError((Object _) {});
+      }
+    }
+  }
 
   @override
   Future<JSHandle> evaluateHandle(String expression,

@@ -2,6 +2,13 @@
 
 ## 0.1.8
 
+- The utility world: every frame gets upstream's isolated world on the three
+  engines (Chromium `Page.createIsolatedWorld` and a `worldName` script,
+  Juggler's `worldName` init script, WebKit `Page.createUserWorld`), with
+  its own execution contexts. `CoreWorld` selects it in
+  `executionContextFor`, `evaluateInFrame`, `evaluateInjected` and friends,
+  and `adoptElementHandle` moves an element between worlds
+  (`DOM.resolveNode`, `Page.adoptNode`).
 - `CoreContextOptions.screen`: what `window.screen` reports, the viewport
   when not given, as upstream's `page.emulatedSize()`. Chromium, WebKit
   (`Page.setScreenSizeOverride`) and Firefox (`screenSize`) apply it.
