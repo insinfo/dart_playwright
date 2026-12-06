@@ -77,6 +77,22 @@ const options = PlaywrightTestOptions(
 );
 ```
 
+`trace`, `video` and `screenshot` record what happened, under `artifactsPath`,
+like upstream's `use: { trace, video, screenshot }`. No try/catch in the test:
+
+```dart
+const options = PlaywrightTestOptions(
+  trace: TraceMode.retainOnFailure, // trace.zip, kept only when the test fails
+  video: VideoMode.retainOnFailure, // video.webm (needs `playwright install ffmpeg`)
+  screenshot: ScreenshotMode.onlyOnFailure, // the default
+);
+```
+
+A failing test's message names the files (`Trace: test-results/<test>-chromium/trace.zip`),
+and they go into the HTML report as attachments. `TraceMode.onFirstRetry` records
+only the first retry of a failed test. Open a trace with
+`dart run playwright show-trace <file>`.
+
 ## Your own fixtures
 
 `defineFixture` declares a value with setup, teardown and scope. The object it

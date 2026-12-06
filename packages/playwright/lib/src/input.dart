@@ -11,7 +11,8 @@ import 'package:playwright_core/src/server/mouse.dart';
 import 'instrumented.dart';
 
 Future<T> _call<T>(CorePage page, String method, Map<String, dynamic> params,
-        Future<T> Function() body) =>
+        Future<T> Function() body,
+        {({double x, double y}) Function()? point}) =>
     instrumented(
         page: page,
         type: 'Page',
@@ -20,7 +21,12 @@ Future<T> _call<T>(CorePage page, String method, Map<String, dynamic> params,
           for (final entry in params.entries)
             if (entry.value != null) entry.key: entry.value,
         },
-        body: body);
+        body: () {
+          // pageDispatcher.ts: `progress.metadata.point`, where the pointer
+          // acted, which the viewer marks on the snapshot.
+          if (point != null) currentCallMetadata?.point = point();
+          return body();
+        });
 
 class KeyboardImpl implements Keyboard {
   final CorePage _page;
@@ -68,6 +74,9 @@ class MouseImpl implements Mouse {
 
   MouseImpl(this._page, this._core);
 
+  /// Where the mouse is now: the point of a `down`, `up` or `wheel`.
+  ({double x, double y}) _current() => (x: _core.x, y: _core.y);
+
   @override
   double get x => _core.x;
 
@@ -82,21 +91,24 @@ class MouseImpl implements Mouse {
       _page,
       'mouseMove',
       {'x': x, 'y': y, 'steps': steps},
-      () => _core.move(x, y, steps: steps));
+      () => _core.move(x, y, steps: steps),
+      point: () => (x: x, y: y));
 
   @override
   Future<void> down({String button = 'left', int clickCount = 1}) => _call(
       _page,
       'mouseDown',
       {'button': button, 'clickCount': clickCount},
-      () => _core.down(button: button, clickCount: clickCount));
+      () => _core.down(button: button, clickCount: clickCount),
+      point: _current);
 
   @override
   Future<void> up({String button = 'left', int clickCount = 1}) => _call(
       _page,
       'mouseUp',
       {'button': button, 'clickCount': clickCount},
-      () => _core.up(button: button, clickCount: clickCount));
+      () => _core.up(button: button, clickCount: clickCount),
+      point: _current);
 
   @override
   Future<void> click(double x, double y,
@@ -119,7 +131,8 @@ class MouseImpl implements Mouse {
               button: button,
               clickCount: clickCount,
               delay: delay,
-              steps: steps));
+              steps: steps),
+          point: () => (x: x, y: y));
 
   // Upstream's `mouse.dblclick` is `mouseClick` with two clicks.
   @override
@@ -135,11 +148,13 @@ class MouseImpl implements Mouse {
             'clickCount': 2,
             'delay': delay?.inMilliseconds,
           },
-          () => _core.dblclick(x, y, button: button, delay: delay));
+          () => _core.dblclick(x, y, button: button, delay: delay),
+          point: () => (x: x, y: y));
 
   @override
   Future<void> wheel(double deltaX, double deltaY) => _call(_page, 'mouseWheel',
-      {'deltaX': deltaX, 'deltaY': deltaY}, () => _core.wheel(deltaX, deltaY));
+      {'deltaX': deltaX, 'deltaY': deltaY}, () => _core.wheel(deltaX, deltaY),
+      point: _current);
 }
 
 class TouchscreenImpl implements Touchscreen {
@@ -150,5 +165,6 @@ class TouchscreenImpl implements Touchscreen {
 
   @override
   Future<void> tap(double x, double y) =>
-      _call(_page, 'touchscreenTap', {'x': x, 'y': y}, () => _core.tap(x, y));
+      _call(_page, 'touchscreenTap', {'x': x, 'y': y}, () => _core.tap(x, y),
+          point: () => (x: x, y: y));
 }

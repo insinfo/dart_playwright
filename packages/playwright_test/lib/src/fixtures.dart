@@ -156,6 +156,40 @@ class LaunchOptions {
       });
 }
 
+/// When to record a trace of a test: upstream's `use: { trace }`.
+enum TraceMode {
+  /// No trace.
+  off,
+
+  /// A trace for every test.
+  on,
+
+  /// A trace for every test, kept only when the test fails.
+  retainOnFailure,
+
+  /// A trace only on the first retry of a failed test, kept when it fails
+  /// again. Costs nothing on a run where everything passes first time.
+  onFirstRetry,
+}
+
+/// When to film a test: upstream's `use: { video }`. Needs ffmpeg
+/// (`dart run playwright install ffmpeg`).
+enum VideoMode {
+  off,
+  on,
+
+  /// Filmed always, kept only when the test fails.
+  retainOnFailure,
+}
+
+/// When to take a screenshot at the end of a test: upstream's
+/// `use: { screenshot }`.
+enum ScreenshotMode {
+  off,
+  on,
+  onlyOnFailure,
+}
+
 /// Options for [playwrightTest] and [playwrightGroup].
 class PlaywrightTestOptions {
   /// Engines to run the body on. Defaults to Chromium only, because running
@@ -182,8 +216,20 @@ class PlaywrightTestOptions {
   final bool hasTouch;
   final String? baseURL;
 
-  /// Where a failure screenshot is written. Null turns the capture off.
+  /// Where the screenshot, trace and video of a test are written. Null turns
+  /// all of them off.
   final String? artifactsPath;
+
+  /// A screenshot of the page at the end of the test, under
+  /// [artifactsPath]. Defaults to [ScreenshotMode.onlyOnFailure].
+  final ScreenshotMode screenshot;
+
+  /// A `trace.zip` of the test (screenshots, DOM snapshots and sources),
+  /// under [artifactsPath], to open with `dart run playwright show-trace`.
+  final TraceMode trace;
+
+  /// A `video.webm` of the test's page, under [artifactsPath].
+  final VideoMode video;
 
   /// Fixtures automaticas e trocas de opcao que valem para estes testes.
   ///
@@ -218,6 +264,9 @@ class PlaywrightTestOptions {
     this.hasTouch = false,
     this.baseURL,
     this.artifactsPath = 'test-results',
+    this.screenshot = ScreenshotMode.onlyOnFailure,
+    this.trace = TraceMode.off,
+    this.video = VideoMode.off,
     this.fixtures = const [],
     this.storageState,
     this.translateDartStackTraces = true,
@@ -389,8 +438,8 @@ Future<void> _runAttempt(
   final chave = '$description\u0000$browserName';
   final tentativa = _tentativas[chave] ?? 0;
   _tentativas[chave] = tentativa + 1;
-  return runAsAttempt(
-      tentativa, () => _runOne(description, browserName, options, body));
+  return runAsAttempt(tentativa,
+      () => _runOne(description, browserName, options, body, tentativa));
 }
 
 Future<void> _runOne(
@@ -398,6 +447,7 @@ Future<void> _runOne(
   String browserName,
   PlaywrightTestOptions options,
   Future<void> Function(PlaywrightFixtures) body,
+  int attempt,
 ) async {
   final browser = await _BrowserPool.get(browserName, options);
   final worker = WorkerFixtureScopes.of(
@@ -416,13 +466,34 @@ Future<void> _runOne(
   final state =
       storageState == null ? null : await worker.use(storageState.fixture);
 
+  // upstream's trace / video options: what to record, decided before the
+  // context exists, since the video is a context option.
+  final artifactsPath = options.artifactsPath;
+  final artifactDir = artifactsPath == null
+      ? null
+      : p.join(artifactsPath, '${_safeName(description)}-$browserName');
+  final recordTrace = artifactDir != null &&
+      switch (options.trace) {
+        TraceMode.off => false,
+        TraceMode.on || TraceMode.retainOnFailure => true,
+        TraceMode.onFirstRetry => attempt == 1,
+      };
+  final videoDir = artifactDir != null && options.video != VideoMode.off
+      ? (await Directory.systemTemp.createTemp('pw-test-video-')).path
+      : null;
+
   final context = await browser.newContext(
     viewport: options.viewport,
     locale: options.locale,
     timezoneId: options.timezoneId,
     colorScheme: options.colorScheme,
     hasTouch: options.hasTouch,
+    recordVideo: videoDir == null ? null : RecordVideoOptions(dir: videoDir),
   );
+  if (recordTrace) {
+    await context.tracing.start(
+        title: description, screenshots: true, snapshots: true, sources: true);
+  }
   if (state != null) await applyStorageState(context, state);
   final page = await context.newPage();
   final resolver = FixtureResolver.test(
@@ -446,23 +517,44 @@ Future<void> _runOne(
     webServer: _grupoWebServer,
   );
 
+  var failed = false;
+  // Paths of the trace and video kept for a failure, for its message.
+  final kept = <String>[];
+  final screenshotOnFailure = options.screenshot != ScreenshotMode.off;
   try {
     await resolver.ensureAutoFixtures();
     await runWithCurrentPage(page, () => body(fixtures));
     // Uma falha soft nao interrompe o corpo, entao o screenshot dela tem de
     // ser tirado aqui, com a pagina ainda aberta.
     if (hasPendingSoftFailures) {
-      final soft = await _captureFailure(
-          page, description, browserName, options.artifactsPath);
+      failed = true;
+      final soft = screenshotOnFailure
+          ? await _captureFailure(
+              page, description, browserName, options.artifactsPath)
+          : null;
       if (soft != null) noteSoftFailureArtifact(soft);
+    } else if (options.screenshot == ScreenshotMode.on) {
+      await _captureFailure(
+          page, description, browserName, options.artifactsPath);
     }
   } catch (error) {
+    failed = true;
     final detalhe = options.translateDartStackTraces
         ? await _traduzirErrosDart(error, errosDaPagina)
         : '$error';
-    final shot = await _captureFailure(
-        page, description, browserName, options.artifactsPath);
-    if (shot == null) {
+    final shot = screenshotOnFailure
+        ? await _captureFailure(
+            page, description, browserName, options.artifactsPath)
+        : null;
+    // The trace and the video are only complete once the context is closed,
+    // which happens below; their paths are known now.
+    if (artifactDir != null) {
+      if (recordTrace) kept.add('Trace: ${p.join(artifactDir, 'trace.zip')}');
+      if (videoDir != null) {
+        kept.add('Video: ${p.join(artifactDir, 'video.webm')}');
+      }
+    }
+    if (shot == null && kept.isEmpty) {
       // Sem traducao e sem screenshot nao ha o que acrescentar: preserva o
       // erro original, com o tipo e o stack que ele ja tinha.
       if (detalhe == '$error') rethrow;
@@ -470,7 +562,11 @@ Future<void> _runOne(
     }
     // Keep the original error first: the screenshot is a hint, not the
     // failure.
-    throw StateError('$detalhe\n\nScreenshot of the failure: $shot');
+    throw StateError([
+      detalhe,
+      if (shot != null) 'Screenshot of the failure: $shot',
+      ...kept,
+    ].join('\n\n'));
   } finally {
     await assinatura?.cancel();
     // As fixtures do teste saem antes do contexto: uma delas pode guardar uma
@@ -479,10 +575,61 @@ Future<void> _runOne(
     try {
       await resolver.tearDown();
     } finally {
+      await _finishTrace(
+          context, options.trace, recordTrace, failed, artifactDir);
+      final video = page.video();
       await context.close();
+      await _finishVideo(video, options.video, videoDir, failed, artifactDir);
     }
   }
 }
+
+/// Stops the test's trace, writing `trace.zip` when the mode keeps it.
+/// Never throws: a trace that could not be written must not replace the
+/// test's own result.
+Future<void> _finishTrace(BrowserContext context, TraceMode mode,
+    bool recording, bool failed, String? artifactDir) async {
+  if (!recording || artifactDir == null) return;
+  final keep = mode == TraceMode.on || failed;
+  try {
+    if (!keep) {
+      await context.tracing.stop();
+      return;
+    }
+    final file = p.join(artifactDir, 'trace.zip');
+    await Directory(artifactDir).create(recursive: true);
+    await context.tracing.stop(path: file);
+    reportAttachment('trace',
+        path: p.normalize(file), contentType: 'application/zip');
+  } catch (_) {}
+}
+
+/// Moves the test's video to `video.webm` when the mode keeps it, and
+/// removes the recording directory either way.
+Future<void> _finishVideo(Video? video, VideoMode mode, String? videoDir,
+    bool failed, String? artifactDir) async {
+  if (videoDir == null) return;
+  try {
+    if (video != null &&
+        artifactDir != null &&
+        (mode == VideoMode.on || failed)) {
+      final file = p.join(artifactDir, 'video.webm');
+      await video.saveAs(file);
+      reportAttachment('video',
+          path: p.normalize(file), contentType: 'video/webm');
+    }
+  } catch (_) {
+  } finally {
+    try {
+      await Directory(videoDir).delete(recursive: true);
+    } catch (_) {}
+  }
+}
+
+String _safeName(String description) => description
+    .replaceAll(RegExp(r'[^A-Za-z0-9]+'), '-')
+    .replaceAll(RegExp(r'^-+|-+$'), '')
+    .toLowerCase();
 
 /// Devolve a falha com os stack traces do navegador reescritos para `.dart`.
 ///
@@ -524,10 +671,7 @@ Future<String?> _captureFailure(Page page, String description,
     String browserName, String? artifactsPath) async {
   if (artifactsPath == null) return null;
   try {
-    final safe = description
-        .replaceAll(RegExp(r'[^A-Za-z0-9]+'), '-')
-        .replaceAll(RegExp(r'^-+|-+$'), '')
-        .toLowerCase();
+    final safe = _safeName(description);
     final file = p.join(artifactsPath, '$safe-$browserName.png');
     await Directory(p.dirname(file)).create(recursive: true);
     await page.screenshot(path: file, fullPage: true);

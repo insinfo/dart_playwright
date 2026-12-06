@@ -263,12 +263,16 @@ class AfterActionTraceEvent extends TraceEvent {
   /// `step`, which is the same idea with the same event shape.
   final List<TraceAttachment>? attachments;
 
+  /// Where the pointer acted (`page.mouse.*`, `page.touchscreen.tap`).
+  final ({double x, double y})? point;
+
   const AfterActionTraceEvent({
     required this.callId,
     required this.endTime,
     this.error,
     this.result,
     this.attachments,
+    this.point,
   });
 
   @override
@@ -276,6 +280,7 @@ class AfterActionTraceEvent extends TraceEvent {
         'type': 'after',
         'callId': callId,
         'endTime': endTime,
+        'point': point == null ? null : {'x': point!.x, 'y': point!.y},
         'error': error == null
             ? null
             : _compact({

@@ -163,7 +163,7 @@ void main() {
           await context.close();
           context = await browser
               .newContext(viewport: (width: 800, height: 600), hasTouch: true);
-          await context.tracing.start();
+          await context.tracing.start(snapshots: true);
           page = await context.newPage();
           await page.setContent('<input id=campo>');
           await page.mouse.move(10, 20, steps: 2);
@@ -218,6 +218,50 @@ void main() {
                   .length,
               1);
           expect(await page.locator('#campo').inputValue(), 'abc');
+
+          // Como no upstream, cada uma tem o DOM antes e depois...
+          final snapshots = trace
+              .ofType('frame-snapshot')
+              .map((event) => event['snapshot'] as Map<String, dynamic>)
+              .toList();
+          for (final action in before) {
+            final phases = {
+              for (final snapshot in snapshots)
+                if (snapshot['callId'] == action['callId']) snapshot['phase']
+            };
+            expect(phases, containsAll(<String>['before', 'after']),
+                reason: '${action['method']} sem snapshot');
+          }
+          // ... e as de ponteiro dizem onde agiram (o ponto vermelho do
+          // viewer): o alvo de move/click/tap, a posicao atual em
+          // down/up/wheel.
+          final after = {
+            for (final e in trace.ofType('after')) e['callId']: e,
+          };
+          Object? point(int i) => after[before[i]['callId']]!['point'];
+          expect(point(0), {'x': 10, 'y': 20}); // mouseMove
+          expect(point(1), {'x': 10, 'y': 20}); // mouseDown
+          expect(point(2), {'x': 10, 'y': 20}); // mouseUp
+          expect(point(3), {'x': 30, 'y': 40}); // mouseClick
+          expect(point(5), {'x': 30, 'y': 40}); // mouseWheel
+          expect(point(6), isNull); // keyboardType
+          expect(point(11), {'x': 5, 'y': 5}); // touchscreenTap
+        });
+
+        // `ControlOrMeta` e o Control, ou o Meta no macOS, como no upstream.
+        test('keyboard.press aceita ControlOrMeta', () async {
+          page = await context.newPage();
+          await page.setContent('<input id=campo value="abc">');
+          await page.evaluate('''() => {
+            window.chords = [];
+            document.querySelector('#campo').addEventListener('keydown',
+                e => window.chords.push((e.ctrlKey ? 'ctrl+' : '') +
+                    (e.metaKey ? 'meta+' : '') + e.key));
+          }''');
+          await page.locator('#campo').focus();
+          await page.keyboard.press('ControlOrMeta+a');
+          final chords = await page.evaluate('() => window.chords') as List;
+          expect(chords.last, Platform.isMacOS ? 'meta+a' : 'ctrl+a');
         });
 
         test('Deve registrar as requisições no trace.network com o corpo',

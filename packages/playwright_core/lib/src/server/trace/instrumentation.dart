@@ -89,6 +89,11 @@ class CoreCallMetadata {
   /// into the `after` event.
   final attachments = <CoreCallAttachment>[];
 
+  /// Where the pointer acted, for `page.mouse` and `page.touchscreen` calls:
+  /// upstream's `metadata.point`, which the `after` event carries and the
+  /// viewer draws as the red dot on the snapshot.
+  ({double x, double y})? point;
+
   CoreCallMetadata({
     required this.type,
     required this.method,

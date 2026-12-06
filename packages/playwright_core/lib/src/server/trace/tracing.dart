@@ -447,6 +447,7 @@ class CoreTracing
           metadata.endTime == 0 ? TraceClock.monotonicTime() : metadata.endTime,
       error: metadata.error,
       attachments: _serializeAttachments(metadata.attachments),
+      point: metadata.point,
     ));
     await _capture(metadata, 'after');
   }
