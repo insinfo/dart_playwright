@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.4.1
+
+- `PlaywrightTestOptions.channel` and `launchOptions` (`LaunchOptions`:
+  `args`, `executablePath`, `env`, `slowMo`, `proxy`...), upstream's
+  `use: { channel, launchOptions }`: run the Chrome a CI runner already has
+  instead of downloading Chromium.
+- `trace` (`TraceMode.off`, `on`, `retainOnFailure`, `onFirstRetry`),
+  `video` (`VideoMode.off`, `on`, `retainOnFailure`) and `screenshot`
+  (`ScreenshotMode.off`, `on`, `onlyOnFailure`, the default and the old
+  behavior), upstream's `use: { trace, video, screenshot }`. The files go
+  under `artifactsPath/<test>-<engine>/`, into the HTML report as
+  attachments, and a failure's message says where they are.
+- No dependency on `image`, and through it `archive`: the PNG, JPEG and
+  WebP decoders and the PNG encoder of the image comparator are
+  package:image 4.13.1's (MIT), copied under `lib/src/third_party/image/`.
+  Checked against the original on 236 images, pixel for pixel. That also
+  ends the failure with an old `pubspec.lock` where `image` 4.11.0 met an
+  `archive` older than 4.4.0.
+- `args`, `crypto` and `path` are gone too, from `playwright_isomorphic`.
+- Requires `playwright` 0.3.1.
+
 ## 0.4.0
 
 - Requires `playwright` 0.3.0.

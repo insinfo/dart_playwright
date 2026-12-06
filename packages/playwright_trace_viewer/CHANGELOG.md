@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.2
+
+- Reads the trace zip with `playwright_isomorphic`'s zip instead of
+  package:archive.
+
 ## 0.1.1
 
 - Accepts `playwright` 0.2.0.

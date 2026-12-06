@@ -4,7 +4,7 @@ description: >-
   snapshot panel, the timeline and the tabs, compiled to the web with dart2js,
   plus the HttpServer that serves them. No Node, no npm, and no bundle of the
   official viewer embedded.
-version: 0.1.1
+version: 0.1.2
 repository: https://github.com/insinfo/dart_playwright
 issue_tracker: https://github.com/insinfo/dart_playwright/issues
 
@@ -21,7 +21,7 @@ resolution: workspace
 
 dependencies:
   # The model. Everything this package draws comes out of it.
-  playwright_trace_viewer: ^0.1.0
+  playwright_trace_viewer: ^0.1.2
   # The DOM, for the dart2js half. `lib/server.dart` never imports it.
   web: ^1.1.0
   # Finds a source file in the archive: the recorder names it by the sha1 of

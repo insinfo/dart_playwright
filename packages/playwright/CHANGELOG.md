@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.3.1
+
+- `page.keyboard`, `page.mouse` and `page.touchscreen` calls are trace
+  actions, as in upstream (`Page.keyboardPress`, `Page.mouseMove`,
+  `Page.mouseClick`...), with DOM snapshots before and after. The mouse and
+  touchscreen ones record where the pointer acted, which the viewer marks on
+  the snapshot. Before, a trace of a drag showed nothing between the clicks.
+- Depends on no third-party package: `args`, `path` and `meta` are gone (the
+  first two come from `playwright_isomorphic`).
+- Requires `playwright_core` 0.1.9.
+
 ## 0.3.0
 
 Breaking: a context gets a 1280x720 viewport unless told otherwise, as

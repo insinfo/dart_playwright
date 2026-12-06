@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.2
+
+- The SHA-1 is `playwright_isomorphic`'s instead of package:crypto's.
+- Requires `playwright_trace_viewer` 0.1.2.
+
 ## 0.1.1
 
 - The `show-trace` server no longer goes down on macOS when the browser

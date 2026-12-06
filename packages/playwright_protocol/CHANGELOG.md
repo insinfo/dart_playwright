@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.3
+
+- No dependencies: `meta` and `collection` were declared and never used.
+
 ## 0.1.2
 
 - `PlaywrightException.message` is no longer final: `playwright` prefixes it

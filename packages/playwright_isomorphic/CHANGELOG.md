@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.1.3
+
+What the other packages of this repository used from third-party packages,
+so none of them depends on those any more:
+
+- `path.dart`: package:path 1.9.1, copied (BSD-3-Clause).
+- `args.dart` and `command_runner.dart`: package:args 2.7.0, copied
+  (BSD-3-Clause).
+- `sha1.dart`: the SHA-1 of package:crypto 3.0.8, copied (BSD-3-Clause).
+- `yaml.dart`: package:yaml 3.1.3 (MIT) with the source_span,
+  string_scanner, term_glyph and the bit of collection it uses, copied.
+- `zip.dart`: a zip reader (stored and deflated entries, zip64, Unix modes
+  and symlinks) and writer of its own, with the names package:archive used
+  (`ZipDecoder`, `ZipEncoder`, `Archive`, `ArchiveFile`) and a `ZipWriter`
+  that streams. Deflate is `dart:io`'s zlib on the VM; in the browser,
+  entries are inflated in pure Dart and written stored.
+
+The copies live under `lib/src/third_party/`, each with its license, and
+only their package imports were rewritten.
+
 ## 0.1.2
 
 - `renderAriaSnapshotAsYaml` and the YAML escaping of upstream's `yaml.ts`

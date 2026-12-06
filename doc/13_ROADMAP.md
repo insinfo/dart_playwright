@@ -1,9 +1,23 @@
 # Roadmap
 
-Última atualização: 2026-12-06. Versões no pub.dev: `playwright` 0.3.0 e
-`playwright_test` 0.4.0; `playwright_core` 0.1.8; `playwright_protocol` e
-`playwright_isomorphic` 0.1.2; `playwright_mcp` 0.1.2;
-`playwright_trace_viewer` e `playwright_trace_viewer_ui` 0.1.1.
+Última atualização: 2026-12-06. Versões no pub.dev: `playwright` 0.3.1 e
+`playwright_test` 0.4.1; `playwright_core` 0.1.9; `playwright_protocol` e
+`playwright_isomorphic` 0.1.3; `playwright_mcp` 0.1.2;
+`playwright_trace_viewer` e `playwright_trace_viewer_ui` 0.1.2.
+
+O que saiu em 2026-12-06, segunda leva:
+
+- Sem dependências de terceiros, fora o que o `playwright_test` precisa do
+  `test` e o `web` do viewer: `path`, `args`, o sha1 do `crypto`, `yaml`
+  (com `source_span`, `string_scanner`, `term_glyph` e parte do
+  `collection`) e o `image` foram copiados, com as licenças, em
+  `lib/src/third_party/`; o zip é próprio (`playwright_isomorphic/zip.dart`);
+  o WebSocket é o do `dart:io`; libc e kernel32 são ligados com `dart:ffi`
+  (sem `stdlibc`, `ffi`, `win32`).
+- Trace: `page.keyboard`, `page.mouse` e `page.touchscreen` viram ações,
+  com snapshots antes e depois e o ponto do ponteiro.
+- `playwright_test`: `channel` e `launchOptions`; `trace`, `video` e
+  `screenshot` (`retainOnFailure`, `onlyOnFailure`...).
 
 O que saiu em 2026-12-06:
 

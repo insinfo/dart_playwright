@@ -318,6 +318,6 @@ Escrito para este porte, sem original:
 
 | Arquivo Dart | Notas |
 |---|---|
-| `lib/src/zip_trace_backend.dart` | Le o zip com `package:archive`, Dart puro |
+| `lib/src/zip_trace_backend.dart` | Le o zip com `playwright_isomorphic/zip.dart`, Dart puro |
 | `lib/io.dart` | O lado `dart:io`: arquivo e diretorio ao vivo |
 | `tool/web_smoke.dart` | Entrada que prova a compilacao por dart2js |

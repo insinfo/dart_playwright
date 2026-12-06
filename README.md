@@ -338,22 +338,31 @@ compatible with.
 
 ### Dependency licenses
 
-Read from the local pub cache, not guessed:
+Read from the local pub cache, not guessed.
 
-| Dependency | License |
-| --- | --- |
-| `path`, `crypto`, `logging`, `collection`, `async`, `meta`, `args`, `http`, `web_socket_channel`, `ffi`, `web`, `test`, `test_api`, `stack_trace`, `source_maps`, `source_map_stack_trace` | BSD-3-Clause (Dart project authors) |
-| `archive`, `yaml` | MIT |
-| `win32` | BSD-3-Clause |
-| **`stdlibc`** | **MPL-2.0 — weak copyleft** |
+The packages depend on almost no third-party package. What they used from
+other packages was copied into the repository, each copy under
+`lib/src/third_party/<package>/` with its own `LICENSE`, and only its imports
+rewritten:
 
-`stdlibc` is the only copyleft dependency, and it is worth being explicit about
-it. It is used by `playwright_core` for the POSIX FIFO pair behind the fd3/fd4
-browser transport. MPL-2.0 is file-level copyleft: its own files stay under
-MPL-2.0 if modified, but section 3.3 allows a larger work built on it to be
-distributed under other terms, so it does not change this project's license. No
-`stdlibc` source is copied or vendored here — it is an ordinary pub dependency
-resolved at install time.
+| Copied code | Into | License |
+| --- | --- | --- |
+| `path` 1.9.1, `args` 2.7.0, the SHA-1 of `crypto` 3.0.8 | `playwright_isomorphic` | BSD-3-Clause (Dart project authors) |
+| `yaml` 3.1.3 | `playwright_isomorphic` | MIT |
+| `source_span`, `string_scanner`, `term_glyph`, part of `collection` (what `yaml` needs) | `playwright_isomorphic` | BSD-3-Clause (Dart project authors) |
+| `image` 4.13.1 (PNG, JPEG and WebP codecs) | `playwright_test` | MIT |
+
+The zip reader and writer, and the `dart:ffi` bindings of libc and kernel32
+used by the browser pipe transports, are this project's own code.
+
+The pub dependencies that remain:
+
+| Dependency | Used by | License |
+| --- | --- | --- |
+| `test`, `test_api`, `stack_trace`, `source_maps`, `source_map_stack_trace` | `playwright_test` | BSD-3-Clause (Dart project authors) |
+| `web` | `playwright_trace_viewer_ui` (the browser half) | BSD-3-Clause (Dart project authors) |
+
+No dependency, copied or not, is copyleft.
 
 The browser binaries downloaded by `dart run playwright install` are not
 covered by this license. Each carries its own: Chromium is BSD-3-Clause plus

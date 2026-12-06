@@ -4,7 +4,7 @@ description: >-
   versioned trace format, the modernizer that brings old traces up to the
   current one, the action tree, and the snapshot renderer. No UI, no dart:io
   in the core, so it compiles to the web with dart2js.
-version: 0.1.1
+version: 0.1.2
 repository: https://github.com/insinfo/dart_playwright
 issue_tracker: https://github.com/insinfo/dart_playwright/issues
 

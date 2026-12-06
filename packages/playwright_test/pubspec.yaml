@@ -2,7 +2,7 @@ name: playwright_test
 description: >-
   Browser fixtures and retrying assertions for Playwright for Dart, on top of
   package:test. A layer over `dart test`, not a runner of its own.
-version: 0.4.0
+version: 0.4.1
 repository: https://github.com/insinfo/dart_playwright
 issue_tracker: https://github.com/insinfo/dart_playwright/issues
 
@@ -18,7 +18,7 @@ environment:
 resolution: workspace
 
 dependencies:
-  playwright: ^0.3.0
+  playwright: ^0.3.1
   # Os decodificadores PNG, JPEG e WebP do comparador de imagens de
   # `toMatchSnapshot`/`toHaveScreenshot` sao do package:image 4.13.1,
   # copiados em lib/src/third_party/image/ (o upstream usa pngjs e jpeg-js).

@@ -65,7 +65,7 @@ If any of the above is on your critical path, use the Node Playwright for now.
 
 ```yaml
 dependencies:
-  playwright: ^0.1.0
+  playwright: ^0.3.1
 ```
 
 Then download the browser binaries. They come from the same CDN the upstream

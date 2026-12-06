@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.1.9
+
+- Depends only on `playwright_protocol` and `playwright_isomorphic`. Gone:
+  `archive`, `path`, `crypto`, `yaml` (their code now comes from
+  `playwright_isomorphic`), `web_socket_channel` (the WebSocket is
+  `dart:io`'s), `logging` (its two messages go to stderr with
+  `PLAYWRIGHT_DEBUG`), `stdlibc`, `ffi` and `win32` (the libc and kernel32
+  calls of the pipe transports are bound with `dart:ffi` in
+  `lib/src/transport/libc.dart` and `kernel32.dart`), and the unused `http`,
+  `collection`, `async` and `meta`.
+- `CoreCallMetadata.point`: where the pointer acted, written to the trace's
+  `after` event as upstream does, for the viewer's red dot.
+
 ## 0.1.8
 
 - The utility world: every frame gets upstream's isolated world on the three
