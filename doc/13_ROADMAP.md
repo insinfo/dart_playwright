@@ -1,9 +1,23 @@
 # Roadmap
 
-Última atualização: 2026-12-03. Versões no pub.dev: `playwright` 0.2.2 e
-`playwright_test` 0.2.0; `playwright_core` 0.1.5; `playwright_protocol`
-0.1.2; `playwright_mcp` e `playwright_trace_viewer` 0.1.1; `playwright_isomorphic` e
-`playwright_trace_viewer_ui` 0.1.0.
+Última atualização: 2026-12-06. Versões no pub.dev: `playwright` 0.3.0 e
+`playwright_test` 0.4.0; `playwright_core` 0.1.8; `playwright_protocol` e
+`playwright_isomorphic` 0.1.2; `playwright_mcp` 0.1.2;
+`playwright_trace_viewer` e `playwright_trace_viewer_ui` 0.1.1.
+
+O que saiu em 2026-12-06:
+
+- `playwright` 0.3.0 e `playwright_test` 0.4.0 (quebram): viewport padrão de
+  1280x720 como o upstream (`viewport: null` desliga), opção `screen`,
+  `DeviceDescriptor.screen`, e `tap()` sem `hasTouch` lança erro.
+- Mundo utilitário nos três motores (`playwright_core` 0.1.8) e a opção
+  `world` (`EvaluationWorld.main`/`utility`) em `evaluate`, `$eval`/`$$eval`,
+  `JSHandle.evaluate`, `Locator.evaluate` e `evaluateAll`. A spec
+  `page-evaluate-world` roda inteira, e a `page-leaks` conta os `WeakRef`
+  nos dois mundos, como o upstream.
+- `playwright_trace_viewer_ui` 0.1.1: o servidor do `show-trace` não cai mais
+  no macOS quando o navegador fecha uma conexão logo depois de abrir (EINVAL
+  no `setOption(tcpNoDelay)` do `HttpServer`).
 
 O que saiu em 2026-12-03:
 
@@ -55,19 +69,17 @@ Regra de publicação: só publicar no pub.dev depois que o CI do GitHub
    - `route.fetch`: timeout, `postData` num GET, caixa dos cabeçalhos;
    - `requestfailed` da navegação abortada chega depois do erro do `goto`
      no Firefox e no WebKit; glob com host IDN.
-2. **Viewport padrão de 1280x720**, como o upstream (ver abaixo). Muda
-   comportamento: vai numa versão que quebra, com nota no CHANGELOG.
-3. **Mundo utilitário** (ver abaixo).
+2. **Operações internas no mundo utilitário** (ver abaixo). O mundo já
+   existe nos três motores, mas só o `evaluate` com `world: utility` o usa.
+   Levar para lá o `querySelector`, as ações, `setContent`/`content()` e as
+   esperas exige que o script injetado e os registros de handles
+   (`__pwDartHandles`, `__pwDartSlots`) vivam nos dois mundos, com adoção de
+   elementos entre eles. Melhoria futura: só vale a pena quando um caso real
+   pedir (uma página que mexe nos próprios globais e quebra uma ação), ou
+   quando uma spec portada depender disso.
 
 ## Diferenças de comportamento em relação ao upstream
 
-- **Viewport padrão:** o `newContext()` do port não tem viewport padrão. O do
-  upstream usa 1280x720.
-  - Vários testes portados contornam isso definindo o viewport na mão.
-  - Isso tem relação com o travamento do WebKit no Linux, corrigido na 0.1.1:
-    o build antigo travava justamente com viewports diferentes de 1280x720.
-  - Igualar o padrão ao upstream é uma mudança de comportamento. Precisa de
-    nota no CHANGELOG.
 - **`evaluate` com `null` como argumento inteiro:** a função recebe
   `undefined`, não `null`.
   - O Dart não diferencia "não passou argumento" de "passou `null`".
@@ -75,10 +87,16 @@ Regra de publicação: só publicar no pub.dev depois que o CI do GitHub
     constante `undefined`.
 - **Screenshot WebP no WebKit do macOS:** é sempre sem perdas. O upstream
   comprime com perdas quando a qualidade é menor que 100.
-- **Mundo utilitário:** o port não tem um contexto de execução separado.
-  - O `setContent` e o `content()` rodam no mundo principal da página.
-  - Uma página que mexe nos próprios globais pode interferir nessas chamadas,
-    e o upstream fica protegido disso.
+- **Operações internas no mundo principal:** o port tem o mundo utilitário
+  desde a `playwright_core` 0.1.8, mas as operações internas continuam no
+  mundo principal da página.
+  - O upstream roda no mundo utilitário o `querySelector`, as ações, o
+    `setContent`, o `content()` e as esperas; o port roda tudo isso no
+    principal. Só o `evaluate` com `world: EvaluationWorld.utility` usa o
+    mundo isolado.
+  - Uma página que mexe nos próprios globais (por exemplo, troca
+    `Element.prototype.getAttribute`) pode interferir nessas chamadas, e o
+    upstream fica protegido disso.
 
 ## Fora do escopo por enquanto
 
@@ -93,6 +111,14 @@ Estes itens estão na tabela "What is missing" do README do `playwright`:
 | `ConsoleMessage.args()` | Os motores teriam de manter vivo o objeto de cada argumento |
 
 ## Já resolvido (referência rápida)
+
+- **Viewport padrão de 1280x720:** desde a `playwright` 0.3.0, como o
+  upstream; `viewport: null` desliga. No WebKit headless do Ubuntu 22.04 e do
+  Debian 12, a troca de viewport espera 500 ms, como o `_updateViewport` do
+  upstream.
+- **Mundo utilitário:** desde a `playwright_core` 0.1.8 nos três motores
+  (Chromium `Page.createIsolatedWorld`, Firefox init script com `worldName`,
+  WebKit `Page.createUserWorld`), com adoção de elementos entre os mundos.
 
 - **Interceptador de alvo do clique:** desde a 0.2.1 o clique é conferido no
   próprio evento, e o teste `should not wait with noAutoWaiting 2` roda nas
