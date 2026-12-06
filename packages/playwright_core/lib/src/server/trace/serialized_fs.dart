@@ -10,8 +10,8 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
-import 'package:archive/archive_io.dart';
-import 'package:path/path.dart' as p;
+import 'package:playwright_isomorphic/zip.dart';
+import 'package:playwright_isomorphic/path.dart' as p;
 
 /// One entry of the resulting trace archive: the name it gets inside the zip
 /// and the file on disk it is read from.
@@ -171,9 +171,11 @@ class SerializedFs {
   Future<void> _writeZip(
       List<TraceZipEntry> entries, String zipFileName) async {
     await File(zipFileName).parent.create(recursive: true);
-    final encoder = ZipFileEncoder();
-    encoder.create(zipFileName);
+    final sink = File(zipFileName).openWrite();
     try {
+      // Each entry goes to the file as soon as it is added, so a large trace
+      // never sits in memory whole.
+      final writer = ZipWriter(sink.add);
       for (final entry in entries) {
         final file = File(entry.path);
         // A resource can be referenced by the stream and never have been
@@ -181,10 +183,14 @@ class SerializedFs {
         // Skipping it keeps the archive readable instead of failing the whole
         // export.
         if (!file.existsSync()) continue;
-        await encoder.addFile(file, p.posix.joinAll(p.split(entry.name)));
+        writer.addFile(
+            p.posix.joinAll(p.split(entry.name)), await file.readAsBytes(),
+            time: file.lastModifiedSync());
+        await sink.flush();
       }
+      writer.close();
     } finally {
-      await encoder.close();
+      await sink.close();
     }
   }
 

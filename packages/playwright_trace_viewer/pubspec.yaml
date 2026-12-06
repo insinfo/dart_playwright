@@ -20,10 +20,9 @@ environment:
 resolution: workspace
 
 dependencies:
-  # Reads the trace zip. `package:archive/archive.dart` is pure Dart and the
-  # zip codec it exports compiles to the web; only `archive_io.dart` pulls in
-  # `dart:io`, and only `lib/io.dart` of this package imports that.
-  archive: ^4.0.0
+  # Reads the trace zip with `package:playwright_isomorphic/zip.dart`: pure
+  # Dart that compiles to the web, with the VM's zlib when there is one.
+  playwright_isomorphic: ^0.1.3
 
 dev_dependencies:
   test: ^1.25.0

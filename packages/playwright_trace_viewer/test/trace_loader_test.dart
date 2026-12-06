@@ -1,7 +1,7 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
-import 'package:archive/archive.dart';
+import 'package:playwright_isomorphic/zip.dart';
 import 'package:playwright_trace_viewer/playwright_trace_viewer.dart';
 import 'package:playwright_trace_viewer/src/versions/trace_v9.dart';
 import 'package:test/test.dart';

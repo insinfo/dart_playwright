@@ -1,6 +1,6 @@
 import 'dart:io';
 
-import 'package:path/path.dart' as p;
+import 'package:playwright_isomorphic/path.dart' as p;
 
 import 'package_dir.dart';
 

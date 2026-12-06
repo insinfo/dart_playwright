@@ -10,8 +10,8 @@
 // exactly why this does not have to reimplement a terminal reporter.
 import 'dart:io';
 
-import 'package:args/args.dart';
-import 'package:path/path.dart' as p;
+import 'package:playwright_isomorphic/args.dart';
+import 'package:playwright_isomorphic/path.dart' as p;
 import 'package:playwright_test/reporters.dart';
 
 Future<void> main(List<String> arguments) async {

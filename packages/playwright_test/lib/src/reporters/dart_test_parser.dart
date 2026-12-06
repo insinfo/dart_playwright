@@ -1,6 +1,6 @@
 import 'dart:convert';
 
-import 'package:path/path.dart' as p;
+import 'package:playwright_isomorphic/path.dart' as p;
 
 import '../reporting_protocol.dart';
 import 'ansi.dart';

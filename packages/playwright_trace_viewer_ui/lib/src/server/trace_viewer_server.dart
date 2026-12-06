@@ -31,7 +31,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
-import 'package:crypto/crypto.dart';
+import 'package:playwright_isomorphic/sha1.dart';
 import 'package:playwright_trace_viewer/io.dart';
 
 import '../wire.dart';

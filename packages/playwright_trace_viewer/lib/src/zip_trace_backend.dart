@@ -13,7 +13,7 @@ library;
 import 'dart:convert';
 import 'dart:typed_data';
 
-import 'package:archive/archive.dart';
+import 'package:playwright_isomorphic/zip.dart';
 
 import 'trace_loader.dart';
 

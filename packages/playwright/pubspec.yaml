@@ -21,20 +21,16 @@ resolution: workspace
 
 dependencies:
   playwright_core: ^0.1.8
-  playwright_protocol: ^0.1.2
+  playwright_protocol: ^0.1.3
   # The code generators the recorder feeds and the locator generators
-  # behind `Locator.toString`. Upstream's `packages/isomorphic`; the trace
-  # viewer packages do not depend on it.
-  playwright_isomorphic: ^0.1.2
-  args: ^2.5.0
-  path: ^1.9.0
-  meta: ^1.9.0
+  # behind `Locator.toString` (upstream's `packages/isomorphic`), plus the
+  # path, argument parser, zip and sha1 code copied there so this package
+  # depends on none of package:path, package:args, package:archive or
+  # package:crypto.
+  playwright_isomorphic: ^0.1.3
 
 dev_dependencies:
   test: ^1.25.0
-  # Reads back the recorded trace archive in the tracing tests.
-  archive: ^4.0.0
-  crypto: ^3.0.0
   # Decodes the screencast frames in the video tests, so "veio uma imagem"
   # is checked by a real decoder instead of by the same header parser the
   # implementation uses.

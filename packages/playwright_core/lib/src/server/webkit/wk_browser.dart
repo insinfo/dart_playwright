@@ -2,7 +2,7 @@ import 'dart:convert';
 import 'dart:async';
 import 'dart:io';
 
-import 'package:path/path.dart' as p;
+import 'package:playwright_isomorphic/path.dart' as p;
 import 'package:playwright_protocol/playwright_protocol.dart';
 import '../../registry/browsers_json.dart';
 import '../../registry/host_platform.dart';

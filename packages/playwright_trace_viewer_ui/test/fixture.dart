@@ -12,8 +12,8 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
-import 'package:archive/archive.dart';
-import 'package:crypto/crypto.dart';
+import 'package:playwright_isomorphic/zip.dart';
+import 'package:playwright_isomorphic/sha1.dart';
 import 'package:playwright_trace_viewer/src/versions/trace_v9.dart';
 
 /// The path of the source file the fixture's stack points at.

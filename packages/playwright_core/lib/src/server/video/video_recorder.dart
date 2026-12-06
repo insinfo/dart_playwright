@@ -11,7 +11,7 @@ import 'dart:collection';
 import 'dart:io';
 import 'dart:typed_data';
 
-import 'package:path/path.dart' as p;
+import 'package:playwright_isomorphic/path.dart' as p;
 import 'package:playwright_protocol/playwright_protocol.dart';
 
 import '../../registry/registry.dart';

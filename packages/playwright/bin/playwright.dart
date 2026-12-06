@@ -1,5 +1,5 @@
 import 'dart:io';
-import 'package:args/command_runner.dart';
+import 'package:playwright_isomorphic/command_runner.dart';
 import 'package:playwright/src/recorder/codegen_command.dart';
 import 'package:playwright_core/src/registry/dependencies.dart';
 import 'package:playwright_core/src/registry/registry.dart';

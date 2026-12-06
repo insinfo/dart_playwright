@@ -19,12 +19,11 @@ resolution: workspace
 
 dependencies:
   playwright: ^0.3.0
-  # A linha de comando `playwright_test:report`.
-  args: ^2.4.0
-  # Endereca os anexos do relatorio HTML pelo conteudo, como o upstream faz em
-  # `data/<sha1><ext>`: o mesmo screenshot anexado por dez testes vai ao disco
-  # uma vez so.
-  crypto: ^3.0.0
+  # O path, o parser de argumentos da linha de comando
+  # `playwright_test:report` e o sha1 que enderessa os anexos do relatorio
+  # HTML pelo conteudo (`data/<sha1><ext>`, como o upstream): copiados de
+  # package:path, package:args e package:crypto para nao depender deles.
+  playwright_isomorphic: ^0.1.3
   # Decodifica PNG, JPEG e WebP para o comparador de imagens de
   # `toMatchSnapshot`/`toHaveScreenshot`; o upstream usa pngjs e jpeg-js.
   # 4.11.1, nao ^4.5.0: a 4.11.0 chama `ZLibDecoder.decodeLazy`, que so
@@ -33,7 +32,6 @@ dependencies:
   # 4.0.x e a compilacao falhava. A partir da 4.11.1 o image declara
   # `archive: ^4.4.0`.
   image: ^4.11.1
-  path: ^1.9.0
   source_map_stack_trace: ^2.1.2
   source_maps: ^0.10.12
   # 1.12.2, nao ^1.11.0: a traducao de stack trace por source map depende de
@@ -48,7 +46,3 @@ dependencies:
   # descobrir qual teste ele e, e e preciso saber isso para arquivar um anexo
   # no lugar certo do relatorio. Declarado aqui porque a dependencia e real.
   test_api: ^0.7.0
-
-dev_dependencies:
-  # Le de volta o arquivo de trace nos testes de test.step.
-  archive: ^4.0.0

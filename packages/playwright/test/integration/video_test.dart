@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:archive/archive_io.dart';
+import 'package:playwright_isomorphic/zip.dart';
 
 import 'package:playwright/playwright.dart';
 import 'package:test/test.dart';

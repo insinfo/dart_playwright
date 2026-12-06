@@ -1,6 +1,5 @@
 import 'dart:async';
 
-import 'package:meta/meta.dart';
 import 'package:playwright_protocol/playwright_protocol.dart'
     show PlaywrightException;
 
@@ -131,7 +130,6 @@ Future<T> withApiName<T>(Future<T> Function() body) {
 /// The public call at the bottom of this library's frames in [stack], in
 /// upstream's notation: `PageImpl.goto` is `page.goto`, `continue_` is
 /// `continue`. Null when the frames carry no names (an obfuscated build).
-@visibleForTesting
 String? apiNameFromStack(StackTrace stack) {
   String? outermost;
   for (final line in stack.toString().split('\n')) {

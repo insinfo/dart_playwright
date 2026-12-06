@@ -1,7 +1,5 @@
 import 'dart:async';
 
-import 'package:meta/meta.dart';
-
 /// Upstream's `__testHook*` action options, for the specs that need to step
 /// into the middle of an action.
 ///
@@ -10,7 +8,6 @@ import 'package:meta/meta.dart';
 /// zone instead: [runWithActionTestHooks] sets them for every action started
 /// inside its body. Not part of the public API: `package:playwright` does
 /// not export this library.
-@visibleForTesting
 class ActionTestHooks {
   /// Called by a pointer action (click, hover, tap, drag...) on every
   /// attempt, after the element was resolved and before its actionability is
@@ -40,12 +37,10 @@ class ActionTestHooks {
 const _hooksKey = #playwrightActionTestHooks;
 
 /// The hooks set for the action running in this zone, if any.
-@internal
 ActionTestHooks? get currentActionTestHooks =>
     Zone.current[_hooksKey] as ActionTestHooks?;
 
 /// Runs [body] with [hooks] applied to every action it starts.
-@visibleForTesting
 Future<T> runWithActionTestHooks<T>(
         ActionTestHooks hooks, Future<T> Function() body) =>
     runZoned(body, zoneValues: {_hooksKey: hooks});

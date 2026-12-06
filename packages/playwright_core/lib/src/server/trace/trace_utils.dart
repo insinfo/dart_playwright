@@ -9,7 +9,7 @@
 import 'dart:convert';
 import 'dart:math';
 
-import 'package:crypto/crypto.dart';
+import 'package:playwright_isomorphic/sha1.dart';
 
 import 'trace_events.dart';
 

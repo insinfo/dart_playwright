@@ -10,7 +10,7 @@ library;
 
 import 'dart:convert';
 
-import 'package:crypto/crypto.dart';
+import 'package:playwright_isomorphic/sha1.dart';
 
 /// Where something is in the source.
 class ReportLocation {

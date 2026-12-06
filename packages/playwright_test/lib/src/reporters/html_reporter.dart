@@ -1,8 +1,8 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:crypto/crypto.dart';
-import 'package:path/path.dart' as p;
+import 'package:playwright_isomorphic/sha1.dart';
+import 'package:playwright_isomorphic/path.dart' as p;
 
 import 'html_app.dart';
 import 'model.dart';

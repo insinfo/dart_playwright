@@ -8,7 +8,7 @@
 
 import 'dart:convert';
 import 'dart:io';
-import 'package:path/path.dart' as path;
+import 'package:playwright_isomorphic/path.dart' as path;
 import 'package:playwright_protocol/playwright_protocol.dart';
 
 import 'browser_descriptor.dart';

@@ -8,8 +8,8 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:archive/archive.dart';
-import 'package:path/path.dart' as p;
+import 'package:playwright_isomorphic/zip.dart';
+import 'package:playwright_isomorphic/path.dart' as p;
 
 /// One header as a HAR stores it.
 typedef HarHeader = ({String name, String value});

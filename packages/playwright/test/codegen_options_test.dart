@@ -8,7 +8,7 @@
 // dispositivos do upstream (`Pixel 2`, `iPhone 11`) nao estao no subconjunto
 // de `devices` deste porte; `Pixel 5` e `iPhone 13` fazem o mesmo papel.
 
-import 'package:args/args.dart';
+import 'package:playwright_isomorphic/args.dart';
 import 'package:playwright/playwright.dart';
 import 'package:playwright/recorder.dart';
 import 'package:playwright/src/recorder/codegen_command.dart';
@@ -22,7 +22,7 @@ import 'package:playwright_isomorphic/playwright_isomorphic.dart'
         OpenPageAction,
         PythonLanguageGenerator,
         deviceDescriptors;
-import 'package:path/path.dart' as p;
+import 'package:playwright_isomorphic/path.dart' as p;
 import 'package:test/test.dart';
 
 const _url = 'http://localhost:8907/empty.html';

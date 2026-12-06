@@ -29,7 +29,7 @@ import 'dart:io';
 import 'dart:isolate';
 import 'dart:typed_data';
 
-import 'package:crypto/crypto.dart';
+import 'package:playwright_isomorphic/sha1.dart';
 
 import 'trace_viewer_server.dart' show ViewerAsset;
 

@@ -25,10 +25,9 @@ dependencies:
   # The DOM, for the dart2js half. `lib/server.dart` never imports it.
   web: ^1.1.0
   # Finds a source file in the archive: the recorder names it by the sha1 of
-  # its path, so serving one means hashing the path the same way.
-  crypto: ^3.0.0
+  # its path, so serving one means hashing the path the same way. Also the
+  # zip the server tests build their trace with.
+  playwright_isomorphic: ^0.1.3
 
 dev_dependencies:
   test: ^1.25.0
-  # Builds the trace archive the server tests are pointed at.
-  archive: ^4.0.0
