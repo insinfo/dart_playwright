@@ -144,6 +144,32 @@ void main() {
               equals('I am a popup'));
         });
 
+        test('Popup noopener chega com o primeiro documento de verdade',
+            () async {
+          // Upstream only reports a page once its first real document has
+          // committed (crPage.ts/wkPage.ts `_firstNonInitialNavigation...`).
+          // A `noopener` popup is born on the initial empty document and
+          // navigates from it: reported earlier, its URL was still empty and
+          // its first evaluate raced the commit ("Execution context was
+          // destroyed"), every time on Chromium.
+          await page.goto(server.url('/popup'));
+          await page.setContent('<a id="noopener" target=_blank rel=noopener '
+              'href="${server.url('/popup-target')}">open</a>');
+          for (var i = 0; i < 5; i++) {
+            final popupFuture =
+                page.waitForPopup(timeout: const Duration(seconds: 20));
+            // A script click, as upstream's "fake-clicking" spec: a trusted
+            // click waits in its epilogue long enough to hide the race.
+            // Links are not subject to the popup blocker, unlike
+            // `window.open` from script.
+            await page.evalOnSelector('#noopener', 'a => a.click()');
+            final popup = await popupFuture;
+            expect(popup.url(), endsWith('/popup-target'));
+            expect(await popup.evaluate('() => !!window.opener'), isFalse);
+            await popup.close();
+          }
+        });
+
         test('Popup deve apontar para a pagina que o abriu', () async {
           await page.goto(server.url('/popup'));
           final popupFuture =

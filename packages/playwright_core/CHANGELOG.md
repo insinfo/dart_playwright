@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.10
+
+- Chromium hands out a new page (a popup above all) only once its first real
+  document has committed, as upstream's `FrameSession._initialize` and this
+  port's WebKit already did. A popup opened with `rel=noopener` was reported
+  on the initial empty document: its `url()` was still empty and its first
+  `evaluate` raced the commit of its URL, failing with "Execution context was
+  destroyed" (intermittent on the CI's Linux runner).
+
 ## 0.1.9
 
 - Depends only on `playwright_protocol` and `playwright_isomorphic`. Gone:

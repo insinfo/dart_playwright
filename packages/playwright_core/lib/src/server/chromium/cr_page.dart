@@ -75,6 +75,9 @@ class CrPage extends EventEmitter
     networkManager.on('route', (dynamic route) => _onRoute(route as CrRoute));
 
     session.on('closed', () => _onClosed());
+    // A close in the middle of initialization must not be an unhandled
+    // error: nobody may be waiting for the first navigation yet.
+    _firstNonInitialNavigationCommitted.future.ignore();
     session.on('Page.javascriptDialogOpening', _onDialogOpening);
     // The renderer died: the tab is showing "Aw, Snap!". The session survives,
     // so the page object stays usable enough to report the crash.
@@ -166,6 +169,11 @@ class CrPage extends EventEmitter
         frame['loaderId'] as String? ?? '',
         parentId: frame['parentId'] as String?,
       );
+      // crPage.ts#_onFrameNavigated: the first real document has committed.
+      if (frame['parentId'] == null &&
+          !_firstNonInitialNavigationCommitted.isCompleted) {
+        _firstNonInitialNavigationCommitted.complete();
+      }
     });
     s.on('Page.frameDetached', (params) {
       final frameId = params['frameId'] as String;
@@ -497,6 +505,20 @@ class CrPage extends EventEmitter
     final details = params['exceptionDetails'] as Map<String, dynamic>?;
     if (details == null) return;
     emit('pageerror', pageErrorFromCdpExceptionDetails(details));
+  }
+
+  final _firstNonInitialNavigationCommitted = Completer<void>();
+
+  /// crPage.ts `FrameSession._initialize`: a page whose main frame still has
+  /// the initial empty document (url `''`, or `':'` before Chromium r1651606)
+  /// is only handed out once its first real document (even `about:blank`)
+  /// commits. A popup opened with `noopener` is that: reported on the empty
+  /// document, its first evaluate raced the commit of its URL and failed with
+  /// "Execution context was destroyed".
+  Future<void> waitForInitialNavigation() async {
+    final url = frameManager.mainFrame?.url;
+    if (url == null || (url.isNotEmpty && url != ':')) return;
+    await _firstNonInitialNavigationCommitted.future;
   }
 
   /// Create and initialize a new page.
@@ -1478,6 +1500,10 @@ class CrPage extends EventEmitter
   void _onClosed() {
     if (_isClosed) return;
     _isClosed = true;
+    if (!_firstNonInitialNavigationCommitted.isCompleted) {
+      _firstNonInitialNavigationCommitted.completeError(TargetClosedException(
+          'Target page, context or browser has been closed'));
+    }
     // Upstream closes the page's workers before the page itself reports
     // closed, so a `worker.on('close')` listener still fires.
     clearWorkers();

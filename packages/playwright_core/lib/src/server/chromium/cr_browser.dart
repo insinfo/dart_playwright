@@ -183,6 +183,9 @@ class CrBrowser extends EventEmitter implements CoreBrowser {
         await page.updateRequestInterception();
       }
 
+      // Handed out with its first real document, as upstream.
+      await page.waitForInitialNavigation();
+
       final openerId = targetInfo['openerId'] as String?;
       _pagesByTarget[targetId] = page;
       context.registerPage(page,

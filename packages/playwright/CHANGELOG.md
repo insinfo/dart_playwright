@@ -8,6 +8,10 @@
   `show_trace` when the project has it among its dev_dependencies, and
   otherwise says how to add it. Before, the command did not exist, although
   `playwright_test`'s docs told to use it.
+- A Chromium popup is reported with its first real document (see
+  `playwright_core` 0.1.10): `popup.url()` is its URL and its first
+  `evaluate` no longer fails with "Execution context was destroyed".
+- Requires `playwright_core` 0.1.10.
 
 ## 0.3.1
 
